@@ -2,18 +2,93 @@
 
 #include "cfw/board_config.h"
 
-/* 1. IF0 Placeholder HID Report Descriptor（Usage Page 0xFF00，8-byte Input） */
+/* 1. IF0 Standard HID Gamepad Report Descriptor（12 bytes：16 Buttons + Hat + 6 軸 8-bit 類比） */
 static const uint8_t g_report_desc_placeholder[] = {
-    0x06U, 0x00U, 0xFFU, /* Usage Page (Vendor 0xFF00) */
-    0x09U, 0x01U,        /* Usage (0x01) */
-    0xA1U, 0x01U,        /* Collection (Application) */
-    0x09U, 0x02U,        /*   Usage (0x02) */
-    0x15U, 0x00U,        /*   Logical Minimum (0) */
-    0x26U, 0xFFU, 0x00U, /*   Logical Maximum (255) */
-    0x75U, 0x08U,        /*   Report Size (8) */
-    0x95U, 0x08U,        /*   Report Count (8) */
-    0x81U, 0x02U,        /*   Input (Data, Var, Abs) */
-    0xC0U,               /* End Collection */
+    0x05U,
+    0x01U, /* Usage Page (Generic Desktop) */
+    0x09U,
+    0x05U, /* Usage (Game Pad) */
+    0xA1U,
+    0x01U, /* Collection (Application) */
+    /* 16 Buttons (2 bytes) */
+    0x05U,
+    0x09U, /*   Usage Page (Button) */
+    0x19U,
+    0x01U, /*   Usage Minimum (1) */
+    0x29U,
+    0x10U, /*   Usage Maximum (16) */
+    0x15U,
+    0x00U, /*   Logical Minimum (0) */
+    0x25U,
+    0x01U, /*   Logical Maximum (1) */
+    0x75U,
+    0x01U, /*   Report Size (1) */
+    0x95U,
+    0x10U, /*   Report Count (16) */
+    0x81U,
+    0x02U, /*   Input (Data, Var, Abs) */
+    /* Hat Switch (4 bits) + 4 bits padding (1 byte) */
+    0x05U,
+    0x01U, /*   Usage Page (Generic Desktop) */
+    0x09U,
+    0x39U, /*   Usage (Hat switch) */
+    0x15U,
+    0x00U, /*   Logical Minimum (0) */
+    0x25U,
+    0x07U, /*   Logical Maximum (7) */
+    0x35U,
+    0x00U, /*   Physical Minimum (0) */
+    0x46U,
+    0x3BU,
+    0x01U, /*   Physical Maximum (315) */
+    0x65U,
+    0x14U, /*   Unit (Eng Rot: Angular Pos) */
+    0x75U,
+    0x04U, /*   Report Size (4) */
+    0x95U,
+    0x01U, /*   Report Count (1) */
+    0x81U,
+    0x42U, /*   Input (Data, Var, Abs, Null) */
+    0x65U,
+    0x00U, /*   Unit (None) */
+    0x75U,
+    0x04U, /*   Report Size (4) */
+    0x95U,
+    0x01U, /*   Report Count (1) */
+    0x81U,
+    0x01U, /*   Input (Const) */
+    /* 6 Analog Axes: X, Y, Z, Rx, Ry, Rz (6 bytes, 0..255) */
+    0x09U,
+    0x30U, /*   Usage (X) */
+    0x09U,
+    0x31U, /*   Usage (Y) */
+    0x09U,
+    0x32U, /*   Usage (Z) */
+    0x09U,
+    0x33U, /*   Usage (Rx) */
+    0x09U,
+    0x34U, /*   Usage (Ry) */
+    0x09U,
+    0x35U, /*   Usage (Rz) */
+    0x15U,
+    0x00U, /*   Logical Minimum (0) */
+    0x26U,
+    0xFFU,
+    0x00U, /*   Logical Maximum (255) */
+    0x75U,
+    0x08U, /*   Report Size (8) */
+    0x95U,
+    0x06U, /*   Report Count (6) */
+    0x81U,
+    0x02U, /*   Input (Data, Var, Abs) */
+    /* 3 bytes padding -> 12 bytes total */
+    0x75U,
+    0x08U, /*   Report Size (8) */
+    0x95U,
+    0x03U, /*   Report Count (3) */
+    0x81U,
+    0x01U, /*   Input (Const) */
+    0xC0U, /* End Collection */
 };
 
 /* 2. IF1 Keyboard NKRO HID Report Descriptor（1B Modifiers + 27B Bitmap = 28 bytes） */
@@ -289,9 +364,9 @@ static uint8_t g_config_desc[CFW_USB_CONFIG_DESC_LEN] = {
     0x05U,
     CFW_USB_EP_PLACEHOLDER_IN,
     0x03U,
-    8U,
+    16U,
     0U,
-    10U,
+    1U,
 
     /* ---- Interface 1: Keyboard NKRO/Boot (offset 34) ---- */
     9U,

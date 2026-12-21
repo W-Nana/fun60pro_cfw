@@ -25,10 +25,10 @@ config_sector_addr = 0x08028000
 calibration_sector_addr = 0x08032000
 
 [usb]
-# 模擬 Wooting 60HE+（NoGamepad 模式 0x1322，官方 requiresVerification=false，60% 61 鍵完全吻合）
+# 模擬 Wooting 60HE+（Classic HID Gamepad 模式 0x1321，官方 requiresVerification=false，免驅手把 + 61 鍵完整相容）
 # 底層硬體依然維持真實 USB 2.0 High-Speed 480 Mbps 8000 Hz（125 µs 微幀）與全套 60HE v2 引擎
 vid = 0x31E3
-pid = 0x1322
+pid = 0x1321
 bcd_device = 0x0260
 manufacturer = "Wooting"
 product = "Wooting 60HE+ (FUN60 Pro CFW)"

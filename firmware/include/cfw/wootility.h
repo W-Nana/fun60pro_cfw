@@ -217,6 +217,12 @@ size_t cfw_woot_build_analog_report_v2(const cfw_hall_key_state_t states[CFW_MAT
 size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
                                     uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]);
 
+/* 依目前 Profile 手把映射與磁軸深度建構標準 12-byte USB HID Gamepad 報表（IF0） */
+void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,
+                                   const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                   const bool pressed[CFW_MATRIX_KEY_COUNT],
+                                   uint8_t out_report[12]);
+
 #ifdef __cplusplus
 }
 #endif

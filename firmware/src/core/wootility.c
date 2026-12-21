@@ -1684,8 +1684,75 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
                             resp_len);
     }
 
-    case CFW_WOOT_CMD_GET_GAMEPAD_MAPPING:
-    case CFW_WOOT_CMD_GET_GAMEPAD_PROFILE:
+    case CFW_WOOT_CMD_GET_GAMEPAD_MAPPING: {
+        /* profiles.GamepadMapping { KeyPropertyProfile mapping = 1; bool override = 2; } */
+        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        if (prof == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        uint8_t packed[160];
+        size_t ppos = 0U;
+        uint32_t cnt = 0U;
+        for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+            uint8_t code = prof->gamepad.map[k];
+            if (code == 0U) {
+                continue;
+            }
+            uint32_t entry = (((uint32_t)code) << 8) | (key_to_woot_key_index(k) & 0xFFU);
+            if (ppos + 3U > sizeof(packed)) {
+                break;
+            }
+            ppos = pb_write_varint(packed, ppos, sizeof(packed), entry);
+            cnt++;
+        }
+        if (cnt == 0U && !prof->gamepad.override_keyboard) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        uint8_t partial_pb[172];
+        size_t part_len =
+            pb_write_bytes_field(partial_pb, 0U, sizeof(partial_pb), 1U, packed, ppos);
+        uint8_t kpp_pb[180];
+        size_t kpp_len = pb_write_bytes_field(kpp_pb, 0U, sizeof(kpp_pb), 2U, partial_pb, part_len);
+        uint8_t pb[200];
+        size_t pos = 0U;
+        if (cnt > 0U) {
+            pos = pb_write_bytes_field(pb, pos, sizeof(pb), 1U, kpp_pb, kpp_len);
+        }
+        if (prof->gamepad.override_keyboard) {
+            pos = pb_write_u32_field(pb, pos, sizeof(pb), 2U, 1U);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_GAMEPAD_PROFILE: {
+        /* profiles.GamepadProfile { AnalogCurvePoints mainCurve = 1; AnalogAngles angles = 2; } */
+        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        if (prof == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        uint8_t curve_pb[48];
+        size_t cpos = 0U;
+        for (uint8_t i = 0U; i < CFW_ANALOG_CURVE_POINTS; ++i) {
+            uint32_t x255 =
+                ((uint32_t)prof->gamepad.main_curve.points[i].x_cmm * 255U + 200U) / 400U;
+            if (x255 > 255U) {
+                x255 = 255U;
+            }
+            uint8_t pt_pb[10];
+            size_t pt_len = 0U;
+            pt_len = pb_write_u32_field(pt_pb, pt_len, sizeof(pt_pb), 1U, x255);
+            pt_len = pb_write_u32_field(pt_pb, pt_len, sizeof(pt_pb), 2U,
+                                        prof->gamepad.main_curve.points[i].y_u8);
+            cpos = pb_write_bytes_field(curve_pb, cpos, sizeof(curve_pb), 1U, pt_pb, pt_len);
+        }
+        uint8_t pb[64];
+        size_t pos = pb_write_bytes_field(pb, 0U, sizeof(pb), 1U, curve_pb, cpos);
+        /* angles: field 1 fortniteStrafeAngle = 0 */
+        const uint8_t angles_pb[2] = {0x08U, 0x00U};
+        pos = pb_write_bytes_field(pb, pos, sizeof(pb), 2U, angles_pb, sizeof(angles_pb));
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
+    }
+
     case CFW_WOOT_CMD_GET_LEGACY_RT_PROFILE:
     case CFW_WOOT_CMD_GET_RGB_LAYER:
     case CFW_WOOT_CMD_GET_RGB_BINS:
@@ -2441,6 +2508,229 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
         return CFW_WOOT_OK;
     }
 
+    case 0x12U: { /* Output 0x12: sendGamepadMapping (profiles.GamepadMapping) */
+        if (prof != NULL) {
+            memset(prof->gamepad.map, 0, sizeof(prof->gamepad.map));
+            prof->gamepad.override_keyboard = false;
+            size_t pos = 0U;
+            while (pos < (size_t)body_len) {
+                uint32_t tag = 0U;
+                if (!pb_read_varint(body, body_len, &pos, &tag)) {
+                    break;
+                }
+                uint8_t fnum = (uint8_t)(tag >> 3);
+                uint8_t wtype = (uint8_t)(tag & 0x07U);
+                if (fnum == 2U && wtype == 0U) {
+                    uint32_t ov = 0U;
+                    if (pb_read_varint(body, body_len, &pos, &ov)) {
+                        prof->gamepad.override_keyboard = (ov != 0U);
+                    }
+                } else if (fnum == 1U && wtype == 2U) {
+                    /* KeyPropertyProfile: field 1 = full (MatrixBytes), field 2 = partial */
+                    uint32_t mlen = 0U;
+                    if (!pb_read_varint(body, body_len, &pos, &mlen) || pos + mlen > body_len) {
+                        break;
+                    }
+                    size_t mpos = pos;
+                    size_t mend = pos + mlen;
+                    while (mpos < mend) {
+                        uint32_t mtag = 0U;
+                        if (!pb_read_varint(body, mend, &mpos, &mtag)) {
+                            break;
+                        }
+                        uint8_t mf = (uint8_t)(mtag >> 3);
+                        uint8_t mw = (uint8_t)(mtag & 0x07U);
+                        if (mw != 2U) {
+                            if (!pb_skip_field(body, mend, &mpos, mw)) {
+                                break;
+                            }
+                            continue;
+                        }
+                        uint32_t slen = 0U;
+                        if (!pb_read_varint(body, mend, &mpos, &slen) || mpos + slen > mend) {
+                            break;
+                        }
+                        size_t sp = mpos;
+                        size_t send = mpos + slen;
+                        if (mf ==
+                            2U) { /* partial: repeated uint32 entries = 1 (code<<8 | keyIndex) */
+                            while (sp < send) {
+                                uint32_t etag = 0U;
+                                if (!pb_read_varint(body, send, &sp, &etag)) {
+                                    break;
+                                }
+                                uint8_t ef = (uint8_t)(etag >> 3);
+                                uint8_t ew = (uint8_t)(etag & 0x07U);
+                                if (ef == 1U && ew == 0U) {
+                                    uint32_t ev = 0U;
+                                    if (!pb_read_varint(body, send, &sp, &ev)) {
+                                        break;
+                                    }
+                                    uint8_t k = woot_key_index_to_key(ev & 0xFFU);
+                                    if (k < CFW_MATRIX_KEY_COUNT) {
+                                        prof->gamepad.map[k] = (uint8_t)((ev >> 8) & 0xFFU);
+                                    }
+                                } else if (ef == 1U && ew == 2U) {
+                                    uint32_t plen = 0U;
+                                    if (!pb_read_varint(body, send, &sp, &plen) ||
+                                        sp + plen > send) {
+                                        break;
+                                    }
+                                    size_t pend = sp + plen;
+                                    while (sp < pend) {
+                                        uint32_t ev = 0U;
+                                        if (!pb_read_varint(body, pend, &sp, &ev)) {
+                                            break;
+                                        }
+                                        uint8_t k = woot_key_index_to_key(ev & 0xFFU);
+                                        if (k < CFW_MATRIX_KEY_COUNT) {
+                                            prof->gamepad.map[k] = (uint8_t)((ev >> 8) & 0xFFU);
+                                        }
+                                    }
+                                    sp = pend;
+                                } else if (!pb_skip_field(body, send, &sp, ew)) {
+                                    break;
+                                }
+                            }
+                        } else if (mf == 1U) { /* full: MatrixBytes (6 rows × 14 cols) */
+                            uint8_t r = 0U;
+                            while (sp < send && r < 6U) {
+                                uint32_t rtag = 0U;
+                                if (!pb_read_varint(body, send, &sp, &rtag)) {
+                                    break;
+                                }
+                                if ((rtag >> 3) == 1U && (rtag & 0x07U) == 2U) {
+                                    uint32_t rlen = 0U;
+                                    if (!pb_read_varint(body, send, &sp, &rlen) ||
+                                        sp + rlen > send) {
+                                        break;
+                                    }
+                                    size_t rp = sp;
+                                    size_t rend = sp + rlen;
+                                    while (rp < rend) {
+                                        uint32_t vtag = 0U;
+                                        if (!pb_read_varint(body, rend, &rp, &vtag)) {
+                                            break;
+                                        }
+                                        if ((vtag >> 3) == 1U && (vtag & 0x07U) == 2U) {
+                                            uint32_t blen = 0U;
+                                            if (!pb_read_varint(body, rend, &rp, &blen) ||
+                                                rp + blen > rend) {
+                                                break;
+                                            }
+                                            for (uint32_t c = 0U; c < blen && c < 14U; ++c) {
+                                                if (r >= 1U) {
+                                                    uint8_t k = cfw_woot_matrix_to_key(
+                                                        (uint8_t)(r - 1U), (uint8_t)c);
+                                                    if (k < CFW_MATRIX_KEY_COUNT) {
+                                                        prof->gamepad.map[k] = body[rp + c];
+                                                    }
+                                                }
+                                            }
+                                            rp += blen;
+                                        } else if (!pb_skip_field(body, rend, &rp,
+                                                                  (uint8_t)(vtag & 0x07U))) {
+                                            break;
+                                        }
+                                    }
+                                    sp = rend;
+                                    r++;
+                                } else if (!pb_skip_field(body, send, &sp,
+                                                          (uint8_t)(rtag & 0x07U))) {
+                                    break;
+                                }
+                            }
+                        }
+                        mpos = send;
+                    }
+                    pos = mend;
+                } else if (!pb_skip_field(body, body_len, &pos, wtype)) {
+                    break;
+                }
+            }
+            ctx->config_dirty = true;
+            if (save_bit) {
+                ctx->save_requested = true;
+                ctx->save_tracker++;
+            }
+        }
+        return CFW_WOOT_OK;
+    }
+
+    case 0x13U: { /* Output 0x13: sendGamepadProfile (profiles.GamepadProfile) */
+        if (prof != NULL) {
+            size_t pos = 0U;
+            while (pos < (size_t)body_len) {
+                uint32_t tag = 0U;
+                if (!pb_read_varint(body, body_len, &pos, &tag)) {
+                    break;
+                }
+                uint8_t fnum = (uint8_t)(tag >> 3);
+                uint8_t wtype = (uint8_t)(tag & 0x07U);
+                if (fnum == 1U && wtype == 2U) {
+                    /* mainCurve: repeated AnalogCurvePoint points = 1 { uint32 x=1; uint32 y=2; } */
+                    uint32_t clen = 0U;
+                    if (!pb_read_varint(body, body_len, &pos, &clen) || pos + clen > body_len) {
+                        break;
+                    }
+                    size_t cp = pos;
+                    size_t cend = pos + clen;
+                    uint8_t idx = 0U;
+                    while (cp < cend && idx < CFW_ANALOG_CURVE_POINTS) {
+                        uint32_t ptag = 0U;
+                        if (!pb_read_varint(body, cend, &cp, &ptag)) {
+                            break;
+                        }
+                        if ((ptag >> 3) == 1U && (ptag & 0x07U) == 2U) {
+                            uint32_t plen = 0U;
+                            if (!pb_read_varint(body, cend, &cp, &plen) || cp + plen > cend) {
+                                break;
+                            }
+                            size_t pp = cp;
+                            size_t pend = cp + plen;
+                            uint32_t px = 0U;
+                            uint32_t py = 0U;
+                            while (pp < pend) {
+                                uint32_t xytag = 0U;
+                                uint32_t xyv = 0U;
+                                if (!pb_read_varint(body, pend, &pp, &xytag)) {
+                                    break;
+                                }
+                                if ((xytag & 0x07U) == 0U &&
+                                    pb_read_varint(body, pend, &pp, &xyv)) {
+                                    if ((xytag >> 3) == 1U) {
+                                        px = (xyv > 255U) ? 255U : xyv;
+                                    } else if ((xytag >> 3) == 2U) {
+                                        py = (xyv > 255U) ? 255U : xyv;
+                                    }
+                                } else if (!pb_skip_field(body, pend, &pp,
+                                                          (uint8_t)(xytag & 0x07U))) {
+                                    break;
+                                }
+                            }
+                            prof->gamepad.main_curve.points[idx].x_cmm =
+                                (uint16_t)((px * 400U + 127U) / 255U);
+                            prof->gamepad.main_curve.points[idx].y_u8 = (uint8_t)py;
+                            cp = pend;
+                            idx++;
+                        } else if (!pb_skip_field(body, cend, &cp, (uint8_t)(ptag & 0x07U))) {
+                            break;
+                        }
+                    }
+                    pos = cend;
+                } else if (!pb_skip_field(body, body_len, &pos, wtype)) {
+                    break;
+                }
+            }
+            ctx->config_dirty = true;
+            if (save_bit) {
+                ctx->save_requested = true;
+                ctx->save_tracker++;
+            }
+        }
+        return CFW_WOOT_OK;
+    }
+
     case 0x14U: { /* Output 0x14: saveKeymapLayer (profileExtended: flags[3], param1=layer[4],
                    * additional[5..6] u16, len16[7..8], pb[9..]) */
         if (prof != NULL && pkt_len >= 9U) {
@@ -2859,4 +3149,138 @@ size_t cfw_woot_build_analog_report_v2(const cfw_hall_key_state_t states[CFW_MAT
 size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
                                     uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
     return cfw_woot_build_analog_report_v2(states, NULL, out_report);
+}
+
+static uint8_t combine_axis(uint8_t neg_u8, uint8_t pos_u8) {
+    int32_t v = 128 + ((int32_t)pos_u8 - (int32_t)neg_u8) / 2;
+    if (v < 0) {
+        return 0U;
+    }
+    if (v > 255) {
+        return 255U;
+    }
+    return (uint8_t)v;
+}
+
+static uint8_t max_u8(uint8_t a, uint8_t b) {
+    return (a > b) ? a : b;
+}
+
+void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,
+                                   const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                   const bool pressed[CFW_MATRIX_KEY_COUNT],
+                                   uint8_t out_report[12]) {
+    if (out_report == NULL) {
+        return;
+    }
+    memset(out_report, 0, 12U);
+    out_report[2] = 0x08U; /* Hat Switch 中立（Null State） */
+    out_report[3] = 128U;  /* X 中立 */
+    out_report[4] = 128U;  /* Y 中立 */
+    out_report[5] = 0U;    /* Z / LeftTrigger 歸零 */
+    out_report[6] = 128U;  /* Rx 中立 */
+    out_report[7] = 128U;  /* Ry 中立 */
+    out_report[8] = 0U;    /* Rz / RightTrigger 歸零 */
+
+    if (gp == NULL || states == NULL) {
+        return;
+    }
+
+    uint16_t btns = 0U;
+    bool hat_u = false;
+    bool hat_d = false;
+    bool hat_l = false;
+    bool hat_r = false;
+    uint8_t lx_neg = 0U;
+    uint8_t lx_pos = 0U;
+    uint8_t ly_neg = 0U;
+    uint8_t ly_pos = 0U;
+    uint8_t rx_neg = 0U;
+    uint8_t rx_pos = 0U;
+    uint8_t ry_neg = 0U;
+    uint8_t ry_pos = 0U;
+    uint8_t lt_val = 0U;
+    uint8_t rt_val = 0U;
+
+    for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        uint8_t code = gp->map[k];
+        if (code < 0x78U) {
+            continue;
+        }
+        uint8_t val =
+            cfw_hall_eval_curve(&gp->main_curve, states[k].travel_cmm, CFW_HALL_FULL_TRAVEL_CMM);
+        bool dig = (pressed != NULL && pressed[k]) || (val >= 128U);
+        uint8_t off = (uint8_t)(code - 0x78U);
+
+        if (off <= 12U) { /* 0x78..0x84: Buttons 1..13 (A/B/X/Y/Start/Select/DPad/LB/RB/Home) */
+            if (dig) {
+                btns |= (uint16_t)(1U << off);
+            }
+        } else if (off == 21U) { /* LS_Press -> Button 14 */
+            if (dig) {
+                btns |= (uint16_t)(1U << 13);
+            }
+        } else if (off == 22U) { /* RS_Press -> Button 15 */
+            if (dig) {
+                btns |= (uint16_t)(1U << 14);
+            }
+        } else if (off == 13U) { /* LS_Up / Y1 */
+            ly_neg = max_u8(ly_neg, val);
+        } else if (off == 14U) { /* LS_Down / Y2 */
+            ly_pos = max_u8(ly_pos, val);
+        } else if (off == 15U) { /* LS_Left / X1 */
+            lx_neg = max_u8(lx_neg, val);
+        } else if (off == 16U) { /* LS_Right / X2 */
+            lx_pos = max_u8(lx_pos, val);
+        } else if (off == 17U) { /* RS_Up / RY1 */
+            ry_neg = max_u8(ry_neg, val);
+        } else if (off == 18U) { /* RS_Down / RY2 */
+            ry_pos = max_u8(ry_pos, val);
+        } else if (off == 19U) { /* RS_Left / RX1 */
+            rx_neg = max_u8(rx_neg, val);
+        } else if (off == 20U) { /* RS_Right / RX2 */
+            rx_pos = max_u8(rx_pos, val);
+        } else if (off == 23U || off == 28U || off == 29U) { /* LT / Throttle / Z1 / Z2 */
+            lt_val = max_u8(lt_val, val);
+        } else if (off == 24U || off == 30U || off == 31U) { /* RT / Elevator / RZ1 / RZ2 */
+            rt_val = max_u8(rt_val, val);
+        } else if (off == 32U && dig) { /* HatUp */
+            hat_u = true;
+        } else if (off == 33U && dig) { /* HatDown */
+            hat_d = true;
+        } else if (off == 34U && dig) { /* HatLeft */
+            hat_l = true;
+        } else if (off == 35U && dig) { /* HatRight */
+            hat_r = true;
+        }
+    }
+
+    uint8_t hat = 0x08U;
+    if (hat_u && hat_r) {
+        hat = 1U;
+    } else if (hat_d && hat_r) {
+        hat = 3U;
+    } else if (hat_d && hat_l) {
+        hat = 5U;
+    } else if (hat_u && hat_l) {
+        hat = 7U;
+    } else if (hat_u) {
+        hat = 0U;
+    } else if (hat_r) {
+        hat = 2U;
+    } else if (hat_d) {
+        hat = 4U;
+    } else if (hat_l) {
+        hat = 6U;
+    }
+
+    out_report[0] = (uint8_t)(btns & 0xFFU);
+    out_report[1] = (uint8_t)((btns >> 8) & 0xFFU);
+    out_report[2] = hat;
+    out_report[3] = combine_axis(lx_neg, lx_pos);
+    out_report[4] = combine_axis(ly_neg, ly_pos);
+    out_report[5] = lt_val;
+    out_report[6] = combine_axis(rx_neg, rx_pos);
+    out_report[7] = combine_axis(ry_neg, ry_pos);
+    out_report[8] = rt_val;
 }

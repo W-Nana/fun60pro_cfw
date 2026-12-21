@@ -55,7 +55,7 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
     cfg->polling_rate_hz = CFW_USB_POLLING_RATE_HZ;
     cfg->tachyon_mode = 0U;
     cfg->adc_filter_shift = 1U;
-    cfg->gamepad_mode = 0U;
+    cfg->gamepad_mode = 2U; /* 預設啟用 Classic HID Gamepad 模式（與 PID 0x1321 一致） */
 
     for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
         for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
@@ -64,6 +64,21 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
         cfw_hall_curves_load_defaults(cfg->profiles[p].curves);
         cfw_keymap_profile_load_default(&cfg->profiles[p].keymap);
         cfw_rgb_profile_default(&cfg->profiles[p].rgb);
+        memset(&cfg->profiles[p].gamepad, 0, sizeof(cfg->profiles[p].gamepad));
+        cfg->profiles[p].gamepad.main_curve = cfg->profiles[p].curves[CFW_CURVE_LINEAR];
+        cfg->profiles[p].gamepad.override_keyboard = false;
+        /* Profile 2（index 1）預載經典類比手把映射（WASD=左搖桿、Space=Btn1、LShift=LT） */
+        if (p == 1U) {
+            cfg->profiles[p].gamepad.override_keyboard = true;
+            cfg->profiles[p].gamepad.map[16] = 0x85U; /* W -> LS_Up / Y1 */
+            cfg->profiles[p].gamepad.map[30] = 0x86U; /* S -> LS_Down / Y2 */
+            cfg->profiles[p].gamepad.map[29] = 0x87U; /* A -> LS_Left / X1 */
+            cfg->profiles[p].gamepad.map[31] = 0x88U; /* D -> LS_Right / X2 */
+            cfg->profiles[p].gamepad.map[56] = 0x78U; /* Space -> Button1_0 / A */
+            cfg->profiles[p].gamepad.map[41] = 0x8FU; /* LShift -> LeftTrigger / Throttle */
+            cfg->profiles[p].gamepad.map[15] = 0x82U; /* Q -> LB / Button2_2 */
+            cfg->profiles[p].gamepad.map[17] = 0x83U; /* E -> RB / Button2_3 */
+        }
     }
 
     size_t body_len = offsetof(cfw_config_blob_t, crc32);

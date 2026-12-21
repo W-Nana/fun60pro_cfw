@@ -13,8 +13,8 @@ from pathlib import Path
 from .probe import _hidiocsfeature
 
 WOOT_VID = 0x31E3
-WOOT_PID = 0x1322  # 預設目標：Wooting 60HE+ (NoGamepad，官方 requiresVerification=false)
-WOOT_SUPPORTED_PIDS = (0x1322, 0x1320, 0x1321, 0x1342, 0x1340, 0x1341)
+WOOT_PID = 0x1321  # 預設目標：Wooting 60HE+ (Classic HID Gamepad，官方 requiresVerification=false)
+WOOT_SUPPORTED_PIDS = (0x1321, 0x1322, 0x1320, 0x1342, 0x1340, 0x1341)
 WOOT_MAGIC = bytes([0xD1, 0xDA])
 WOOT_CHANNEL_PREFIX = bytes.fromhex("0655ff0901")
 

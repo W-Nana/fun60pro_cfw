@@ -43,6 +43,9 @@ static uint16_t g_raw_adc[CFW_MATRIX_SITES];
 static uint16_t g_travel_cmm[CFW_MATRIX_KEY_COUNT];
 static uint8_t g_analog_u8[CFW_MATRIX_KEY_COUNT];
 static bool g_pressed[CFW_MATRIX_KEY_COUNT];
+static bool g_kb_pressed[CFW_MATRIX_KEY_COUNT];
+static uint8_t g_gamepad_report[12];
+static uint8_t g_prev_gamepad_report[12];
 static uint8_t g_boot_report[CFW_HID_BOOT_REPORT_SIZE];
 static uint8_t g_prev_boot_report[CFW_HID_BOOT_REPORT_SIZE];
 static uint8_t g_nkro_report[CFW_HID_NKRO_REPORT_SIZE];
@@ -208,9 +211,27 @@ int main(void) {
         };
         bsp_keyscan_scan_pipelined(g_raw_adc, process_column_hall_cb, &pctx);
 
+        /* 若啟用手把覆寫鍵盤（gamepadMappingOverride），屏蔽已綁定手把之按鍵的鍵盤字元 */
+        const bool *kb_in = g_pressed;
+        if (active_prof->gamepad.override_keyboard) {
+            for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                g_kb_pressed[k] = (active_prof->gamepad.map[k] != 0U) ? false : g_pressed[k];
+            }
+            kb_in = g_kb_pressed;
+        }
+
         /* 建構 60HE v2 全功能報表（DKS / Rappy Snappy / SOCD / Mod-Tap / Toggle / 4 層 Fn） */
-        cfw_keymap_build_reports_ex(&g_keymap_rt, &active_prof->keymap, g_pressed, g_travel_cmm,
-                                    now_ms, g_boot_report, g_nkro_report);
+        cfw_keymap_build_reports_ex(&g_keymap_rt, &active_prof->keymap, kb_in, g_travel_cmm, now_ms,
+                                    g_boot_report, g_nkro_report);
+
+        /* 建構並即時送出標準 12-byte USB HID 手把報表（IF0，8000 Hz 類比搖桿與板機） */
+        cfw_woot_build_gamepad_report(&active_prof->gamepad, g_hall_state, g_pressed,
+                                      g_gamepad_report);
+        if (memcmp(g_gamepad_report, g_prev_gamepad_report, sizeof(g_gamepad_report)) != 0) {
+            if (bsp_usb_send_gamepad(g_gamepad_report)) {
+                memcpy(g_prev_gamepad_report, g_gamepad_report, sizeof(g_gamepad_report));
+            }
+        }
 
         /* 立即送出鍵盤報表（依主機協議自動切換 8B Boot 6KRO 或 28B NKRO） */
         bool use_boot = bsp_usb_is_boot_protocol() || (g_config.usb_nkro_enable == 0U);

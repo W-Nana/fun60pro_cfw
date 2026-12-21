@@ -17,6 +17,7 @@
 static otg_core_type g_otg_core;
 static cfw_woot_ctx_t *g_woot_ctx = NULL;
 
+static volatile bool g_gp_tx_busy = false;
 static volatile bool g_kb_tx_busy = false;
 static volatile bool g_ch_tx_busy = false;
 static volatile bool g_ctrl_tx_busy = false;
@@ -130,13 +131,14 @@ static usbd_desc_handler g_woot_desc_handler = {
 
 static usb_sts_type class_init(void *udev) {
     usbd_core_type *pudev = (usbd_core_type *)udev;
-    usbd_ept_open(pudev, CFW_USB_EP_PLACEHOLDER_IN, EPT_INT_TYPE, 8U);
+    usbd_ept_open(pudev, CFW_USB_EP_GAMEPAD_IN, EPT_INT_TYPE, 16U);
     usbd_ept_open(pudev, CFW_USB_EP_KEYBOARD_IN, EPT_INT_TYPE, 28U);
     usbd_ept_open(pudev, CFW_USB_EP_CHANNEL_OUT, EPT_INT_TYPE, 64U);
     usbd_ept_open(pudev, CFW_USB_EP_CHANNEL_IN, EPT_INT_TYPE, 64U);
     usbd_ept_open(pudev, CFW_USB_EP_CONTROLS_IN, EPT_INT_TYPE, 8U);
     usbd_ept_open(pudev, CFW_USB_EP_ANALOG_IN, EPT_INT_TYPE, 64U);
 
+    g_gp_tx_busy = false;
     g_kb_tx_busy = false;
     g_ch_tx_busy = false;
     g_ctrl_tx_busy = false;
@@ -270,7 +272,9 @@ static usb_sts_type class_ept0_rx(void *udev) {
 static usb_sts_type class_in(void *udev, uint8_t ept_num) {
     (void)udev;
     uint8_t num = ept_num & 0x7FU;
-    if (num == (CFW_USB_EP_KEYBOARD_IN & 0x7FU)) {
+    if (num == (CFW_USB_EP_GAMEPAD_IN & 0x7FU)) {
+        g_gp_tx_busy = false;
+    } else if (num == (CFW_USB_EP_KEYBOARD_IN & 0x7FU)) {
         g_kb_tx_busy = false;
     } else if (num == (CFW_USB_EP_CHANNEL_IN & 0x7FU)) {
         g_ch_tx_busy = false;
@@ -342,6 +346,7 @@ static usb_sts_type class_event(void *udev, usbd_event_type event) {
     (void)udev;
     /* 注意：Artery 官方 BSP 標頭檔中為拼寫 USBD_DISCONNECT_EVNET */
     if (event == USBD_RESET_EVENT || event == USBD_DISCONNECT_EVNET) {
+        g_gp_tx_busy = false;
         g_kb_tx_busy = false;
         g_ch_tx_busy = false;
         g_ctrl_tx_busy = false;
@@ -391,6 +396,16 @@ bool bsp_usb_is_configured(void) {
 
 bool bsp_usb_is_boot_protocol(void) {
     return g_hid_protocol[CFW_USB_IF_KEYBOARD] == 0U;
+}
+
+bool bsp_usb_send_gamepad(const uint8_t report[12]) {
+    if (!bsp_usb_is_configured() || g_gp_tx_busy || report == NULL) {
+        return false;
+    }
+    g_gp_tx_busy = true;
+    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_GAMEPAD_IN, (uint8_t *)(uintptr_t)report,
+                  CFW_USB_GAMEPAD_REPORT_SIZE);
+    return true;
 }
 
 bool bsp_usb_send_keyboard(const uint8_t *report, size_t len) {

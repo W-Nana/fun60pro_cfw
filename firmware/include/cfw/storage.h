@@ -35,11 +35,19 @@ typedef struct {
     void *user_ctx;
 } cfw_flash_ops_t;
 
+/* 單組 Profile 之手把類比映射與曲線設定 */
+typedef struct {
+    uint8_t map[CFW_MATRIX_KEY_COUNT]; /* Wootility Gamepad byte (0=未映射, 0x78..0x9B) */
+    bool override_keyboard;            /* true: 有手把映射的鍵不送出普通鍵盤字元 */
+    cfw_analog_curve_t main_curve;     /* 手把類比響應曲線 */
+} cfw_gamepad_profile_t;
+
 typedef struct {
     cfw_hall_config_t hall[CFW_MATRIX_KEY_COUNT];
     cfw_analog_curve_t curves[CFW_MAX_ANALOG_CURVES];
     cfw_keymap_profile_t keymap;
     cfw_rgb_profile_t rgb;
+    cfw_gamepad_profile_t gamepad;
 } cfw_user_profile_t;
 
 typedef struct {

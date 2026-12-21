@@ -62,14 +62,14 @@ static void test_woot_handshake_serial_and_update_mode(void) {
     CFW_ASSERT_EQ_UINT(20U, resp[5]);
     CFW_ASSERT_EQ_UINT(0x08U, resp[7]);
 
-    /* DeviceSettings (cmd=19)：byte4=0x11(ReadUnprotected), byte6 含 NoGamepad+125us */
+    /* DeviceSettings (cmd=19)：byte4=0x11(ReadUnprotected), byte6 含 ClassicGamepad+125us (0x12) */
     const uint8_t ds_req[7] = {
         CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_DEVICE_SETTINGS, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, ds_req, sizeof(ds_req), resp,
                                                           sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(7U, resp[5]);
     CFW_ASSERT_EQ_UINT(0x11U, resp[11]);
-    CFW_ASSERT_EQ_UINT(0x14U, resp[13]);
+    CFW_ASSERT_EQ_UINT(0x12U, resp[13]);
 
     /* EnterUpdateMode (cmd=2) 應觸發安全退回 Bootloader 旗標 */
     const uint8_t upd_req[7] = {
@@ -594,6 +594,97 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_rt, sizeof(get_rt), full_resp,
                                                           sizeof(full_resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, full_resp[5]);
+
+    /* 驗證 OUT 0x16 切換動態燈效（Wave Fire Right）與 cmd=50 完整回讀 */
+    const uint8_t out_rgb_wave[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x16U,
+        0x01U, /* save=1, profile=0 */
+        0x0FU,
+        0x00U,
+        /* field 1: Base { brightness=200 } */
+        0x0AU,
+        0x03U,
+        0x08U,
+        0xC8U,
+        0x01U,
+        /* field 4: effectsV2 { layers[0] = wave(1) { color=2(Fire), speed=80, dir=1(Right) } } */
+        0x22U,
+        0x08U,
+        0x0AU,
+        0x06U,
+        0x0AU,
+        0x04U,
+        0x08U,
+        0x02U,
+        0x10U,
+        0x50U,
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_rgb_wave, sizeof(out_rgb_wave), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(200U, cfg.profiles[0].rgb.brightness);
+    CFW_ASSERT_EQ_INT(CFW_RGB_EFFECT_WAVE, cfg.profiles[0].rgb.effect);
+    CFW_ASSERT_EQ_UINT(2U, cfg.profiles[0].rgb.palette);
+    CFW_ASSERT_TRUE(cfg.profiles[0].rgb.woot_effects_len > 0U);
+
+    const uint8_t get_rgb_core[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 50U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_rgb_core, sizeof(get_rgb_core),
+                                                          full_resp, sizeof(full_resp), &resp_len));
+    CFW_ASSERT_TRUE(full_resp[5] > 21U);
+
+    /* 驗證 OUT 0x12 (GamepadMapping) + cmd=40 回讀 + 12-byte HID Gamepad 報表合成 */
+    /* W (key 16, idx=0x42) -> LS_Up(0x85): entry = (0x85<<8)|0x42 = 0x8542 = varint C2 8A 02 */
+    /* Space (key 56, idx=0xA6) -> BtnA(0x78): entry = (0x78<<8)|0xA6 = 0x78A6 = varint A6 F1 01 */
+    const uint8_t out_gp_map[] = {
+        2U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x12U,
+        0x01U, /* save=1, profile=0 */
+        0x0EU,
+        0x00U,
+        0x0AU,
+        0x0AU,
+        0x12U,
+        0x08U,
+        0x0AU,
+        0x06U,
+        0xC2U,
+        0x8AU,
+        0x02U,
+        0xA6U,
+        0xF1U,
+        0x01U,
+        0x10U,
+        0x01U, /* gamepadMappingOverride = true */
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_gp_map, sizeof(out_gp_map), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(cfg.profiles[0].gamepad.override_keyboard);
+    CFW_ASSERT_EQ_UINT(0x85U, cfg.profiles[0].gamepad.map[16]);
+    CFW_ASSERT_EQ_UINT(0x78U, cfg.profiles[0].gamepad.map[56]);
+
+    const uint8_t get_gp_map[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 40U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_gp_map, sizeof(get_gp_map),
+                                                          full_resp, sizeof(full_resp), &resp_len));
+    CFW_ASSERT_TRUE(full_resp[5] > 6U);
+
+    cfw_hall_key_state_t gp_states[CFW_MATRIX_KEY_COUNT];
+    bool gp_pressed[CFW_MATRIX_KEY_COUNT];
+    memset(gp_states, 0, sizeof(gp_states));
+    memset(gp_pressed, 0, sizeof(gp_pressed));
+    gp_states[16].travel_cmm = 400U; /* W 按到底 -> Y 推到頂 (0) */
+    gp_states[56].travel_cmm = 300U;
+    gp_pressed[56] = true; /* Space -> Button 1 */
+    uint8_t gp_rep[12];
+    cfw_woot_build_gamepad_report(&cfg.profiles[0].gamepad, gp_states, gp_pressed, gp_rep);
+    CFW_ASSERT_EQ_UINT(0x01U, gp_rep[0]); /* Button 1 按下 */
+    CFW_ASSERT_EQ_UINT(128U, gp_rep[3]);  /* X 中立 */
+    CFW_ASSERT_EQ_UINT(1U, gp_rep[4]);    /* Y = 128 - 255/2 = 1（滿推頂端） */
 
     /* GetCmdLog (0xB3) 應穩定回傳 <= 63 bytes 且不溢位 */
     const uint8_t log_req[7] = {

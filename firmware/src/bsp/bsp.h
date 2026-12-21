@@ -50,10 +50,11 @@ void bsp_rgb_init(void);
 bool bsp_rgb_is_busy(void);
 void bsp_rgb_send_frame(const uint8_t spi_buf[CFW_WS2812_FRAME_BYTES]);
 
-/* USB OTGHS（Wooting 60HE v2 5 介面 8000 Hz 複合裝置）初始化與狀態/報表傳送 */
+/* USB OTGHS（Wooting 60HE+ 5 介面 8000 Hz 複合裝置，含標準 HID 手把）初始化與報表傳送 */
 void bsp_usb_init(cfw_woot_ctx_t *woot_ctx);
 bool bsp_usb_is_configured(void);
 bool bsp_usb_is_boot_protocol(void);
+bool bsp_usb_send_gamepad(const uint8_t report[12]);
 bool bsp_usb_send_keyboard(const uint8_t *report, size_t len);
 bool bsp_usb_send_controls(uint16_t consumer_usage);
 bool bsp_usb_send_analog(const uint8_t report[CFW_WOOT_ANALOG_REPORT_SIZE]);

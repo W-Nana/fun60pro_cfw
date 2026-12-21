@@ -12,14 +12,15 @@ extern "C" {
  * Wooting 60HE+ 相容 5 介面複合 USB HID 描述子（100% 硬體無關）
  *
  * 介面配置：
- *   IF0: Placeholder / Gamepad      (EP 0x81 IN,  Usage Page 0xFF00)
+ *   IF0: Standard HID Gamepad       (EP 0x81 IN,  Usage Page 0x01/0x05, 12B 類比手把)
  *   IF1: Keyboard (NKRO / Boot)     (EP 0x82 IN,  Usage Page 0x01/0x07)
  *   IF2: Wootility Config Channel   (EP 0x03 OUT / 0x83 IN, Usage Page 0xFF55)
  *   IF3: System / Consumer Controls (EP 0x84 IN,  Usage Page 0x0C/0x01)
- *   IF4: Wooting Analog Key States  (EP 0x85 IN,  Usage Page 0xFF53)
+ *   IF4: Wooting Analog Key States  (EP 0x85 IN,  Usage Page 0xFF53, V2 10-bit)
  */
 
 #define CFW_USB_IF_PLACEHOLDER 0U
+#define CFW_USB_IF_GAMEPAD 0U
 #define CFW_USB_IF_KEYBOARD 1U
 #define CFW_USB_IF_CHANNEL 2U
 #define CFW_USB_IF_CONTROLS 3U
@@ -27,12 +28,14 @@ extern "C" {
 #define CFW_USB_INTERFACE_COUNT 5U
 
 #define CFW_USB_EP_PLACEHOLDER_IN 0x81U
+#define CFW_USB_EP_GAMEPAD_IN 0x81U
 #define CFW_USB_EP_KEYBOARD_IN 0x82U
 #define CFW_USB_EP_CHANNEL_OUT 0x03U
 #define CFW_USB_EP_CHANNEL_IN 0x83U
 #define CFW_USB_EP_CONTROLS_IN 0x84U
 #define CFW_USB_EP_ANALOG_IN 0x85U
 
+#define CFW_USB_GAMEPAD_REPORT_SIZE 12U
 #define CFW_USB_CONFIG_DESC_LEN 141U
 
 /* 將目標 USB 回報率（1000/2000/4000/8000 Hz）換算為 USB 2.0 HS bInterval（4/3/2/1） */
