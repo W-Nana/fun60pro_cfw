@@ -109,6 +109,17 @@ void cfw_woot_record_scan_us(cfw_woot_ctx_t *ctx, uint32_t scan_us) {
     ctx->perf.scan_frames++;
 }
 
+void cfw_woot_bind_diagnostics(cfw_woot_ctx_t *ctx, const uint16_t *raw_adc,
+                               const cfw_hall_calibration_t *cal,
+                               const cfw_hall_key_state_t *hall) {
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->diag_raw_adc = raw_adc;
+    ctx->diag_cal = cal;
+    ctx->diag_hall = hall;
+}
+
 uint8_t cfw_woot_matrix_to_key(uint8_t row, uint8_t col) {
     for (uint8_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         if (CFW_BOARD_WOOTING_ROW[i] == row && CFW_BOARD_WOOTING_COL[i] == col) {
@@ -555,6 +566,23 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         prof->keymap.keys[a0].dks_slot = a3;
         ctx->config_dirty = true;
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &a0, 1U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_KEY_RAW_ADC: {
+        if (a0 >= CFW_MATRIX_KEY_COUNT || ctx->diag_raw_adc == NULL || ctx->diag_cal == NULL ||
+            ctx->diag_hall == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        uint8_t site = CFW_BOARD_KEY_TO_SITE[a0];
+        uint16_t raw = (site < CFW_MATRIX_SITES) ? ctx->diag_raw_adc[site] : 0U;
+        uint8_t out[10];
+        out[0] = a0;
+        write_u16_le(&out[1], raw);
+        write_u16_le(&out[3], ctx->diag_cal[a0].baseline_adc);
+        write_u16_le(&out[5], ctx->diag_cal[a0].bottom_adc);
+        write_u16_le(&out[7], ctx->diag_hall[a0].travel_cmm);
+        out[9] = ctx->diag_hall[a0].pressed ? 1U : 0U;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
     }
 
     default:

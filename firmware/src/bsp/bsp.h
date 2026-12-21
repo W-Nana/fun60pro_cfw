@@ -35,9 +35,12 @@ void bsp_enter_ry_bootloader(void);
 /* 取得具硬體紅線保護的 AT32F405 EFC Flash 操作介面 */
 const cfw_flash_ops_t *bsp_flash_ops(void);
 
-/* 類比磁軸矩陣（ADC1 CH2 @ 27 MHz + 循序欄推進 + 跳空 61 鍵極速掃描） */
+/* 類比磁軸矩陣（ADC1 CH2 @ 27 MHz + 循序欄推進 + 跳空 61 鍵管線化極速掃描） */
+typedef void (*bsp_col_ready_cb_t)(uint8_t col, void *ctx);
 void bsp_keyscan_init(void);
 void bsp_keyscan_scan(uint16_t out_raw[CFW_MATRIX_SITES]);
+void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES], bsp_col_ready_cb_t on_col_ready,
+                                void *ctx);
 
 /* WS2812 RGB（SPI2 + DMA1 CH1）初始化與非阻塞幀送出 */
 void bsp_rgb_init(void);

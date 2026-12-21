@@ -129,6 +129,23 @@ void cfw_hall_cal_init(cfw_hall_calibration_t *cal, bool press_decreases) {
     cal->initialized = false;
 }
 
+void cfw_hall_cal_seed_baseline(cfw_hall_calibration_t *cal, uint16_t avg_raw_adc,
+                                uint16_t assumed_span, uint16_t full_travel_cmm) {
+    if (cal == NULL) {
+        return;
+    }
+    cal->baseline_adc = avg_raw_adc;
+    if (cal->press_decreases) {
+        cal->bottom_adc =
+            (avg_raw_adc > assumed_span) ? (uint16_t)(avg_raw_adc - assumed_span) : 0U;
+    } else {
+        uint32_t sum = (uint32_t)avg_raw_adc + (uint32_t)assumed_span;
+        cal->bottom_adc = (sum > 4095UL) ? 4095U : (uint16_t)sum;
+    }
+    cal->initialized = true;
+    cfw_hall_cal_refresh_cache(cal, full_travel_cmm);
+}
+
 void cfw_hall_cal_refresh_cache(cfw_hall_calibration_t *cal, uint16_t full_travel_cmm) {
     if (cal == NULL || full_travel_cmm == 0U) {
         return;
@@ -414,7 +431,10 @@ bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state, cfw_hall_calibratio
     }
     uint16_t raw_travel = cfw_hall_adc_to_travel_cmm(sample, cal, cfg->full_travel_cmm);
     uint16_t effective = cfw_hall_apply_deadzone(raw_travel, cfg);
-    return cfw_hall_update_with_curve(state, effective, cfg, curve);
+    /* Linear 預設曲線直接走零除法快速路徑 */
+    const cfw_analog_curve_t *eff_curve =
+        (cfg->curve_id == (uint8_t)CFW_CURVE_LINEAR) ? NULL : curve;
+    return cfw_hall_update_with_curve(state, effective, cfg, eff_curve);
 }
 
 bool cfw_hall_process_sample(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,

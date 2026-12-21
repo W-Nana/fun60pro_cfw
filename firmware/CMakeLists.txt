@@ -33,8 +33,11 @@ if(CFW_BUILD_HOST_TESTS OR CFW_BUILD_FIRMWARE)
     )
 
     target_link_libraries(cfw_core PRIVATE cfw_warnings)
-    if(CFW_BUILD_FIRMWARE AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
-        target_include_directories(cfw_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/bsp/freestanding")
+    if(CFW_BUILD_FIRMWARE)
+        target_compile_options(cfw_core PRIVATE -O2)
+        if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+            target_include_directories(cfw_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/bsp/freestanding")
+        endif()
     endif()
 endif()
 
@@ -147,6 +150,7 @@ if(CFW_BUILD_FIRMWARE)
         at32_bsp
         cfw_warnings
     )
+    target_compile_options(${CFW_ELF_TARGET} PRIVATE -O2)
 
     target_link_options(${CFW_ELF_TARGET} PRIVATE
         "-T${CFW_LINKER_SCRIPT}"

@@ -30,6 +30,7 @@
 #define CFW_RGB_TACHYON_INTERVAL_MS 250UL
 #define CFW_ANALOG_INTERVAL_MS 1UL
 #define CFW_SAVE_DEBOUNCE_MS 1500UL
+#define CFW_WARMUP_SCAN_FRAMES 8U
 
 static cfw_config_blob_t g_config;
 static cfw_hall_calibration_t g_cal[CFW_MATRIX_KEY_COUNT];
@@ -47,6 +48,63 @@ static uint8_t g_nkro_report[CFW_HID_NKRO_REPORT_SIZE];
 static uint8_t g_prev_nkro_report[CFW_HID_NKRO_REPORT_SIZE];
 static uint8_t g_analog_report[CFW_WOOT_ANALOG_REPORT_SIZE];
 static uint8_t g_ws2812_buf[CFW_WS2812_FRAME_BYTES];
+
+typedef struct {
+    const cfw_user_profile_t *active_prof;
+    uint8_t filter_shift;
+} cfw_pipeline_ctx_t;
+
+static void process_column_hall_cb(uint8_t col, void *ctx) {
+    const cfw_pipeline_ctx_t *pctx = (const cfw_pipeline_ctx_t *)ctx;
+    const cfw_user_profile_t *prof = pctx->active_prof;
+    uint8_t filter_shift = pctx->filter_shift;
+
+    uint32_t base_site = (uint32_t)col * CFW_MATRIX_ROWS;
+    uint8_t row_mask = CFW_BOARD_COL_ROW_MASK[col];
+    for (uint8_t row = 0U; row < CFW_MATRIX_ROWS; ++row) {
+        if (((row_mask >> row) & 1U) == 0U) {
+            continue;
+        }
+        uint32_t site = base_site + row;
+        uint8_t k = CFW_BOARD_SITE_TO_KEY[site];
+        if (k >= CFW_MATRIX_KEY_COUNT) {
+            continue;
+        }
+        const cfw_hall_config_t *hcfg = &prof->hall[k];
+        const cfw_analog_curve_t *curve =
+            (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &prof->curves[hcfg->curve_id] : NULL;
+        g_pressed[k] =
+            cfw_hall_process_sample_ex(&g_hall_state[k], &g_cal[k], g_raw_adc[site], hcfg, curve,
+                                       CFW_HALL_ASSUMED_SPAN, CFW_HALL_NOISE_BAND, filter_shift);
+        g_travel_cmm[k] = g_hall_state[k].travel_cmm;
+    }
+}
+
+static void warmup_and_seed_baselines(void) {
+    uint32_t accum[CFW_MATRIX_KEY_COUNT];
+    memset(accum, 0, sizeof(accum));
+
+    /* 先丟棄 2 幀剛通電後的暫態樣本，再取 8 幀平均建立零幽靈靜止基準 */
+    bsp_keyscan_scan(g_raw_adc);
+    bsp_keyscan_scan(g_raw_adc);
+
+    for (uint32_t f = 0U; f < CFW_WARMUP_SCAN_FRAMES; ++f) {
+        bsp_keyscan_scan(g_raw_adc);
+        for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+            uint8_t site = CFW_BOARD_KEY_TO_SITE[k];
+            if (site < CFW_MATRIX_SITES) {
+                accum[k] += (uint32_t)g_raw_adc[site];
+            }
+        }
+    }
+
+    for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        uint16_t avg = (uint16_t)(accum[k] / CFW_WARMUP_SCAN_FRAMES);
+        cfw_hall_cal_seed_baseline(&g_cal[k], avg, CFW_HALL_ASSUMED_SPAN, CFW_HALL_FULL_TRAVEL_CMM);
+        g_hall_state[k].filtered_adc = avg;
+        g_hall_state[k].filter_primed = true;
+    }
+}
 
 static bool check_boot_escape_fallback(void) {
     bsp_keyscan_scan(g_raw_adc);
@@ -88,14 +146,17 @@ int main(void) {
     /* 3. 載入 Flash 持久化設定檔（空白、舊版 Schema 或損毀時自動載入 60HE v2 預設） */
     (void)cfw_storage_load(bsp_flash_ops(), CFW_MEM_CONFIG_SECTOR_ADDR, &g_config);
 
-    /* 4. 初始化磁軸狀態、校準、60HE v2 鍵位執行期、RGB 與 Wootility 協定 */
+    /* 4. 初始化磁軸狀態、校準、開機 8 幀暖機靜止基準、60HE v2 鍵位、RGB 與 Wootility 協定 */
     for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
         cfw_hall_state_init(&g_hall_state[k]);
         cfw_hall_cal_init(&g_cal[k], CFW_HALL_PRESS_DECREASES != 0U);
     }
+    warmup_and_seed_baselines();
+
     cfw_keymap_runtime_init(&g_keymap_rt);
     cfw_rgb_state_init(&g_rgb_state);
     cfw_woot_init(&g_woot_ctx, CFW_USB_VID, CFW_USB_PID, &g_config, &g_keymap_rt, &g_rgb_state);
+    cfw_woot_bind_diagnostics(&g_woot_ctx, g_raw_adc, g_cal, g_hall_state);
 
     uint8_t uid[12];
     bsp_read_mcu_uid(uid);
@@ -122,27 +183,17 @@ int main(void) {
             bsp_enter_ry_bootloader();
         }
 
-        /* ===== 熱路徑第一優先：極速 61 鍵掃描 + 零除法磁軸 + 60HE v2 引擎 + USB 8kHz 送出 ===== */
-        bsp_keyscan_scan(g_raw_adc);
-
+        /* ===== 熱路徑第一優先：管線化 61 鍵掃描 + 零除法磁軸（藏於 5 µs 欄穩壓空檔） ===== */
         uint8_t active_prof_idx =
             (g_config.active_profile < CFW_MAX_PROFILES) ? g_config.active_profile : 0U;
         const cfw_user_profile_t *active_prof = &g_config.profiles[active_prof_idx];
-        uint8_t filter_shift = g_config.adc_filter_shift;
         bool tachyon = (g_config.tachyon_mode != 0U);
 
-        for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
-            uint8_t site = CFW_BOARD_KEY_TO_SITE[k];
-            uint16_t raw = (site < CFW_MATRIX_SITES) ? g_raw_adc[site] : 0U;
-            const cfw_hall_config_t *hcfg = &active_prof->hall[k];
-            const cfw_analog_curve_t *curve = (hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
-                                                  ? &active_prof->curves[hcfg->curve_id]
-                                                  : NULL;
-            g_pressed[k] = cfw_hall_process_sample_ex(&g_hall_state[k], &g_cal[k], raw, hcfg, curve,
-                                                      CFW_HALL_ASSUMED_SPAN, CFW_HALL_NOISE_BAND,
-                                                      filter_shift);
-            g_travel_cmm[k] = g_hall_state[k].travel_cmm;
-        }
+        cfw_pipeline_ctx_t pctx = {
+            .active_prof = active_prof,
+            .filter_shift = g_config.adc_filter_shift,
+        };
+        bsp_keyscan_scan_pipelined(g_raw_adc, process_column_hall_cb, &pctx);
 
         /* 建構 60HE v2 全功能報表（DKS / Rappy Snappy / SOCD / Mod-Tap / Toggle / 4 層 Fn） */
         cfw_keymap_build_reports_ex(&g_keymap_rt, &active_prof->keymap, g_pressed, g_travel_cmm,
@@ -192,7 +243,7 @@ int main(void) {
         /* 處理 Wootility 設定通道回應 */
         bsp_usb_poll_channel();
 
-        /* 週期性送出 Wooting Analog SDK 類比深度報表（Tachyon 模式維持 1 kHz 低負載送出） */
+        /* 週期性送出 Wooting Analog SDK 類比深度報表 */
         if ((now_ms - last_analog_ms) >= CFW_ANALOG_INTERVAL_MS) {
             last_analog_ms = now_ms;
             size_t used = cfw_woot_build_analog_report(g_hall_state, g_analog_report);

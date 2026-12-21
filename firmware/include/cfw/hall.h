@@ -88,6 +88,10 @@ void cfw_hall_state_init(cfw_hall_key_state_t *state);
 /* 初始化動態校準結構 */
 void cfw_hall_cal_init(cfw_hall_calibration_t *cal, bool press_decreases);
 
+/* 以開機暖機平均樣本直接建立穩定靜止基準與預填 Q16 零除法快取 */
+void cfw_hall_cal_seed_baseline(cfw_hall_calibration_t *cal, uint16_t avg_raw_adc,
+                                uint16_t assumed_span, uint16_t full_travel_cmm);
+
 /* 手動刷新 Q16 零除法快取（於基準或底端更新時自動呼叫） */
 void cfw_hall_cal_refresh_cache(cfw_hall_calibration_t *cal, uint16_t full_travel_cmm);
 

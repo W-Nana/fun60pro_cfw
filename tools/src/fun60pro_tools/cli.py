@@ -411,6 +411,9 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
                     ("GetKeyHall(W=16)", 0x33, bytes([16])),
                     ("GetTachyon", 0x39, b""),
                     ("GetPollingRate", 0x3B, b""),
+                    ("GetKeyRawAdc(Esc=0)", 0x42, bytes([0])),
+                    ("GetKeyRawAdc(W=16)", 0x42, bytes([16])),
+                    ("GetKeyRawAdc(Space=56)", 0x42, bytes([56])),
                     ("GetPerfStats", 0x3F, b""),
                 ]
                 all_pass = True
@@ -426,6 +429,17 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
                             f"      [PASS] {label}: cmd=0x{rcmd:02X} status=0x{rsts:02X}"
                             f" payload={rpay.hex(' ')}"
                         )
+                        if rcmd == 0x42 and rsts == 0x88 and len(rpay) >= 10:
+                            k_i = rpay[0]
+                            raw_v = rpay[1] | (rpay[2] << 8)
+                            base_v = rpay[3] | (rpay[4] << 8)
+                            btm_v = rpay[5] | (rpay[6] << 8)
+                            trv_v = rpay[7] | (rpay[8] << 8)
+                            prs_v = rpay[9]
+                            print(
+                                f"             -> key={k_i} raw={raw_v} base={base_v} "
+                                f"btm={btm_v} travel={trv_v / 100:.2f}mm pressed={bool(prs_v)}"
+                            )
                         if rcmd == 0x3F and rsts == 0x88:
                             perf = parse_perf_stats(rpay)
                             if perf is not None:
@@ -433,8 +447,8 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
                                     f"             -> 實機效能遙測：avg={perf.avg_scan_us} µs "
                                     f"(~{perf.approx_scan_hz:.0f} Hz) | "
                                     f"last={perf.last_scan_us} µs | peak={perf.peak_scan_us} µs | "
-                                    f"frames={perf.scan_frames} | polling={perf.polling_hz} Hz | "
-                                    f"tachyon={perf.tachyon_mode}"
+                                    f"frames={perf.scan_frames} | kb_tx={perf.usb_kb_tx_cnt} | "
+                                    f"polling={perf.polling_hz} Hz | tachyon={perf.tachyon_mode}"
                                 )
                         if rsts != 0x88:
                             all_pass = False

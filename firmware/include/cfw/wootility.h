@@ -78,6 +78,7 @@ typedef enum {
     CFW_WOOT_CMD_GET_PERF_STATS = 0x3FU,
     CFW_WOOT_CMD_SET_ANALOG_CURVE = 0x40U,
     CFW_WOOT_CMD_SET_KEY_LAYERS = 0x41U,
+    CFW_WOOT_CMD_GET_KEY_RAW_ADC = 0x42U,
 } cfw_woot_cmd_t;
 
 typedef enum {
@@ -104,6 +105,9 @@ typedef struct {
     cfw_config_blob_t *config;
     cfw_keymap_runtime_t *keymap_rt;
     cfw_rgb_state_t *rgb_state;
+    const uint16_t *diag_raw_adc;
+    const cfw_hall_calibration_t *diag_cal;
+    const cfw_hall_key_state_t *diag_hall;
     cfw_perf_stats_t perf;
     bool config_dirty;
     bool save_requested;
@@ -120,6 +124,10 @@ void cfw_woot_set_mcu_uid(cfw_woot_ctx_t *ctx, const uint8_t uid[12]);
 
 /* 更新單幀掃描微秒耗時遙測 */
 void cfw_woot_record_scan_us(cfw_woot_ctx_t *ctx, uint32_t scan_us);
+
+/* 綁定唯讀硬體 ADC／校準／磁軸診斷指標（供 GetKeyRawAdc 即時回傳） */
+void cfw_woot_bind_diagnostics(cfw_woot_ctx_t *ctx, const uint16_t *raw_adc,
+                               const cfw_hall_calibration_t *cal, const cfw_hall_key_state_t *hall);
 
 /* 透過 Wooting 60HE (v2) (row, col) 反查 FUN60 Pro 邏輯鍵索引（無對應時回傳 0xFF） */
 uint8_t cfw_woot_matrix_to_key(uint8_t row, uint8_t col);
