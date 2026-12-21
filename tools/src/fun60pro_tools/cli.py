@@ -172,6 +172,59 @@ def _cmd_restore_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_flash_stock(args: argparse.Namespace) -> int:
+    """從 3151:502A Bootloader 刷回原廠映像，並可選配自動還原板載配置備份。"""
+    stock_slice = extract_stock_slice(args.stock_image.read_bytes())
+    stock_cks = compute_transfer_checksum(stock_slice)
+    print(f"原廠映像：{args.stock_image}（切片 {len(stock_slice)} B, cks=0x{stock_cks:06X}）")
+    if not args.arm:
+        print("Dry-run 模式：請加上 --arm 實際刷回原廠映像。")
+        return 0
+
+    boot_devs = [d for d in find_ry5088_devices() if d.mode == "bootloader"]
+    if not boot_devs:
+        print("錯誤：未偵測到處於 Bootloader (3151:502A) 的裝置。", file=sys.stderr)
+        return 1
+
+    print(
+        f"[1/3] 正在透過 {boot_devs[0].hidraw_path} 刷回原廠映像"
+        f"（chunk_delay={args.delay_ms}ms）..."
+    )
+    ack = flash_slice_over_bootloader(
+        boot_devs[0],
+        stock_slice,
+        chunk_delay_s=args.delay_ms / 1000.0,
+    )
+    print(f"      傳輸完成：ACK ok={ack.ok}, dev_cks={ack.device_checksum}, raw={ack.raw_hex}")
+    if ack.ok is False:
+        print("錯誤：原廠映像校驗失敗，裝置仍留在 Bootloader。", file=sys.stderr)
+        return 1
+
+    print("[2/3] 等待鍵盤重啟並恢復為正常模式 (3151:502D)...")
+    normal_dev = wait_for_mode("normal", timeout_s=20.0)
+    if normal_dev is None:
+        print("錯誤：20 秒內未見正常模式裝置重新列舉。", file=sys.stderr)
+        return 1
+    time.sleep(0.6)
+    raw_infor = read_only_query(normal_dev.hidraw_path, 0x8F)
+    print(
+        f"      原廠韌體已恢復：{normal_dev.hidraw_path}"
+        f" | GET_INFOR={parse_get_infor(raw_infor)}"
+    )
+
+    if args.restore_backup is not None:
+        print(f"[3/3] 正在由 {args.restore_backup} 還原板載配置並逐項比對...")
+        sent, diffs, _after = restore_and_verify(normal_dev, args.restore_backup)
+        print(f"      已寫回 {sent} 筆設定封包。")
+        if diffs:
+            print("警告：還原後比對仍有以下差異：", file=sys.stderr)
+            for d in diffs:
+                print(f"  - {d}", file=sys.stderr)
+            return 1
+        print("還原驗證 100% 通過：所有主設定、LED、磁軸參數、Keymatrix 與 Fn 層皆與備份一致！")
+    return 0
+
+
 def _cmd_test_roundtrip(args: argparse.Namespace) -> int:
     """執行方案 A 完整安全寫入回退閉環測試並還原板載配置。"""
     stock_bytes = args.stock_image.read_bytes()
@@ -330,6 +383,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_restore.add_argument("backup", type=Path, help="備份 JSON 檔案路徑")
     p_restore.add_argument("--arm", action="store_true", help="確認實際寫回裝置")
     p_restore.set_defaults(func=_cmd_restore_config)
+
+    p_stock = sub.add_parser(
+        "flash-stock",
+        help="從 3151:502A Bootloader 刷回原廠韌體並可選配還原板載配置（須加 --arm）",
+    )
+    p_stock.add_argument("stock_image", type=Path, help="同型號原廠完整韌體路徑")
+    p_stock.add_argument("--restore-backup", type=Path, default=None, help="刷回後還原的備份 JSON")
+    p_stock.add_argument("--delay-ms", type=float, default=5.0, help="每個 64B chunk 間隔毫秒數")
+    p_stock.add_argument("--arm", action="store_true", help="確認實際執行刷寫")
+    p_stock.set_defaults(func=_cmd_flash_stock)
 
     p_rt = sub.add_parser(
         "test-roundtrip",

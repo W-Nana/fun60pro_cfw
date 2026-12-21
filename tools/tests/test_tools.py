@@ -28,6 +28,8 @@ from fun60pro_tools.probe import (
 )
 from fun60pro_tools.restore import (
     build_restore_frames,
+    build_set_fn_frame,
+    build_set_keymatrix_frame,
     build_set_led_param_frame,
     compare_backups,
 )
@@ -180,6 +182,16 @@ def test_collect_readonly_backup_uses_only_get_opcodes() -> None:
     led_frame = build_set_led_param_frame(data["raw"]["single_commands"]["get_led_param"])
     assert led_frame[0] == 0x07
     assert (sum(led_frame[:9]) & 0xFF) == 0xFF
+
+    km_frame = build_set_keymatrix_frame(0, 3, 0, bytes.fromhex("0a010000"))
+    assert km_frame[0] == 0x0A
+    assert (sum(km_frame[:8]) & 0xFF) == 0xFF
+    assert km_frame[8:12] == bytes.fromhex("0a010000")
+
+    fn_frame = build_set_fn_frame(0, 0, 2, bytes.fromhex("00390000"))
+    assert fn_frame[0] == 0x10
+    assert (sum(fn_frame[:8]) & 0xFF) == 0xFF
+    assert fn_frame[8:12] == bytes.fromhex("00390000")
 
 
 def test_flash_slice_checksum_and_ack() -> None:

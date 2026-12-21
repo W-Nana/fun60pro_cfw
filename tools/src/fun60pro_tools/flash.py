@@ -238,7 +238,12 @@ def enter_bootloader_from_normal(
     return boot_dev
 
 
-def flash_slice_over_bootloader(boot_dev: DetectedDevice, slice_data: bytes) -> BootloaderAck:
+def flash_slice_over_bootloader(
+    boot_dev: DetectedDevice,
+    slice_data: bytes,
+    *,
+    chunk_delay_s: float = 0.005,
+) -> BootloaderAck:
     """透過 3151:502A Bootloader 串流寫入已驗證的 0x5000 切片並讀取完成 ACK。"""
     validate_slice_bytes(slice_data)
     chunks = chunkify_64(slice_data)
@@ -251,13 +256,17 @@ def flash_slice_over_bootloader(boot_dev: DetectedDevice, slice_data: bytes) -> 
     fd = os.open(str(boot_dev.hidraw_path), os.O_RDWR)
     try:
         _send_feature_64(fd, build_start_frame(chunk_count, len(slice_data)))
-        time.sleep(0.03)
+        time.sleep(0.05)
+        start_ack = _recv_feature_64(fd)
+        if start_ack and not (start_ack[0] == 0xAB and start_ack[1] == 0xC0):
+            raise RuntimeError(f"Bootloader START ACK 異常：{start_ack[:8].hex(' ')}")
+        time.sleep(0.02)
         for chunk in chunks:
             _send_feature_64(fd, chunk)
-            time.sleep(0.002)
-        time.sleep(0.03)
+            time.sleep(chunk_delay_s)
+        time.sleep(0.05)
         _send_feature_64(fd, build_complete_frame(chunk_count, checksum))
-        time.sleep(0.06)
+        time.sleep(0.10)
         ack_raw = _recv_feature_64(fd)
     finally:
         os.close(fd)
