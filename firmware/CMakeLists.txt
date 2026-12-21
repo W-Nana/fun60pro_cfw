@@ -17,6 +17,9 @@ target_compile_options(cfw_warnings INTERFACE
 if(CFW_BUILD_HOST_TESTS OR CFW_BUILD_FIRMWARE)
     add_library(cfw_core STATIC
         src/core/hall.c
+        src/core/keymap.c
+        src/core/rgb.c
+        src/core/storage.c
         src/core/wootility.c
     )
 

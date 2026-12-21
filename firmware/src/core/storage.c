@@ -1,0 +1,132 @@
+#include "cfw/storage.h"
+
+#include <string.h>
+
+uint32_t cfw_crc32(const uint8_t *data, size_t len) {
+    if (data == NULL) {
+        return 0U;
+    }
+    uint32_t crc = 0xFFFFFFFFUL;
+    for (size_t i = 0U; i < len; ++i) {
+        crc ^= (uint32_t)data[i];
+        for (uint32_t bit = 0U; bit < 8U; ++bit) {
+            if ((crc & 1UL) != 0UL) {
+                crc = (crc >> 1) ^ 0xEDB88320UL;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    return ~crc;
+}
+
+bool cfw_storage_range_is_safe(uint32_t addr, size_t len) {
+    if (len == 0U) {
+        return false;
+    }
+    uint64_t start = (uint64_t)addr;
+    uint64_t end = start + (uint64_t)len;
+
+    /* 嚴禁覆寫 Bootloader、Chip-ID 標頭或 App Slot 本身，僅允許位於 config 區之後 */
+    if (start < (uint64_t)CFW_MEM_CONFIG_SECTOR_ADDR) {
+        return false;
+    }
+    /* 不可超出 256 KB 內部 Flash 結尾 0x08040000 */
+    if (end > 0x08040000ULL) {
+        return false;
+    }
+    /* 嚴禁與出廠磁軸校準區 (0x08032000..0x080337FF) 有任何重疊 */
+    if (start < (uint64_t)CFW_STORAGE_CAL_PROTECT_END &&
+        end > (uint64_t)CFW_STORAGE_CAL_PROTECT_START) {
+        return false;
+    }
+    return true;
+}
+
+void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
+    if (cfg == NULL) {
+        return;
+    }
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->magic = CFW_STORAGE_MAGIC;
+    cfg->schema_version = CFW_STORAGE_SCHEMA_VERSION;
+    cfg->active_profile = 0U;
+    cfg->usb_nkro_enable = 1U;
+    cfg->polling_rate_hz = CFW_USB_POLLING_RATE_HZ;
+
+    for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
+        for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+            cfw_hall_config_default(&cfg->profiles[p].hall[k]);
+        }
+        cfw_keymap_profile_load_default(&cfg->profiles[p].keymap);
+        cfw_rgb_profile_default(&cfg->profiles[p].rgb);
+    }
+
+    size_t body_len = offsetof(cfw_config_blob_t, crc32);
+    cfg->crc32 = cfw_crc32((const uint8_t *)cfg, body_len);
+}
+
+cfw_storage_status_t cfw_storage_load(const cfw_flash_ops_t *ops, uint32_t base_addr,
+                                      cfw_config_blob_t *out_cfg) {
+    if (ops == NULL || ops->read == NULL || out_cfg == NULL) {
+        return CFW_STORAGE_ERR_INVALID_ARG;
+    }
+
+    if (ops->read(base_addr, (uint8_t *)out_cfg, sizeof(*out_cfg), ops->user_ctx) != 0) {
+        cfw_config_load_defaults(out_cfg);
+        return CFW_STORAGE_ERR_IO;
+    }
+
+    size_t body_len = offsetof(cfw_config_blob_t, crc32);
+    uint32_t expected_crc = cfw_crc32((const uint8_t *)out_cfg, body_len);
+
+    if (out_cfg->magic != CFW_STORAGE_MAGIC ||
+        out_cfg->schema_version != CFW_STORAGE_SCHEMA_VERSION ||
+        out_cfg->active_profile >= CFW_MAX_PROFILES || out_cfg->crc32 != expected_crc) {
+        cfw_config_load_defaults(out_cfg);
+        return CFW_STORAGE_LOADED_DEFAULTS;
+    }
+
+    return CFW_STORAGE_OK;
+}
+
+cfw_storage_status_t cfw_storage_save(const cfw_flash_ops_t *ops, uint32_t base_addr,
+                                      cfw_config_blob_t *cfg) {
+    if (ops == NULL || ops->erase_sector == NULL || ops->write_words == NULL || cfg == NULL) {
+        return CFW_STORAGE_ERR_INVALID_ARG;
+    }
+
+    size_t total_size = sizeof(*cfg);
+    size_t padded_bytes = ((total_size + CFW_STORAGE_SECTOR_SIZE - 1U) / CFW_STORAGE_SECTOR_SIZE) *
+                          CFW_STORAGE_SECTOR_SIZE;
+
+    if ((base_addr % CFW_STORAGE_SECTOR_SIZE) != 0U ||
+        !cfw_storage_range_is_safe(base_addr, padded_bytes)) {
+        return CFW_STORAGE_ERR_PROTECTED_ADDR;
+    }
+
+    cfg->magic = CFW_STORAGE_MAGIC;
+    cfg->schema_version = CFW_STORAGE_SCHEMA_VERSION;
+    if (cfg->active_profile >= CFW_MAX_PROFILES) {
+        cfg->active_profile = 0U;
+    }
+    size_t body_len = offsetof(cfw_config_blob_t, crc32);
+    cfg->crc32 = cfw_crc32((const uint8_t *)cfg, body_len);
+
+    size_t sector_count = padded_bytes / CFW_STORAGE_SECTOR_SIZE;
+    for (size_t s = 0U; s < sector_count; ++s) {
+        uint32_t sector_addr = base_addr + (uint32_t)(s * CFW_STORAGE_SECTOR_SIZE);
+        if (ops->erase_sector(sector_addr, ops->user_ctx) != 0) {
+            return CFW_STORAGE_ERR_IO;
+        }
+    }
+
+    /* 以 32-bit word 為單位寫入 Flash */
+    size_t word_count = (total_size + 3U) / 4U;
+    if (ops->write_words(base_addr, (const uint32_t *)(const void *)cfg, word_count,
+                         ops->user_ctx) != 0) {
+        return CFW_STORAGE_ERR_IO;
+    }
+
+    return CFW_STORAGE_OK;
+}

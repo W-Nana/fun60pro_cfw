@@ -1,11 +1,21 @@
 #ifndef CFW_RGB_H
 #define CFW_RGB_H
 
+#include "cfw/board_config.h"
+
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* WS2812 SPI 位元編碼常數（6.75 MHz SPI2，每 LED 24 bytes GRB） */
+#define CFW_WS2812_BIT0 0xC0U
+#define CFW_WS2812_BIT1 0xF0U
+#define CFW_WS2812_BYTES_PER_LED 24U
+#define CFW_WS2812_FRAME_BYTES (CFW_RGB_LED_COUNT * CFW_WS2812_BYTES_PER_LED)
 
 /* 單顆 LED RGB 顏色資料結構 */
 typedef struct {
@@ -14,14 +24,55 @@ typedef struct {
     uint8_t b;
 } cfw_rgb_color_t;
 
-/* 燈效模式列舉（後續對齊 Wootility 燈效參數） */
+/* 燈效模式列舉 */
 typedef enum {
     CFW_RGB_EFFECT_OFF = 0,
     CFW_RGB_EFFECT_STATIC = 1,
     CFW_RGB_EFFECT_BREATHING = 2,
     CFW_RGB_EFFECT_WAVE = 3,
-    CFW_RGB_EFFECT_REACTIVE = 4,
+    CFW_RGB_EFFECT_RAINBOW = 4,
+    CFW_RGB_EFFECT_REACTIVE = 5,
 } cfw_rgb_effect_t;
+
+typedef struct {
+    cfw_rgb_effect_t effect;
+    uint8_t brightness; /* 0..255 */
+    uint8_t speed;      /* 1..10 */
+    cfw_rgb_color_t primary_color;
+    cfw_rgb_color_t per_key_colors[CFW_RGB_LED_COUNT];
+    bool use_per_key;
+} cfw_rgb_profile_t;
+
+typedef struct {
+    bool host_control_active;
+    bool host_override[CFW_RGB_LED_COUNT];
+    cfw_rgb_color_t host_colors[CFW_RGB_LED_COUNT];
+    uint8_t reactive_heat[CFW_RGB_LED_COUNT];
+    cfw_rgb_color_t frame_keys[CFW_RGB_LED_COUNT];
+} cfw_rgb_state_t;
+
+/* 載入預設 RGB 燈效設定 */
+void cfw_rgb_profile_default(cfw_rgb_profile_t *profile);
+
+/* 初始化 RGB 執行期狀態 */
+void cfw_rgb_state_init(cfw_rgb_state_t *state);
+
+/* 將 Wooting RGB565 格式轉為 24-bit RGB888 */
+cfw_rgb_color_t cfw_rgb_from_rgb565(uint16_t rgb565);
+
+/* 主機（Wootility / Wooting RGB SDK）直接覆寫單鍵顏色與重置控制 */
+void cfw_rgb_host_enter(cfw_rgb_state_t *state);
+void cfw_rgb_host_leave(cfw_rgb_state_t *state);
+void cfw_rgb_host_set_key(cfw_rgb_state_t *state, uint8_t key_idx, cfw_rgb_color_t color);
+void cfw_rgb_host_reset_key(cfw_rgb_state_t *state, uint8_t key_idx);
+
+/* 依目前時間與按鍵觸發狀態計算本幀各鍵顏色（frame_keys） */
+void cfw_rgb_render(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
+                    const bool *key_pressed, uint32_t now_ms);
+
+/* 將邏輯鍵顏色依板級蛇形順序編碼為 WS2812 SPI GRB 位元串流 */
+void cfw_rgb_encode_ws2812(const cfw_rgb_color_t key_colors[CFW_RGB_LED_COUNT],
+                           uint8_t out_spi_buf[CFW_WS2812_FRAME_BYTES]);
 
 #ifdef __cplusplus
 }

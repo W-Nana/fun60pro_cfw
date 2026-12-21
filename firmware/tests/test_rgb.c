@@ -1,0 +1,75 @@
+#include "cfw/rgb.h"
+#include "test_harness.h"
+
+#include <string.h>
+
+static void test_rgb565_conversion_and_host_control(void) {
+    cfw_rgb_color_t red = cfw_rgb_from_rgb565(0xF800U);
+    CFW_ASSERT_EQ_UINT(255U, red.r);
+    CFW_ASSERT_EQ_UINT(0U, red.g);
+    CFW_ASSERT_EQ_UINT(0U, red.b);
+
+    cfw_rgb_color_t green = cfw_rgb_from_rgb565(0x07E0U);
+    CFW_ASSERT_EQ_UINT(0U, green.r);
+    CFW_ASSERT_EQ_UINT(255U, green.g);
+    CFW_ASSERT_EQ_UINT(0U, green.b);
+
+    cfw_rgb_profile_t prof;
+    cfw_rgb_state_t state;
+    cfw_rgb_profile_default(&prof);
+    cfw_rgb_state_init(&state);
+    prof.effect = CFW_RGB_EFFECT_OFF;
+
+    /* 主機控制接管單鍵顏色，即使燈效為 OFF 亦應覆寫 */
+    cfw_rgb_host_enter(&state);
+    cfw_rgb_host_set_key(&state, 0U, red);
+    cfw_rgb_render(&state, &prof, NULL, 100U);
+    CFW_ASSERT_EQ_UINT(255U, state.frame_keys[0].r);
+    CFW_ASSERT_EQ_UINT(0U, state.frame_keys[1].r);
+
+    cfw_rgb_host_reset_key(&state, 0U);
+    cfw_rgb_render(&state, &prof, NULL, 120U);
+    CFW_ASSERT_EQ_UINT(0U, state.frame_keys[0].r);
+}
+
+static void test_ws2812_serpentine_encoding(void) {
+    cfw_rgb_color_t keys[CFW_RGB_LED_COUNT];
+    uint8_t spi_buf[CFW_WS2812_FRAME_BYTES];
+    memset(keys, 0, sizeof(keys));
+
+    /* key 0 位於 chain 0，設為純綠 (G=0xFF, R=0x00, B=0x00) */
+    keys[0].r = 0x00U;
+    keys[0].g = 0xFFU;
+    keys[0].b = 0x00U;
+
+    /* key 27 位於蛇形燈鏈 chain 14（第 2 列最右側起始），設為純紅 */
+    keys[27].r = 0xFFU;
+    keys[27].g = 0x00U;
+    keys[27].b = 0x00U;
+
+    cfw_rgb_encode_ws2812(keys, spi_buf);
+
+    /* chain 0: GRB = FF 00 00 -> 前 8 bytes 為 0xF0，後 16 bytes 為 0xC0 */
+    for (uint32_t i = 0U; i < 8U; ++i) {
+        CFW_ASSERT_EQ_UINT(CFW_WS2812_BIT1, spi_buf[i]);
+    }
+    for (uint32_t i = 8U; i < 24U; ++i) {
+        CFW_ASSERT_EQ_UINT(CFW_WS2812_BIT0, spi_buf[i]);
+    }
+
+    /* chain 14: GRB = 00 FF 00 -> 中間 8 bytes（Red）為 0xF0 */
+    const uint8_t *slot14 = &spi_buf[14U * CFW_WS2812_BYTES_PER_LED];
+    for (uint32_t i = 0U; i < 8U; ++i) {
+        CFW_ASSERT_EQ_UINT(CFW_WS2812_BIT0, slot14[i]);
+    }
+    for (uint32_t i = 8U; i < 16U; ++i) {
+        CFW_ASSERT_EQ_UINT(CFW_WS2812_BIT1, slot14[i]);
+    }
+}
+
+int main(void) {
+    printf("執行 RGB 燈效與 WS2812 編碼單元測試...\n");
+    CFW_RUN_TEST(test_rgb565_conversion_and_host_control);
+    CFW_RUN_TEST(test_ws2812_serpentine_encoding);
+    CFW_TEST_SUMMARY();
+}

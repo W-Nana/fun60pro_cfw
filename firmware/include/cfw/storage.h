@@ -1,6 +1,12 @@
 #ifndef CFW_STORAGE_H
 #define CFW_STORAGE_H
 
+#include "cfw/board_config.h"
+#include "cfw/hall.h"
+#include "cfw/keymap.h"
+#include "cfw/rgb.h"
+
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -9,16 +15,67 @@ extern "C" {
 #endif
 
 /*
- * Flash 持久化抽象介面（依賴注入設計）
+ * Flash 持久化設定檔引擎（依賴注入設計，100% 硬體無關可測試）
  *
- * 實機環境由 AT32F405 EFC 驅動實作；主機單元測試則可注入記憶體陣列模擬器。
+ * 記憶體保護紅線：
+ *   - 嚴禁寫入 Bootloader 與 Chip-ID 區（< 0x08005200）
+ *   - 嚴禁寫入出廠磁軸校準區（0x08032000..0x080337FF）
  */
+
+#define CFW_STORAGE_MAGIC 0x43303646UL /* "F60C" */
+#define CFW_STORAGE_SCHEMA_VERSION 1U
+#define CFW_STORAGE_SECTOR_SIZE 2048U
+#define CFW_STORAGE_CAL_PROTECT_START 0x08032000UL
+#define CFW_STORAGE_CAL_PROTECT_END 0x08033800UL
+
 typedef struct {
     int (*read)(uint32_t addr, uint8_t *buf, size_t len, void *user_ctx);
     int (*erase_sector)(uint32_t addr, void *user_ctx);
     int (*write_words)(uint32_t addr, const uint32_t *words, size_t word_count, void *user_ctx);
     void *user_ctx;
 } cfw_flash_ops_t;
+
+typedef struct {
+    cfw_hall_config_t hall[CFW_MATRIX_KEY_COUNT];
+    cfw_keymap_profile_t keymap;
+    cfw_rgb_profile_t rgb;
+} cfw_user_profile_t;
+
+typedef struct {
+    uint32_t magic;
+    uint16_t schema_version;
+    uint8_t active_profile;
+    uint8_t usb_nkro_enable;
+    uint16_t polling_rate_hz;
+    uint16_t reserved;
+    cfw_user_profile_t profiles[CFW_MAX_PROFILES];
+    uint32_t crc32;
+} cfw_config_blob_t;
+
+typedef enum {
+    CFW_STORAGE_OK = 0,
+    CFW_STORAGE_LOADED_DEFAULTS = 1,
+    CFW_STORAGE_ERR_INVALID_ARG = -1,
+    CFW_STORAGE_ERR_PROTECTED_ADDR = -2,
+    CFW_STORAGE_ERR_IO = -3,
+} cfw_storage_status_t;
+
+/* 標準 IEEE 802.3 CRC32 計算 */
+uint32_t cfw_crc32(const uint8_t *data, size_t len);
+
+/* 檢查目標位址與長度是否違反硬體保護紅線（Bootloader / 出廠校準區） */
+bool cfw_storage_range_is_safe(uint32_t addr, size_t len);
+
+/* 將設定檔初始化為板級安全預設值 */
+void cfw_config_load_defaults(cfw_config_blob_t *cfg);
+
+/* 由 Flash 載入並驗證 Magic / Schema / CRC32；若空白或損毀則自動填回預設值 */
+cfw_storage_status_t cfw_storage_load(const cfw_flash_ops_t *ops, uint32_t base_addr,
+                                      cfw_config_blob_t *out_cfg);
+
+/* 計算 CRC32 並安全寫入 Flash（寫入前強制驗證安全位址區間） */
+cfw_storage_status_t cfw_storage_save(const cfw_flash_ops_t *ops, uint32_t base_addr,
+                                      cfw_config_blob_t *cfg);
 
 #ifdef __cplusplus
 }
