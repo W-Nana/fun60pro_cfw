@@ -470,7 +470,7 @@ int main(void) {
             g_woot_ctx.save_requested && ((now_ms - last_write_ms) >= CFW_SAVE_FAST_DEBOUNCE_MS);
         bool lazy_save_ready = g_woot_ctx.config_dirty && dirty_timer_active &&
                                ((now_ms - dirty_since_ms) >= CFW_SAVE_DEBOUNCE_MS);
-        if (fast_save_ready || lazy_save_ready) {
+        if (!g_woot_ctx.reload_requested && (fast_save_ready || lazy_save_ready)) {
             g_woot_ctx.save_requested = false;
             g_woot_ctx.config_dirty = false;
             dirty_timer_active = false;

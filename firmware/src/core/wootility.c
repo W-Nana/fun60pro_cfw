@@ -79,27 +79,40 @@ static bool pb_read_varint(const uint8_t *src, size_t len, size_t *pos, uint32_t
     return false;
 }
 
+/* 無溢位讀取 Protobuf length-delimited 子訊息長度（防止 32-bit ARM size_t 加法回繞） */
+static bool pb_read_sub_len(const uint8_t *src, size_t end, size_t *pos, uint32_t *out_len) {
+    uint32_t v = 0U;
+    if (!pb_read_varint(src, end, pos, &v) || *pos > end || (size_t)v > (end - *pos)) {
+        return false;
+    }
+    *out_len = v;
+    return true;
+}
+
 static bool pb_skip_field(const uint8_t *src, size_t len, size_t *pos, uint8_t wire_type) {
     uint32_t v = 0U;
+    if (*pos > len) {
+        return false;
+    }
     if (wire_type == 0U) {
         return pb_read_varint(src, len, pos, &v);
     }
     if (wire_type == 1U) {
-        if (*pos + 8U > len) {
+        if ((len - *pos) < 8U) {
             return false;
         }
         *pos += 8U;
         return true;
     }
     if (wire_type == 2U) {
-        if (!pb_read_varint(src, len, pos, &v) || (*pos + (size_t)v) > len) {
+        if (!pb_read_sub_len(src, len, pos, &v)) {
             return false;
         }
         *pos += (size_t)v;
         return true;
     }
     if (wire_type == 5U) {
-        if (*pos + 4U > len) {
+        if ((len - *pos) < 4U) {
             return false;
         }
         *pos += 4U;
@@ -597,7 +610,7 @@ static void pb_decode_actuation_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, c
             continue;
         }
         uint32_t sub_len = 0U;
-        if (!pb_read_varint(pb, pb_len, &pos, &sub_len) || pos + sub_len > pb_len) {
+        if (!pb_read_sub_len(pb, pb_len, &pos, &sub_len)) {
             break;
         }
         size_t spos = pos;
@@ -626,7 +639,7 @@ static void pb_decode_actuation_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, c
                     }
                 } else if (sf == 1U && sw == 2U) {
                     uint32_t plen = 0U;
-                    if (!pb_read_varint(pb, send, &spos, &plen) || spos + plen > send) {
+                    if (!pb_read_sub_len(pb, send, &spos, &plen)) {
                         break;
                     }
                     size_t pend = spos + plen;
@@ -658,7 +671,7 @@ static void pb_decode_actuation_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, c
                 }
                 if ((rtag >> 3) == 1U && (rtag & 0x07U) == 2U) {
                     uint32_t rlen = 0U;
-                    if (!pb_read_varint(pb, send, &spos, &rlen) || spos + rlen > send) {
+                    if (!pb_read_sub_len(pb, send, &spos, &rlen)) {
                         break;
                     }
                     size_t rp = spos;
@@ -673,7 +686,7 @@ static void pb_decode_actuation_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, c
                         uint8_t vw = (uint8_t)(vtag & 0x07U);
                         if (fnum == 1U && vf == 1U && vw == 2U) {
                             uint32_t blen = 0U;
-                            if (!pb_read_varint(pb, rend, &rp, &blen) || rp + blen > rend) {
+                            if (!pb_read_sub_len(pb, rend, &rp, &blen)) {
                                 break;
                             }
                             for (uint32_t i = 0U; i < blen && i < 14U; ++i) {
@@ -690,7 +703,7 @@ static void pb_decode_actuation_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, c
                             rp += blen;
                         } else if (fnum == 3U && vf == 1U && vw == 2U) {
                             uint32_t plen = 0U;
-                            if (!pb_read_varint(pb, rend, &rp, &plen) || rp + plen > rend) {
+                            if (!pb_read_sub_len(pb, rend, &rp, &plen)) {
                                 break;
                             }
                             size_t pend = rp + plen;
@@ -851,7 +864,7 @@ static void pb_decode_full_rt_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, con
             continue;
         }
         uint32_t glen = 0U;
-        if (!pb_read_varint(pb, pb_len, &pos, &glen) || pos + glen > pb_len) {
+        if (!pb_read_sub_len(pb, pb_len, &pos, &glen)) {
             break;
         }
         size_t gpos = pos;
@@ -885,7 +898,7 @@ static void pb_decode_full_rt_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, con
                 }
             } else if (gf == 1U && gw == 2U) {
                 uint32_t klen = 0U;
-                if (!pb_read_varint(pb, gend, &gpos, &klen) || gpos + klen > gend) {
+                if (!pb_read_sub_len(pb, gend, &gpos, &klen)) {
                     break;
                 }
                 size_t kend = gpos + klen;
@@ -902,7 +915,7 @@ static void pb_decode_full_rt_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, con
                 gpos = kend;
             } else if (gf == 2U && gw == 2U) {
                 uint32_t clen = 0U;
-                if (!pb_read_varint(pb, gend, &gpos, &clen) || gpos + clen > gend) {
+                if (!pb_read_sub_len(pb, gend, &gpos, &clen)) {
                     break;
                 }
                 has_config = true;
@@ -1206,7 +1219,7 @@ static void pb_decode_akc_item(cfw_user_profile_t *prof, uint8_t *next_dks_slot,
             (void)pb_read_varint(pb, pb_len, &pos, &akc_layer);
         } else if (fnum >= 1U && fnum <= 5U && wtype == 2U) {
             uint32_t sl = 0U;
-            if (!pb_read_varint(pb, pb_len, &pos, &sl) || pos + sl > pb_len) {
+            if (!pb_read_sub_len(pb, pb_len, &pos, &sl)) {
                 break;
             }
             akc_kind = fnum;
@@ -1251,7 +1264,7 @@ static void pb_decode_akc_item(cfw_user_profile_t *prof, uint8_t *next_dks_slot,
             uint8_t sw = (uint8_t)(stag & 0x07U);
             if ((sf == 1U || sf == 2U) && sw == 2U) {
                 uint32_t bl = 0U;
-                if (!pb_read_varint(sub_ptr, sub_len, &sp, &bl) || sp + bl > sub_len) {
+                if (!pb_read_sub_len(sub_ptr, sub_len, &sp, &bl)) {
                     break;
                 }
                 size_t n = (bl < 4U) ? (size_t)bl : 4U;
@@ -1422,7 +1435,7 @@ static void pb_decode_akc_profile(cfw_user_profile_t *prof, const uint8_t *pb, s
         }
         if ((tag >> 3) == 1U && (tag & 0x07U) == 2U) {
             uint32_t ilen = 0U;
-            if (!pb_read_varint(pb, pb_len, &pos, &ilen) || pos + ilen > pb_len) {
+            if (!pb_read_sub_len(pb, pb_len, &pos, &ilen)) {
                 break;
             }
             pb_decode_akc_item(prof, &next_dks_slot, &pb[pos], (size_t)ilen);
@@ -1675,7 +1688,7 @@ static void pb_decode_rgb_half(cfw_user_profile_t *prof, uint8_t start_row, cons
         uint8_t wtype = (uint8_t)(tag & 0x07U);
         if (fnum == 1U && wtype == 2U) {
             uint32_t row_len = 0U;
-            if (!pb_read_varint(pb, pb_len, &pos, &row_len) || pos + row_len > pb_len) {
+            if (!pb_read_sub_len(pb, pb_len, &pos, &row_len)) {
                 break;
             }
             size_t rpos = pos;
@@ -1690,7 +1703,7 @@ static void pb_decode_rgb_half(cfw_user_profile_t *prof, uint8_t start_row, cons
                 uint8_t rw = (uint8_t)(rtag & 0x07U);
                 if (rf == 1U && rw == 2U) {
                     uint32_t plen = 0U;
-                    if (!pb_read_varint(pb, rend, &rpos, &plen) || rpos + plen > rend) {
+                    if (!pb_read_sub_len(pb, rend, &rpos, &plen)) {
                         break;
                     }
                     size_t pend = rpos + plen;
@@ -2221,9 +2234,11 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_SOFT_RESET:
     case CFW_WOOT_CMD_RELOAD_PROFILE: {
-        /* 放棄未存檔 RAM 修改，要求主迴圈從 Flash 重新載入已保存設定檔 */
+        /* 放棄未存檔 RAM 修改，要求主迴圈從 Flash 重新載入已保存設定檔（同步清除待落盤旗標） */
         ctx->reload_requested = true;
         ctx->config_dirty = false;
+        ctx->save_requested = false;
+        ctx->deferred_event_mask = 0U;
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
@@ -3194,8 +3209,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             if (klen >= 2U && kbuf[0] == 0x0AU) {
                 size_t outer_pos = 1U;
                 uint32_t sub_len = 0U;
-                if (pb_read_varint(kbuf, klen, &outer_pos, &sub_len) &&
-                    outer_pos + sub_len <= klen) {
+                if (pb_read_sub_len(kbuf, klen, &outer_pos, &sub_len)) {
                     kbuf = &kbuf[outer_pos];
                     klen = (size_t)sub_len;
                 }
@@ -3304,7 +3318,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 } else if (fnum == 1U && wtype == 2U) {
                     /* KeyPropertyProfile: field 1 = full (MatrixBytes), field 2 = partial */
                     uint32_t mlen = 0U;
-                    if (!pb_read_varint(body, body_len, &pos, &mlen) || pos + mlen > body_len) {
+                    if (!pb_read_sub_len(body, body_len, &pos, &mlen)) {
                         break;
                     }
                     size_t mpos = pos;
@@ -3323,7 +3337,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                             continue;
                         }
                         uint32_t slen = 0U;
-                        if (!pb_read_varint(body, mend, &mpos, &slen) || mpos + slen > mend) {
+                        if (!pb_read_sub_len(body, mend, &mpos, &slen)) {
                             break;
                         }
                         size_t sp = mpos;
@@ -3348,8 +3362,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                     }
                                 } else if (ef == 1U && ew == 2U) {
                                     uint32_t plen = 0U;
-                                    if (!pb_read_varint(body, send, &sp, &plen) ||
-                                        sp + plen > send) {
+                                    if (!pb_read_sub_len(body, send, &sp, &plen)) {
                                         break;
                                     }
                                     size_t pend = sp + plen;
@@ -3377,8 +3390,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                 }
                                 if ((rtag >> 3) == 1U && (rtag & 0x07U) == 2U) {
                                     uint32_t rlen = 0U;
-                                    if (!pb_read_varint(body, send, &sp, &rlen) ||
-                                        sp + rlen > send) {
+                                    if (!pb_read_sub_len(body, send, &sp, &rlen)) {
                                         break;
                                     }
                                     size_t rp = sp;
@@ -3390,8 +3402,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                         }
                                         if ((vtag >> 3) == 1U && (vtag & 0x07U) == 2U) {
                                             uint32_t blen = 0U;
-                                            if (!pb_read_varint(body, rend, &rp, &blen) ||
-                                                rp + blen > rend) {
+                                            if (!pb_read_sub_len(body, rend, &rp, &blen)) {
                                                 break;
                                             }
                                             for (uint32_t c = 0U; c < blen && c < 14U; ++c) {
@@ -3446,7 +3457,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 if (fnum == 1U && wtype == 2U) {
                     /* mainCurve: repeated AnalogCurvePoint points = 1 { uint32 x=1; uint32 y=2; } */
                     uint32_t clen = 0U;
-                    if (!pb_read_varint(body, body_len, &pos, &clen) || pos + clen > body_len) {
+                    if (!pb_read_sub_len(body, body_len, &pos, &clen)) {
                         break;
                     }
                     size_t cp = pos;
@@ -3459,7 +3470,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                         }
                         if ((ptag >> 3) == 1U && (ptag & 0x07U) == 2U) {
                             uint32_t plen = 0U;
-                            if (!pb_read_varint(body, cend, &cp, &plen) || cp + plen > cend) {
+                            if (!pb_read_sub_len(body, cend, &cp, &plen)) {
                                 break;
                             }
                             size_t pp = cp;
@@ -3497,7 +3508,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 } else if (fnum == 2U && wtype == 2U) {
                     /* angles (profiles.AnalogAngles): 1=fortnite, 2=shape, 3=snappy, 4=angle */
                     uint32_t alen = 0U;
-                    if (!pb_read_varint(body, body_len, &pos, &alen) || pos + alen > body_len) {
+                    if (!pb_read_sub_len(body, body_len, &pos, &alen)) {
                         break;
                     }
                     size_t ap = pos;
@@ -3572,8 +3583,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                     uint8_t wtype = (uint8_t)(tag & 0x07U);
                     if (fnum == 1U && wtype == 2U) {
                         uint32_t row_len = 0U;
-                        if (!pb_read_varint(km_pb, km_len, &pos, &row_len) ||
-                            pos + row_len > km_len) {
+                        if (!pb_read_sub_len(km_pb, km_len, &pos, &row_len)) {
                             break;
                         }
                         size_t rpos = pos;
@@ -3585,8 +3595,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                             }
                             if ((rtag >> 3) == 1U && (rtag & 0x07U) == 2U) {
                                 uint32_t vlen = 0U;
-                                if (!pb_read_varint(km_pb, rend, &rpos, &vlen) ||
-                                    rpos + vlen > rend) {
+                                if (!pb_read_sub_len(km_pb, rend, &rpos, &vlen)) {
                                     break;
                                 }
                                 size_t copy_n = (vlen < 14U) ? (size_t)vlen : 14U;
@@ -3682,8 +3691,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 uint8_t wtype = (uint8_t)(tag & 0x07U);
                 if (fnum == 1U && wtype == 2U) {
                     uint32_t sub_len = 0U;
-                    if (!pb_read_varint(body, body_len, &pos, &sub_len) ||
-                        pos + sub_len > body_len) {
+                    if (!pb_read_sub_len(body, body_len, &pos, &sub_len)) {
                         break;
                     }
                     size_t spos = pos;
@@ -3715,7 +3723,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 } else if (fnum == 4U && wtype == 2U) {
                     /* field 4: effectsV2 (profiles.RgbEffects { repeated RgbEffectLayer layers = 1 }) */
                     uint32_t elen = 0U;
-                    if (!pb_read_varint(body, body_len, &pos, &elen) || pos + elen > body_len) {
+                    if (!pb_read_sub_len(body, body_len, &pos, &elen)) {
                         break;
                     }
                     if (elen > 0U && elen <= CFW_RGB_WOOT_EFFECTS_MAX) {
@@ -3731,7 +3739,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                         }
                         if ((ltag >> 3) == 1U && (ltag & 0x07U) == 2U) {
                             uint32_t llen = 0U;
-                            if (!pb_read_varint(body, eend, &epos, &llen) || epos + llen > eend) {
+                            if (!pb_read_sub_len(body, eend, &epos, &llen)) {
                                 break;
                             }
                             size_t lp = epos;
@@ -3745,8 +3753,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                 uint8_t ew = (uint8_t)(etag & 0x07U);
                                 if (ew == 2U && ef >= 1U && ef <= 15U) {
                                     uint32_t plen = 0U;
-                                    if (!pb_read_varint(body, lend, &lp, &plen) ||
-                                        lp + plen > lend) {
+                                    if (!pb_read_sub_len(body, lend, &lp, &plen)) {
                                         break;
                                     }
                                     cfw_rgb_effect_t mapped_eff = CFW_RGB_EFFECT_STATIC;
@@ -3985,7 +3992,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 }
                 if ((tag >> 3) == 1U && (tag & 0x07U) == 2U) {
                     uint32_t slen = 0U;
-                    if (!pb_read_varint(body, body_len, &pos, &slen) || pos + slen > body_len) {
+                    if (!pb_read_sub_len(body, body_len, &pos, &slen)) {
                         break;
                     }
                     size_t sp = pos;
@@ -4041,7 +4048,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 }
                 if ((tag >> 3) == 2U && (tag & 0x07U) == 2U) {
                     uint32_t slen = 0U;
-                    if (!pb_read_varint(body, body_len, &pos, &slen) || pos + slen > body_len) {
+                    if (!pb_read_sub_len(body, body_len, &pos, &slen)) {
                         break;
                     }
                     size_t sp = pos;
@@ -4162,7 +4169,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 }
                 if ((tag >> 3) == 2U && (tag & 0x07U) == 2U) {
                     uint32_t slen = 0U;
-                    if (!pb_read_varint(body, body_len, &pos, &slen) || pos + slen > body_len) {
+                    if (!pb_read_sub_len(body, body_len, &pos, &slen)) {
                         break;
                     }
                     size_t sp = pos;
@@ -4211,7 +4218,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 }
                 if ((tag >> 3) == 1U && (tag & 0x07U) == 2U) {
                     uint32_t slen = 0U;
-                    if (!pb_read_varint(body, body_len, &pos, &slen) || pos + slen > body_len) {
+                    if (!pb_read_sub_len(body, body_len, &pos, &slen)) {
                         break;
                     }
                     size_t sc_pos = pos;
@@ -4223,8 +4230,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                         }
                         if ((gtag >> 3) == 1U && (gtag & 0x07U) == 2U) {
                             uint32_t glen = 0U;
-                            if (!pb_read_varint(body, sc_end, &sc_pos, &glen) ||
-                                sc_pos + glen > sc_end) {
+                            if (!pb_read_sub_len(body, sc_end, &sc_pos, &glen)) {
                                 break;
                             }
                             size_t gp = sc_pos;
@@ -4251,8 +4257,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                     }
                                 } else if (ff == 1U && fw == 2U) {
                                     uint32_t klen = 0U;
-                                    if (!pb_read_varint(body, gend, &gp, &klen) ||
-                                        gp + klen > gend) {
+                                    if (!pb_read_sub_len(body, gend, &gp, &klen)) {
                                         break;
                                     }
                                     size_t kend = gp + klen;
@@ -4270,8 +4275,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                     gp = kend;
                                 } else if (ff == 2U && fw == 2U) {
                                     uint32_t swlen = 0U;
-                                    if (!pb_read_varint(body, gend, &gp, &swlen) ||
-                                        gp + swlen > gend) {
+                                    if (!pb_read_sub_len(body, gend, &gp, &swlen)) {
                                         break;
                                     }
                                     size_t swp = gp;

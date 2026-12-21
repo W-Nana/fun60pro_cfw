@@ -1072,11 +1072,33 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
                                                     resp, sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(saved_meta_len, cfg.profiles[0].meta_len);
 
-    /* 驗證 cmd=38 (RELOAD_PROFILE / Discard) 應標記 reload_requested */
+    /* 驗證 cmd=38 (RELOAD_PROFILE / Discard) 應標記 reload_requested 並清除 save_requested/deferred */
+    ctx.save_requested = true;
+    ctx.deferred_event_mask = 0x10U;
     const uint8_t reload_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 38U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, reload_req, sizeof(reload_req),
                                                           resp, sizeof(resp), &resp_len));
     CFW_ASSERT_TRUE(ctx.reload_requested);
+    CFW_ASSERT_TRUE(!ctx.save_requested);
+    CFW_ASSERT_EQ_UINT(0U, ctx.deferred_event_mask);
+
+    /* 驗證惡意 32-bit 溢位長度 varint (0xFFFFFFFC) 不會導致 Protobuf 解析器回繞死鎖 */
+    const uint8_t malformed_pb[] = {1U,
+                                    CFW_WOOT_MAGIC_0,
+                                    CFW_WOOT_MAGIC_1,
+                                    0x17U,
+                                    0x00U,
+                                    0x06U,
+                                    0x00U,
+                                    0x0AU,
+                                    0xFCU,
+                                    0xFFU,
+                                    0xFFU,
+                                    0xFFU,
+                                    0x0FU};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, malformed_pb, sizeof(malformed_pb), resp,
+                                                    sizeof(resp), &resp_len));
 
     /* GetCmdLog (0xB3) 應穩定回傳 <= 63 bytes 且不溢位 */
     const uint8_t log_req[7] = {
