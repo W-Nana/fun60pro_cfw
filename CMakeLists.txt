@@ -27,6 +27,7 @@ endif()
 # 產生板級標頭檔至建置目錄（優先使用 uv 虛擬環境中的工具）
 set(CFW_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
 set(CFW_BOARD_HEADER "${CFW_GENERATED_DIR}/cfw/board_config.h")
+set(CFW_BOARD_TABLES_HEADER "${CFW_GENERATED_DIR}/cfw/board_tables.h")
 
 find_program(UV_EXECUTABLE uv)
 if(UV_EXECUTABLE)
@@ -43,16 +44,16 @@ else()
 endif()
 
 add_custom_command(
-    OUTPUT "${CFW_BOARD_HEADER}"
+    OUTPUT "${CFW_BOARD_HEADER}" "${CFW_BOARD_TABLES_HEADER}"
     COMMAND ${CFW_GEN_CMD}
     DEPENDS
         "${CFW_BOARD_TOML}"
         "${CMAKE_SOURCE_DIR}/tools/src/fun60pro_tools/gen_board.py"
-    COMMENT "正在由 boards/${CFW_BOARD}.toml 產生板級標頭檔..."
+    COMMENT "正在由 boards/${CFW_BOARD}.toml 產生板級標頭檔與查找表..."
     VERBATIM
 )
 
-add_custom_target(cfw_generate_board DEPENDS "${CFW_BOARD_HEADER}")
+add_custom_target(cfw_generate_board DEPENDS "${CFW_BOARD_HEADER}" "${CFW_BOARD_TABLES_HEADER}")
 
 if(CFW_BUILD_HOST_TESTS)
     include(CTest)

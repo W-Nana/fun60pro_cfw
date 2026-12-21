@@ -1,11 +1,12 @@
-# MonsGeek FUN60 Pro（RongYuan RY5088 / Artery AT32F405）板級設定檔
+# MonsGeek FUN60 Pro（RongYuan RY5088 / Artery AT32F405，實機驗證 dev_id=2304）板級設定檔
 #
 # 此設定檔作為程式碼產生器（tools/src/fun60pro_tools/gen_board.py）的唯一事實來源，
-# 會在建置階段自動產生 board_config.h，供 firmware/ 編譯使用。
+# 會在建置階段自動產生 cfw/board_config.h 與 cfw/board_tables.h，供 firmware/ 編譯使用。
 #
-# 參考資訊：
-#   - 已知 MonsGeek FUN60 Pro 原廠 dev_id 包含：2304, 2305, 2464, 2600, 2785
-#   - 實機刷寫前請務必先以原廠工具或安全工具確認手邊鍵盤之 dev_id 與實體接腳定義。
+# 實機驗證資訊（2026-12-21）：
+#   - 實機 dev_id=2304（v309），原廠正常模式 USB 3151:502D，Bootloader 3151:502A
+#   - USB 控制器：AT32F405 內建 OTGHS (0x40040000，480 Mbps High-Speed)
+#   - 類比掃描矩陣：14 欄 × 6 列 = 84 掃描點，對應 60% ANSI 實體 61 鍵
 
 [board]
 id = "fun60pro"
@@ -13,32 +14,80 @@ name = "MonsGeek FUN60 Pro"
 mcu = "AT32F405RCT7"
 known_dev_ids = [2304, 2305, 2464, 2600, 2785]
 has_wireless_coprocessor = false
+usb_high_speed = true
 
 [memory]
 # 保留原廠 RY Bootloader（0x08000000 - 0x08004FFF）與 Chip-ID 標頭（0x08005000）
 app_origin = 0x08005200
 app_max_size = 0x20600
+boot_mailbox_addr = 0x08004800
 config_sector_addr = 0x08028000
 calibration_sector_addr = 0x08032000
 
 [usb]
-# 預設模擬 Wooting 60HE+ USB 識別資訊以支援 Wootility 辨識與設定
-# 實際產品 ID 與介面規格將於 Wootility 協定層實作時再行細化與驗證
+# 模擬 Wooting 60HE+（NoGamepad 模式）USB 識別資訊以支援 Wootility (wootility.io) 辨識與設定
 vid = 0x31E3
 pid = 0x1322
 bcd_device = 0x0250
 manufacturer = "Wooting"
 product = "Wooting 60HE+ (FUN60 Pro CFW)"
+serial_default = "A02B2401W001H00001"
 polling_rate_hz = 1000
 
 [matrix]
-# RY5088 60% 標準類比掃描矩陣：14 欄計數器 × 6 列多工器 = 84 掃描點
+# RY5088 60% 標準類比掃描矩陣：14 欄計數器 × 6 列多工器 = 84 掃描點（key = col*6 + row）
 cols = 14
 rows = 6
 key_count = 61
 adc_channel = 2
 settle_col_cycles = 200
 settle_mux_cycles = 40
+fallback_key_site = 1       # Esc 位於 site 1（col=0, row=1），開機按住直接進 3151:502A Bootloader
+
+# 實機 dev_id=2304 驗證之 61 個有效掃描點位址（site = col*6 + row）
+# 順序依序對應 60% ANSI 標準實體鍵位（由左而右、由上而下）
+active_sites = [
+  # Row 0 (數字列：Esc, 1..0, -, =, Backspace) — 14 鍵
+   1,  7, 13, 19, 25, 31, 37, 43, 49, 55, 61, 67, 73, 79,
+  # Row 1 (QWERTY 列：Tab, Q..P, [, ], \) — 14 鍵
+   2,  8, 14, 20, 26, 32, 38, 44, 50, 56, 62, 68, 74, 80,
+  # Row 2 (ASDF 列：Caps, A..L, ;, ', Enter) — 13 鍵
+   3,  9, 15, 21, 27, 33, 39, 45, 51, 57, 63, 69, 81,
+  # Row 3 (ZXCV 列：LShift, Z..M, ,, ., /, RShift) — 12 鍵
+   4, 16, 22, 28, 34, 40, 46, 52, 58, 64, 70, 76,
+  # Row 4 (底列：LCtrl, LWin, LAlt, Space, RAlt, Fn, Menu, RCtrl) — 8 鍵
+   5, 17, 23, 41, 65, 71, 77, 83,
+]
+
+# 對應上述 61 鍵之預設 USB HID Usage ID（0x00 表示 Fn 層切換鍵）
+default_keycodes = [
+  # Row 0: Esc, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, -, =, Backspace
+  0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2A,
+  # Row 1: Tab, Q, W, E, R, T, Y, U, I, O, P, [, ], \
+  0x2B, 0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x31,
+  # Row 2: CapsLock, A, S, D, F, G, H, J, K, L, ;, ', Enter
+  0x39, 0x04, 0x16, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x28,
+  # Row 3: LShift, Z, X, C, V, B, N, M, ,, ., /, RShift
+  0xE1, 0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0xE5,
+  # Row 4: LCtrl, LWin, LAlt, Space, RAlt, Fn(0x00), Menu, RCtrl
+  0xE0, 0xE3, 0xE2, 0x2C, 0xE6, 0x00, 0x65, 0xE4,
+]
+
+# 對應 Wooting 60HE+ 實體矩陣座標 (row 0..4, col 0..13) 供 Wootility / Analog SDK 使用
+wooting_row = [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+  3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+  4, 4, 4, 4, 4, 4, 4, 4,
+]
+wooting_col = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13,
+  0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13,
+  0, 1, 2, 6, 10, 11, 12, 13,
+]
 
 [hall]
 # 按下按鍵時 ADC 數值降低（travel = baseline - raw）
@@ -50,8 +99,20 @@ default_actuation_cmm = 200 # 預設觸發點 2.00 mm
 default_release_cmm = 150   # 預設釋放點 1.50 mm
 default_rt_press_cmm = 50   # 預設 Rapid Trigger 觸發靈敏度 0.50 mm
 default_rt_release_cmm = 50 # 預設 Rapid Trigger 釋放靈敏度 0.50 mm
+default_top_deadzone_cmm = 10
+default_bottom_deadzone_cmm = 20
 
 [rgb]
 led_count = 61
 max_brightness = 255
 target_fps = 60
+# RY5088 60% 蛇形 WS2812 燈鏈：chain_index (0..60) -> key_index (0..60)
+# Row 0 (左->右: 0..13), Row 1 (右->左: 27..14), Row 2 (左->右: 28..40),
+# Row 3 (右->左: 52..41), Row 4 (左->右: 53..60)
+chain_to_key = [
+   0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13,
+  27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14,
+  28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+  52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41,
+  53, 54, 55, 56, 57, 58, 59, 60,
+]

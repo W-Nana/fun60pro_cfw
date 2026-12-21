@@ -49,6 +49,13 @@ def test_load_and_generate_fun60pro_board(tmp_path: Path) -> None:
     assert "#define CFW_MEM_APP_ORIGIN 0x08005200UL" in text
     assert "#define CFW_USB_VID 0x31E3U" in text
     assert "#define CFW_MATRIX_SITES 84U" in text
+    assert "#define CFW_BOARD_USB_HIGH_SPEED 1U" in text
+
+    tables_text = (tmp_path / "cfw" / "board_tables.h").read_text(encoding="utf-8")
+    assert "CFW_BOARD_KEY_TO_SITE[61]" in tables_text
+    assert "CFW_BOARD_SITE_TO_KEY[84]" in tables_text
+    assert "CFW_BOARD_DEFAULT_KEYCODES[61]" in tables_text
+    assert "CFW_BOARD_LED_CHAIN_TO_KEY[61]" in tables_text
 
 
 def test_generate_board_rejects_invalid_key_count(tmp_path: Path) -> None:
