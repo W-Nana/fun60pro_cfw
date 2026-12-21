@@ -8,6 +8,15 @@ from pathlib import Path
 import pytest
 
 from fun60pro_tools.backup import collect_readonly_backup, format_backup_summary
+from fun60pro_tools.flash import (
+    CHIP_ID_MAGIC,
+    build_app_slice,
+    build_complete_frame,
+    build_start_frame,
+    chunkify_64,
+    compute_transfer_checksum,
+    parse_ack_frame,
+)
 from fun60pro_tools.gen_board import generate_board_files, load_board_config
 from fun60pro_tools.image_check import APP_MAX_SIZE, APP_ORIGIN, SRAM_END, verify_firmware_image
 from fun60pro_tools.probe import (
@@ -16,6 +25,11 @@ from fun60pro_tools.probe import (
     build_vendor_cmd_bit8,
     parse_get_infor,
     read_only_query,
+)
+from fun60pro_tools.restore import (
+    build_restore_frames,
+    build_set_led_param_frame,
+    compare_backups,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -156,5 +170,45 @@ def test_collect_readonly_backup_uses_only_get_opcodes() -> None:
     summary_text = format_backup_summary(data)
     assert "dev_id=2304" in summary_text
     assert "啟用 Rapid Trigger (0x80) 鍵位數" in summary_text
+
+    # 驗證由備份產生的還原封包與零差異比對
+    frames = build_restore_frames(data)
+    opcodes = {f[0] for _, f in frames}
+    assert {0x03, 0x04, 0x05, 0x06, 0x07, 0x09, 0x65}.issubset(opcodes)
+    assert compare_backups(data, data) == []
+
+    led_frame = build_set_led_param_frame(data["raw"]["single_commands"]["get_led_param"])
+    assert led_frame[0] == 0x07
+    assert (sum(led_frame[:9]) & 0xFF) == 0xFF
+
+
+def test_flash_slice_checksum_and_ack() -> None:
+    """確認 RY5088 Bootloader 切片組裝、24-bit 校驗和與 ACK 解析皆符合規格。"""
+    hdr = CHIP_ID_MAGIC + b"  " + b"\x00" * (0x200 - len(CHIP_ID_MAGIC) - 2)
+    app = struct.pack("<IIII", SRAM_END, APP_ORIGIN | 1, APP_ORIGIN | 1, APP_ORIGIN | 1)
+    sliced = build_app_slice(hdr, app)
+    assert len(sliced) == 0x210
+
+    chunks = chunkify_64(sliced)
+    assert len(chunks) == 9
+    assert all(len(c) == 64 for c in chunks)
+    # 最後一塊末尾須補滿 0xFF
+    assert chunks[-1][16:] == b"\xff" * 48
+
+    cks = compute_transfer_checksum(sliced)
+    assert cks == (sum(b for c in chunks for b in c) & 0xFFFFFF)
+
+    start = build_start_frame(len(chunks), len(sliced))
+    assert start[:4] == bytes([0xBA, 0xC0, 9, 0])
+    complete = build_complete_frame(len(chunks), cks)
+    assert complete[:2] == bytes([0xBA, 0xC2])
+
+    ok_ack = parse_ack_frame(bytes([0xAB, 0xC2, 0, 0, 0x55, 0x34, 0x12, 0x00]))
+    assert ok_ack.ok is True
+    assert ok_ack.device_checksum == 0x001234
+
+    fail_ack = parse_ack_frame(bytes([0xAB, 0xC2, 0, 0, 0xAA, 0, 0, 0]))
+    assert fail_ack.ok is False
+
 
 

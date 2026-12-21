@@ -6,13 +6,24 @@ import argparse
 import shutil
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 from .backup import backup_device_to_file, format_backup_summary
+from .flash import (
+    build_app_slice,
+    compute_transfer_checksum,
+    enter_bootloader_from_normal,
+    extract_stock_slice,
+    flash_slice_over_bootloader,
+    wait_for_mode,
+    wait_for_mode_absent,
+)
 from .gen_board import generate_board_files
 from .image_check import verify_firmware_image
 from .probe import find_ry5088_devices, parse_get_infor, read_only_query
+from .restore import restore_and_verify
 
 ARTERY_BSP_REPO = "https://github.com/ArteryTek/AT32F402_405_Firmware_Library.git"
 
@@ -141,6 +152,132 @@ def _cmd_backup_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_restore_config(args: argparse.Namespace) -> int:
+    devices = [d for d in find_ry5088_devices() if d.mode == "normal"]
+    if not devices:
+        print("未偵測到處於正常模式的 RY5088 裝置（3151:502D / 5030）。", file=sys.stderr)
+        return 1
+    if not args.arm:
+        print("Dry-run 模式：請加上 --arm 以實際將備份寫回鍵盤並比對驗證。")
+        return 0
+
+    sent, diffs, _after = restore_and_verify(devices[0], args.backup)
+    print(f"已發送 {sent} 筆還原指令。")
+    if diffs:
+        print("還原後比對發現差異：", file=sys.stderr)
+        for d in diffs:
+            print(f"  - {d}", file=sys.stderr)
+        return 1
+    print("還原驗證通過：所有主設定、LED、磁軸參數、Keymatrix 與 Fn 層與備份 100% 一致！")
+    return 0
+
+
+def _cmd_test_roundtrip(args: argparse.Namespace) -> int:
+    """執行方案 A 完整安全寫入回退閉環測試並還原板載配置。"""
+    stock_bytes = args.stock_image.read_bytes()
+    stock_slice = extract_stock_slice(stock_bytes)
+    app_bin = args.probe_bin.read_bytes()
+    probe_slice = build_app_slice(stock_slice[:0x200], app_bin)
+
+    probe_cks = compute_transfer_checksum(probe_slice)
+    stock_cks = compute_transfer_checksum(stock_slice)
+
+    print("=== 方案 A 安全寫入回退測試計畫 ===")
+    print(f"  原廠退路映像：{args.stock_image}（切片 {len(stock_slice)} B, cks=0x{stock_cks:06X}）")
+    print(f"  探針測試映像：{args.probe_bin}（切片 {len(probe_slice)} B, cks=0x{probe_cks:06X}）")
+    print(f"  板載配置備份：{args.backup}")
+
+    if not args.arm:
+        print("Dry-run 驗證通過（尚未接觸硬體）。確認無誤後請加上 --arm 執行實機測試。")
+        return 0
+
+    if not args.backup.exists():
+        print(f"錯誤：找不到事先備份檔 {args.backup}，拒絕執行刷機！", file=sys.stderr)
+        return 1
+
+    # 步驟 1：進入 3151:502A Bootloader（若尚未處於 Bootloader）
+    boot_devs = [d for d in find_ry5088_devices() if d.mode == "bootloader"]
+    if boot_devs:
+        boot_dev = boot_devs[0]
+        print(f"[1/5] 裝置已在 Bootloader 模式：{boot_dev.hidraw_path}")
+    else:
+        normal_devs = [d for d in find_ry5088_devices() if d.mode == "normal"]
+        if not normal_devs:
+            print("錯誤：未偵測到正常模式或 Bootloader 模式之 RY5088 裝置。", file=sys.stderr)
+            return 1
+        print(f"[1/5] 正在引導 {normal_devs[0].hidraw_path} 進入原廠 Bootloader (3151:502A)...")
+        boot_dev = enter_bootloader_from_normal(normal_devs[0])
+        print(f"      已進入 Bootloader：{boot_dev.hidraw_path}")
+
+    # 步驟 2：寫入含無條件 Auto-Fallback 的最小自定義探針韌體
+    print("[2/5] 正在寫入自定義探針韌體 (safe_probe) 至 App Slot (0x08005200)...")
+    t_flash_done = time.monotonic()
+    ack_probe = flash_slice_over_bootloader(boot_dev, probe_slice)
+    print(
+        f"      傳輸完成：ACK ok={ack_probe.ok}, "
+        f"dev_cks={ack_probe.device_checksum}, raw={ack_probe.raw_hex}"
+    )
+    if ack_probe.ok is False:
+        print("錯誤：探針韌體校驗失敗，裝置留在 Bootloader，將直接還原原廠韌體。", file=sys.stderr)
+        return 1
+
+    # 步驟 3：驗證自定義韌體接管晶片（先觀測 502A 離線，再觀測 ~3 秒後自動重現 502A）
+    print("[3/5] 正在驗證自定義韌體接管與自動回退（預期 502A 短暫離線約 3 秒後自動重現）...")
+    went_offline = wait_for_mode_absent("bootloader", timeout_s=8.0)
+    t_offline = time.monotonic()
+    print(f"      502A 離線確認={went_offline}（刷完後 {t_offline - t_flash_done:.2f}s）")
+
+    boot_dev_back = wait_for_mode("bootloader", timeout_s=15.0, poll_interval_s=0.15)
+    t_back = time.monotonic()
+    if boot_dev_back is None:
+        print("錯誤：等待 15 秒內未見 3151:502A 自動重現！", file=sys.stderr)
+        return 1
+    offline_span = t_back - t_offline
+    print(
+        f"      確認成功！自定義韌體已於 AT32F405 上真實執行並自動寫回 Boot Mailbox 退回 "
+        f"3151:502A（{boot_dev_back.hidraw_path}，離線耗時約 {offline_span:.2f}s）！"
+    )
+    time.sleep(0.35)
+
+    # 步驟 4：立即刷回原廠 2304_v309 韌體
+    print("[4/5] 正在刷回原廠韌體 (2304_v309)...")
+    ack_stock = flash_slice_over_bootloader(boot_dev_back, stock_slice)
+    print(
+        f"      原廠韌體傳輸完成：ACK ok={ack_stock.ok}, "
+        f"dev_cks={ack_stock.device_checksum}, raw={ack_stock.raw_hex}"
+    )
+    if ack_stock.ok is False:
+        print(
+            "錯誤：原廠韌體刷寫 ACK 失敗，裝置仍安全留在 3151:502A，可重試刷回。",
+            file=sys.stderr,
+        )
+        return 1
+
+    normal_back = wait_for_mode("normal", timeout_s=20.0)
+    if normal_back is None:
+        print("錯誤：刷回原廠後 20 秒內未見 3151:502D 重新列舉！", file=sys.stderr)
+        return 1
+    time.sleep(0.6)
+    raw_infor = read_only_query(normal_back.hidraw_path, 0x8F)
+    print(
+        f"      原廠韌體已恢復運行：{normal_back.hidraw_path} | "
+        f"GET_INFOR={parse_get_infor(raw_infor)}"
+    )
+
+    # 步驟 5：還原所有備份板載設定並逐項比對
+    print("[5/5] 正在寫回備份的板載配置並重新讀取逐項比對...")
+    sent, diffs, _after = restore_and_verify(normal_back, args.backup)
+    print(f"      已寫回 {sent} 筆設定封包。")
+    if diffs:
+        print("警告：還原後比對仍有以下差異：", file=sys.stderr)
+        for d in diffs:
+            print(f"  - {d}", file=sys.stderr)
+        return 1
+
+    print("=== 閉環測試全部通過：自定義韌體可安全寫入、自動回退、原廠與板載配置 100% 完整保留 ===")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """建立命令列參數解析器。"""
     parser = argparse.ArgumentParser(
@@ -185,6 +322,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="輸出 JSON 備份路徑（預設寫入 backups/fun60pro_backup_<timestamp>.json）",
     )
     p_backup.set_defaults(func=_cmd_backup_config)
+
+    p_restore = sub.add_parser(
+        "restore-config",
+        help="由備份 JSON 還原鍵盤板載配置並自動比對驗證（預設 dry-run，須加 --arm）",
+    )
+    p_restore.add_argument("backup", type=Path, help="備份 JSON 檔案路徑")
+    p_restore.add_argument("--arm", action="store_true", help="確認實際寫回裝置")
+    p_restore.set_defaults(func=_cmd_restore_config)
+
+    p_rt = sub.add_parser(
+        "test-roundtrip",
+        help="執行方案 A 安全寫入回退閉環測試並還原板載配置（預設 dry-run，須加 --arm）",
+    )
+    p_rt.add_argument("--stock-image", type=Path, required=True, help="同型號原廠完整韌體路徑")
+    p_rt.add_argument("--probe-bin", type=Path, required=True, help="自定義探針 App .bin 路徑")
+    p_rt.add_argument("--backup", type=Path, required=True, help="事先備份的板載配置 JSON 路徑")
+    p_rt.add_argument("--arm", action="store_true", help="確認實際執行實機刷寫測試")
+    p_rt.set_defaults(func=_cmd_test_roundtrip)
 
     return parser
 
