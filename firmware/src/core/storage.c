@@ -53,7 +53,6 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
     cfg->active_profile = 0U;
     cfg->usb_nkro_enable = 1U;
     cfg->polling_rate_hz = CFW_USB_POLLING_RATE_HZ;
-    cfg->tachyon_mode = 0U;
     cfg->adc_filter_shift = 1U;
     cfg->gamepad_mode = 2U; /* 預設啟用 Classic HID Gamepad 模式（與 PID 0x1321 一致） */
     cfg->hs_mode = 1U;
@@ -81,6 +80,7 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
         cfg->profiles[p].gamepad.main_curve = cfg->profiles[p].curves[CFW_CURVE_LINEAR];
         cfg->profiles[p].gamepad.override_keyboard = false;
         cfg->profiles[p].digital_enabled = true;
+        cfg->profiles[p].tachyon_mode = 0U;
         /* 預設 ProfileMetadata：field 1 = "Profile 1".."Profile 4" */
         uint8_t meta_def[11] = {
             0x0AU, 0x09U, 'P', 'r', 'o', 'f', 'i', 'l', 'e', ' ', (uint8_t)('1' + p),

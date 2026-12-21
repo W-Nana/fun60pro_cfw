@@ -1796,7 +1796,8 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         uint32_t strict_rt = ctx->global_cont_rt[pidx] ? 0U : 1U;
         uint32_t dig_on =
             (ctx->config != NULL && !ctx->config->profiles[pidx].digital_enabled) ? 0U : 1U;
-        uint32_t tach = (ctx->config != NULL && ctx->config->tachyon_mode != 0U) ? 1U : 0U;
+        uint32_t tach =
+            (ctx->config != NULL && ctx->config->profiles[pidx].tachyon_mode != 0U) ? 1U : 0U;
         uint8_t kbase[48];
         size_t kpos = 0U;
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 1U, cmm_to_woot_raw(act_cmm));
@@ -2339,18 +2340,20 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_TACHYON: {
-        uint8_t en = (ctx->config != NULL && ctx->config->tachyon_mode != 0U) ? 1U : 0U;
+        const cfw_user_profile_t *prof = active_user_profile(ctx);
+        uint8_t en = (prof != NULL && prof->tachyon_mode != 0U) ? 1U : 0U;
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &en, 1U, resp, resp_cap, resp_len);
     }
 
     case CFW_WOOT_CMD_SET_TACHYON: {
-        if (ctx->config == NULL) {
+        cfw_user_profile_t *prof = active_user_profile(ctx);
+        if (prof == NULL) {
             return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
         }
-        ctx->config->tachyon_mode = (a0 != 0U) ? 1U : 0U;
+        prof->tachyon_mode = (a0 != 0U) ? 1U : 0U;
         ctx->config_dirty = true;
-        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &ctx->config->tachyon_mode, 1U, resp,
-                            resp_cap, resp_len);
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &prof->tachyon_mode, 1U, resp, resp_cap,
+                            resp_len);
     }
 
     case CFW_WOOT_CMD_GET_POLLING_RATE: {
@@ -2434,7 +2437,8 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         uint16_t hz =
             (ctx->config != NULL) ? ctx->config->polling_rate_hz : CFW_USB_POLLING_RATE_HZ;
         write_u16_le(&out[20], hz);
-        out[22] = (ctx->config != NULL) ? ctx->config->tachyon_mode : 0U;
+        const cfw_user_profile_t *prof = active_user_profile(ctx);
+        out[22] = (prof != NULL) ? prof->tachyon_mode : 0U;
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
     }
 
@@ -2658,9 +2662,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                         }
                         got_rtp = true;
                     } else if (fnum == 5U || fnum == 9U) {
-                        if (ctx->config != NULL) {
-                            ctx->config->tachyon_mode = (val != 0U) ? 1U : 0U;
-                        }
+                        prof->tachyon_mode = (val != 0U) ? 1U : 0U;
                     } else if (fnum == 7U) {
                         /* rapidTriggerStrictActuationRange: 0=Continuous RT 開啟, 1=關閉 */
                         ctx->global_cont_rt[pidx] = (val == 0U);
@@ -3564,9 +3566,9 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
     }
 }
 
-size_t cfw_woot_build_analog_report_v2(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
-                                       const cfw_keymap_profile_t *keymap,
-                                       uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
+size_t cfw_woot_build_analog_report_profile(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                            const cfw_user_profile_t *profile,
+                                            uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
     if (out_report == NULL) {
         return 0U;
     }
@@ -3580,6 +3582,51 @@ size_t cfw_woot_build_analog_report_v2(const cfw_hall_key_state_t states[CFW_MAT
      *   b1: 標準 USB HID 鍵碼（namespace = 0）
      *   b2: bit0=actuated | bits2..5=ns(0) | bits6..7=(val10 & 0x03)
      *   b3: (val10 >> 2) & 0xFF */
+    size_t pos = 0U;
+    for (uint8_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
+        uint16_t full_cmm = (profile != NULL && profile->hall[i].full_travel_cmm > 0U)
+                                ? profile->hall[i].full_travel_cmm
+                                : CFW_HALL_FULL_TRAVEL_CMM;
+        uint32_t val10 = 0U;
+        if (states[i].travel_cmm > 0U) {
+            val10 = ((uint32_t)states[i].travel_cmm * 1023U + (uint32_t)(full_cmm >> 1)) /
+                    (uint32_t)full_cmm;
+        } else if (states[i].analog_u8 > 0U) {
+            val10 = ((uint32_t)states[i].analog_u8 * 1023U + 127U) / 255U;
+        }
+        if (val10 == 0U) {
+            continue;
+        }
+        if (val10 > 1023U) {
+            val10 = 1023U;
+        }
+        if (pos + 4U > CFW_WOOT_ANALOG_REPORT_SIZE) {
+            break;
+        }
+        uint8_t row_nr = (uint8_t)((CFW_BOARD_WOOTING_ROW[i] + 1U) & 0x07U);
+        uint8_t col_nr = (uint8_t)(CFW_BOARD_WOOTING_COL[i] & 0x1FU);
+        uint8_t kc = (profile != NULL) ? profile->keymap.keys[i].base_keycode
+                                       : CFW_BOARD_DEFAULT_KEYCODES[i];
+        out_report[pos] = (uint8_t)((row_nr << 5) | col_nr);
+        out_report[pos + 1U] = kc;
+        out_report[pos + 2U] =
+            (uint8_t)((states[i].pressed ? 0x01U : 0x00U) | ((val10 & 0x03U) << 6U));
+        out_report[pos + 3U] = (uint8_t)((val10 >> 2) & 0xFFU);
+        pos += 4U;
+    }
+    return pos;
+}
+
+size_t cfw_woot_build_analog_report_v2(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                       const cfw_keymap_profile_t *keymap,
+                                       uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
+    if (out_report == NULL) {
+        return 0U;
+    }
+    memset(out_report, 0, CFW_WOOT_ANALOG_REPORT_SIZE);
+    if (states == NULL) {
+        return 0U;
+    }
     size_t pos = 0U;
     for (uint8_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         uint32_t val10 = 0U;
@@ -3634,6 +3681,33 @@ static uint8_t combine_axis(uint8_t neg_u8, uint8_t pos_u8, bool snappy) {
     return (uint8_t)v;
 }
 
+static void apply_strafe_angle(uint8_t *ax, uint8_t *ay, bool fortnite, uint8_t angle_adj) {
+    /* 斜向角度微調（Fortnite Double Movement / Angle Adjustment）：
+     * 當同時有前後(dy)與左右(dx)輸入時，依設定增加橫向傾角並縮減前向分量（零浮點） */
+    int32_t dx = (int32_t)(*ax) - 128;
+    int32_t dy = (int32_t)(*ay) - 128;
+    if (dx == 0 || dy == 0) {
+        return;
+    }
+    uint32_t extra_deg = 0U;
+    if (fortnite) {
+        extra_deg = 25U; /* 標準 45° -> 70° 經典 Fortnite 雙重移動傾角 */
+    }
+    if (angle_adj > 0U) {
+        extra_deg = (angle_adj > 40U) ? 40U : (uint32_t)angle_adj;
+    }
+    if (extra_deg == 0U) {
+        return;
+    }
+    /* 減少前後軸比例（每 1° 約減 2.1% 縱向分量，保留最大斜向移動速度），零浮點定點計算 */
+    int32_t y_scale = 256 - (int32_t)(extra_deg * 5U);
+    if (y_scale < 64) {
+        y_scale = 64;
+    }
+    dy = (dy * y_scale) / 256;
+    *ay = (uint8_t)(128 + dy);
+}
+
 static void apply_circle_clamp(uint8_t *ax, uint8_t *ay) {
     /* 圓形搖桿形狀限幅：對角線滿壓超過半徑 127 時平滑拉回單位圓（零浮點） */
     int32_t dx = (int32_t)(*ax) - 128;
@@ -3652,10 +3726,11 @@ static uint8_t max_u8(uint8_t a, uint8_t b) {
     return (a > b) ? a : b;
 }
 
-void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,
-                                   const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
-                                   const bool pressed[CFW_MATRIX_KEY_COUNT],
-                                   uint8_t out_report[12]) {
+void cfw_woot_build_gamepad_report_ex(const cfw_gamepad_profile_t *gp,
+                                      const cfw_hall_config_t hall_cfg[CFW_MATRIX_KEY_COUNT],
+                                      const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                      const bool pressed[CFW_MATRIX_KEY_COUNT],
+                                      uint8_t out_report[12]) {
     if (out_report == NULL) {
         return;
     }
@@ -3693,8 +3768,18 @@ void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,
         if (code < 0x78U) {
             continue;
         }
-        uint8_t val =
-            cfw_hall_eval_curve(&gp->main_curve, states[k].travel_cmm, CFW_HALL_FULL_TRAVEL_CMM);
+        uint16_t full_cmm = (hall_cfg != NULL && hall_cfg[k].full_travel_cmm > 0U)
+                                ? hall_cfg[k].full_travel_cmm
+                                : CFW_HALL_FULL_TRAVEL_CMM;
+        uint16_t scaled_travel =
+            (full_cmm == 400U)
+                ? states[k].travel_cmm
+                : (uint16_t)(((uint32_t)states[k].travel_cmm * 400U + (uint32_t)(full_cmm >> 1)) /
+                             (uint32_t)full_cmm);
+        if (scaled_travel > 400U) {
+            scaled_travel = 400U;
+        }
+        uint8_t val = cfw_hall_eval_curve(&gp->main_curve, scaled_travel, 400U);
         bool dig = (pressed != NULL && pressed[k]) || (val >= 128U);
         uint8_t off = (uint8_t)(code - 0x78U);
 
@@ -3764,6 +3849,7 @@ void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,
     uint8_t ly = combine_axis(ly_neg, ly_pos, gp->snappy_joystick);
     uint8_t rx = combine_axis(rx_neg, rx_pos, gp->snappy_joystick);
     uint8_t ry = combine_axis(ry_neg, ry_pos, gp->snappy_joystick);
+    apply_strafe_angle(&lx, &ly, gp->fortnite_strafe_angle, gp->angle_adjustment);
     if (gp->joystick_shape == 0U) {
         apply_circle_clamp(&lx, &ly);
         apply_circle_clamp(&rx, &ry);
@@ -3778,4 +3864,11 @@ void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,
     out_report[6] = rx;
     out_report[7] = ry;
     out_report[8] = rt_val;
+}
+
+void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,
+                                   const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                   const bool pressed[CFW_MATRIX_KEY_COUNT],
+                                   uint8_t out_report[12]) {
+    cfw_woot_build_gamepad_report_ex(gp, NULL, states, pressed, out_report);
 }

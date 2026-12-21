@@ -212,6 +212,11 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                                 size_t report_len, uint8_t *resp, size_t resp_cap,
                                                 size_t *resp_len);
 
+/* 建構 Wooting Analog Interface V2（0xFF53，64B，依 Profile 各鍵滿行程正規化 10-bit 深度） */
+size_t cfw_woot_build_analog_report_profile(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                            const cfw_user_profile_t *profile,
+                                            uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]);
+
 /* 建構 Wooting Analog Interface V2（0xFF53，64B，每鍵 4 bytes 含 10-bit 深度與 actuated） */
 size_t cfw_woot_build_analog_report_v2(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
                                        const cfw_keymap_profile_t *keymap,
@@ -220,6 +225,13 @@ size_t cfw_woot_build_analog_report_v2(const cfw_hall_key_state_t states[CFW_MAT
 /* 相容包裝：建構 Analog V2 報表（使用板級預設鍵碼） */
 size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
                                     uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]);
+
+/* 依手把映射、各鍵實際軸體行程與角度設定建構標準 12-byte USB HID Gamepad 報表（IF0） */
+void cfw_woot_build_gamepad_report_ex(const cfw_gamepad_profile_t *gp,
+                                      const cfw_hall_config_t hall_cfg[CFW_MATRIX_KEY_COUNT],
+                                      const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                      const bool pressed[CFW_MATRIX_KEY_COUNT],
+                                      uint8_t out_report[12]);
 
 /* 依目前 Profile 手把映射與磁軸深度建構標準 12-byte USB HID Gamepad 報表（IF0） */
 void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,

@@ -24,7 +24,7 @@ extern "C" {
 
 #define CFW_STORAGE_MAGIC 0x43303646UL /* "F60C" */
 #define CFW_STORAGE_SCHEMA_VERSION                                                                 \
-    4U /* v4: Profile 名稱、待機休眠、軸體切換、Fn RGB 層與完整手把 */
+    5U /* v5: 每組 Profile 獨立 Tachyon、無損 4 點 DKS 與 Rappy+SOCD 協同 */
 #define CFW_STORAGE_SECTOR_SIZE 2048U
 #define CFW_STORAGE_CAL_PROTECT_START 0x08032000UL
 #define CFW_STORAGE_CAL_PROTECT_END 0x08033800UL
@@ -58,6 +58,7 @@ typedef struct {
     cfw_rgb_profile_t rgb;
     cfw_gamepad_profile_t gamepad;
     bool digital_enabled; /* KBase.isDigitalOn：關閉時僅輸出類比/手把 */
+    uint8_t tachyon_mode; /* 每組 Profile 獨立 Tachyon 極速低延遲模式 (0/1) */
     uint8_t meta_len;
     uint8_t meta_pb[CFW_PROFILE_META_MAX]; /* ProfileMetadata Protobuf（名稱/圖示/顏色） */
 } cfw_user_profile_t;
@@ -68,7 +69,6 @@ typedef struct {
     uint8_t active_profile;
     uint8_t usb_nkro_enable;
     uint16_t polling_rate_hz; /* 1000 / 2000 / 4000 / 8000 */
-    uint8_t tachyon_mode;     /* 0=標準模式, 1=Tachyon 極速低延遲模式 */
     uint8_t adc_filter_shift; /* 0=完全直通, 1..3=自適應低延遲平滑 */
     uint8_t gamepad_mode;     /* 0=NoGamepad, 1=Xbox, 2=Classic */
     uint8_t hs_mode;          /* 1=High-Speed 8kHz, 0=1kHz */

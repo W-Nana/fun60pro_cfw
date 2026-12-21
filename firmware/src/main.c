@@ -181,6 +181,10 @@ int main(void) {
     uint32_t last_activity_ms = 0UL;
     uint32_t dirty_since_ms = 0UL;
     uint16_t prev_consumer_usage = 0U;
+    uint8_t prev_kb_leds = 0U;
+    uint8_t prev_layer_mask = 0U;
+    uint8_t prev_idle_tier = 0U;
+    uint8_t prev_active_prof = 0xFFU;
     bool prev_analog_active = false;
     bool tachyon_rgb_synced = false;
 
@@ -214,7 +218,8 @@ int main(void) {
         uint8_t active_prof_idx =
             (g_config.active_profile < CFW_MAX_PROFILES) ? g_config.active_profile : 0U;
         const cfw_user_profile_t *active_prof = &g_config.profiles[active_prof_idx];
-        bool tachyon = (g_config.tachyon_mode != 0U);
+        bool tachyon = (active_prof->tachyon_mode != 0U);
+        bool gamepad_enabled = (g_config.gamepad_mode != 0U);
 
         cfw_pipeline_ctx_t pctx = {
             .active_prof = active_prof,
@@ -237,7 +242,7 @@ int main(void) {
         if (!active_prof->digital_enabled) {
             memset(g_kb_pressed, 0, sizeof(g_kb_pressed));
             kb_in = g_kb_pressed;
-        } else if (active_prof->gamepad.override_keyboard) {
+        } else if (gamepad_enabled && active_prof->gamepad.override_keyboard) {
             for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
                 g_kb_pressed[k] = (active_prof->gamepad.map[k] != 0U) ? false : g_pressed[k];
             }
@@ -248,9 +253,10 @@ int main(void) {
         cfw_keymap_build_reports_ex(&g_keymap_rt, &active_prof->keymap, kb_in, g_travel_cmm, now_ms,
                                     g_boot_report, g_nkro_report);
 
-        /* 建構並即時送出標準 12-byte USB HID 手把報表（IF0，8000 Hz 類比搖桿與板機） */
-        cfw_woot_build_gamepad_report(&active_prof->gamepad, g_hall_state, g_pressed,
-                                      g_gamepad_report);
+        /* 建構並即時送出標準 12-byte USB HID 手把報表（關閉手把模式時輸出中立狀態） */
+        cfw_woot_build_gamepad_report_ex(gamepad_enabled ? &active_prof->gamepad : NULL,
+                                         active_prof->hall, g_hall_state, g_pressed,
+                                         g_gamepad_report);
         if (memcmp(g_gamepad_report, g_prev_gamepad_report, sizeof(g_gamepad_report)) != 0) {
             if (bsp_usb_send_gamepad(g_gamepad_report)) {
                 memcpy(g_prev_gamepad_report, g_gamepad_report, sizeof(g_gamepad_report));
@@ -301,7 +307,8 @@ int main(void) {
             tachyon_rgb_synced = false;
         }
         if (g_keymap_rt.tachyon_toggle_event) {
-            g_config.tachyon_mode = (g_config.tachyon_mode == 0U) ? 1U : 0U;
+            cfw_user_profile_t *cur_p = &g_config.profiles[active_prof_idx];
+            cur_p->tachyon_mode = (cur_p->tachyon_mode == 0U) ? 1U : 0U;
             g_woot_ctx.config_dirty = true;
             tachyon_rgb_synced = false;
         }
@@ -319,8 +326,8 @@ int main(void) {
         /* 週期性送出 Wooting Analog Interface V2（0xFF53）10-bit 類比深度報表（含歸零幀） */
         if ((now_ms - last_analog_ms) >= CFW_ANALOG_INTERVAL_MS) {
             last_analog_ms = now_ms;
-            size_t used = cfw_woot_build_analog_report_v2(g_hall_state, &active_prof->keymap,
-                                                          g_analog_report);
+            size_t used =
+                cfw_woot_build_analog_report_profile(g_hall_state, active_prof, g_analog_report);
             if (used > 0U || prev_analog_active) {
                 if (bsp_usb_send_analog(g_analog_report)) {
                     prev_analog_active = (used > 0U);
@@ -328,22 +335,36 @@ int main(void) {
             }
         }
 
-        /* RGB 燈效：標準模式 60 Hz 動畫；Tachyon Mode 僅送出一次靜態低噪幀後零 CPU 負擔 */
+        /* RGB 燈效：標準模式 60 Hz；Tachyon 僅於靜態狀態/指示燈/層/休眠變更時刷新一次 */
+        uint8_t cur_kb_leds = bsp_usb_get_kb_leds();
+        uint32_t idle_ms = now_ms - last_activity_ms;
+        uint8_t idle_tier = 0U;
+        if (g_config.rgb_off_mins > 0U && idle_ms >= (uint32_t)g_config.rgb_off_mins * 60000UL) {
+            idle_tier = 2U;
+        } else if (g_config.rgb_dim_mins > 0U &&
+                   idle_ms >= (uint32_t)g_config.rgb_dim_mins * 60000UL) {
+            idle_tier = 1U;
+        }
+        if (cur_kb_leds != prev_kb_leds || g_keymap_rt.active_layer_mask != prev_layer_mask ||
+            idle_tier != prev_idle_tier || active_prof_idx != prev_active_prof) {
+            tachyon_rgb_synced = false;
+        }
         uint32_t rgb_interval = tachyon ? CFW_RGB_TACHYON_INTERVAL_MS : CFW_RGB_FRAME_INTERVAL_MS;
         bool need_rgb = !tachyon || !tachyon_rgb_synced || g_rgb_state.host_control_active;
         if (need_rgb && (now_ms - last_rgb_ms) >= rgb_interval && !bsp_rgb_is_busy()) {
             last_rgb_ms = now_ms;
-            g_rgb_state.kb_leds = bsp_usb_get_kb_leds();
+            prev_kb_leds = cur_kb_leds;
+            prev_layer_mask = g_keymap_rt.active_layer_mask;
+            prev_idle_tier = idle_tier;
+            prev_active_prof = active_prof_idx;
+            g_rgb_state.kb_leds = cur_kb_leds;
             g_rgb_state.fn_locked = ((g_keymap_rt.toggled_layer_mask & (1U << 1)) != 0U);
             g_rgb_state.active_layer_mask = g_keymap_rt.active_layer_mask;
             /* 依 GlobalSettings 待機超時執行自動暗燈／自動關燈（按任意鍵立即喚醒） */
             cfw_rgb_profile_t eff_rgb = active_prof->rgb;
-            uint32_t idle_ms = now_ms - last_activity_ms;
-            if (g_config.rgb_off_mins > 0U &&
-                idle_ms >= (uint32_t)g_config.rgb_off_mins * 60000UL) {
+            if (idle_tier == 2U) {
                 eff_rgb.brightness = 0U;
-            } else if (g_config.rgb_dim_mins > 0U &&
-                       idle_ms >= (uint32_t)g_config.rgb_dim_mins * 60000UL) {
+            } else if (idle_tier == 1U) {
                 eff_rgb.brightness = (uint8_t)(eff_rgb.brightness >> 2);
             }
             cfw_rgb_render_analog(&g_rgb_state, &eff_rgb, g_pressed, g_analog_u8, now_ms, tachyon);

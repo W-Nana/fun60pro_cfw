@@ -506,8 +506,11 @@ const uint8_t *cfw_usb_get_device_desc(size_t *out_len) {
 }
 
 const uint8_t *cfw_usb_get_config_desc_for_rate(uint16_t polling_rate_hz, size_t *out_len) {
+    uint8_t binterval = cfw_usb_polling_to_hs_binterval(polling_rate_hz);
+    /* IF0 Gamepad Endpoint bInterval 位於 offset 9 + 9 + 9 + 6 = 33 */
+    g_config_desc[33] = binterval;
     /* IF1 Keyboard Endpoint bInterval 位於 offset 34 + 9 + 9 + 6 = 58 */
-    g_config_desc[58] = cfw_usb_polling_to_hs_binterval(polling_rate_hz);
+    g_config_desc[58] = binterval;
     if (out_len != NULL) {
         *out_len = sizeof(g_config_desc);
     }

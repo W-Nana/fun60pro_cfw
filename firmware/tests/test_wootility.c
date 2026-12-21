@@ -223,7 +223,7 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
         CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SET_TACHYON, 1U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, set_tach, sizeof(set_tach), resp,
                                                           sizeof(resp), &resp_len));
-    CFW_ASSERT_EQ_UINT(1U, cfg.tachyon_mode);
+    CFW_ASSERT_EQ_UINT(1U, cfg.profiles[0].tachyon_mode);
 
     /* 設定 8000 Hz + filter_shift=0（完全零延遲直通） */
     const uint8_t set_poll[7] = {
@@ -465,7 +465,7 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(30U, cfg.profiles[0].hall[0].actuation_cmm);
     CFW_ASSERT_EQ_UINT(20U, cfg.profiles[0].hall[16].actuation_cmm); /* W 鍵保留 0.20mm */
     CFW_ASSERT_TRUE(cfg.profiles[0].hall[16].rapid_trigger_enable);  /* W 鍵保留 RT=on */
-    CFW_ASSERT_EQ_UINT(1U, cfg.tachyon_mode);
+    CFW_ASSERT_EQ_UINT(1U, cfg.profiles[0].tachyon_mode);
     CFW_ASSERT_TRUE(ctx.save_requested);
 
     /* 驗證 cmd=49 與 cmd=61 皆可讀回剛設好的每鍵觸發點與 RT */

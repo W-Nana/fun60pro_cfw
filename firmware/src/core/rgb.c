@@ -229,11 +229,11 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
         return;
     }
 
-    /* Wooting 60HE v2 Tachyon Mode：鎖定靜態底色（無動態特效與動畫刷幀），將 CPU 與電源雜訊降至最低 */
+    /* Wooting 60HE v2 Tachyon Mode：鎖定靜態底色（無動態特效與動畫刷幀），但仍保留 Fn 層與指示燈 */
     if (tachyon_mode && !state->host_control_active) {
         uint8_t eff_bright = (profile->brightness > 96U) ? 96U : profile->brightness;
         for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
-            if (profile->effect == CFW_RGB_EFFECT_OFF) {
+            if (profile->effect == CFW_RGB_EFFECT_OFF || eff_bright == 0U) {
                 state->frame_keys[i] = (cfw_rgb_color_t){0U, 0U, 0U};
             } else {
                 cfw_rgb_color_t c =
@@ -241,6 +241,43 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
                 state->frame_keys[i].r = scale_u8(c.r, eff_bright);
                 state->frame_keys[i].g = scale_u8(c.g, eff_bright);
                 state->frame_keys[i].b = scale_u8(c.b, eff_bright);
+            }
+        }
+        if (eff_bright > 0U && state->active_layer_mask != 0U) {
+            int8_t layer_idx = -1;
+            if ((state->active_layer_mask & (1U << 3)) != 0U && profile->layer_enabled[2]) {
+                layer_idx = 2;
+            } else if ((state->active_layer_mask & (1U << 2)) != 0U && profile->layer_enabled[1]) {
+                layer_idx = 1;
+            } else if ((state->active_layer_mask & (1U << 1)) != 0U && profile->layer_enabled[0]) {
+                layer_idx = 0;
+            }
+            if (layer_idx >= 0) {
+                for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
+                    uint16_t raw565 = profile->layer_colors_565[layer_idx][i];
+                    if (raw565 != 0xFFFFU) {
+                        cfw_rgb_color_t lc = cfw_rgb_from_rgb565(raw565);
+                        state->frame_keys[i].r = scale_u8(lc.r, eff_bright);
+                        state->frame_keys[i].g = scale_u8(lc.g, eff_bright);
+                        state->frame_keys[i].b = scale_u8(lc.b, eff_bright);
+                    }
+                }
+            }
+        }
+        if (eff_bright > 0U) {
+            if (((state->kb_leds & 0x02U) != 0U) && profile->caps_color_565 != 0xFFFFU &&
+                28U < CFW_RGB_LED_COUNT) {
+                cfw_rgb_color_t ic = cfw_rgb_from_rgb565(profile->caps_color_565);
+                state->frame_keys[28].r = scale_u8(ic.r, eff_bright);
+                state->frame_keys[28].g = scale_u8(ic.g, eff_bright);
+                state->frame_keys[28].b = scale_u8(ic.b, eff_bright);
+            }
+            if (state->fn_locked && profile->fn_lock_color_565 != 0xFFFFU &&
+                58U < CFW_RGB_LED_COUNT) {
+                cfw_rgb_color_t fc = cfw_rgb_from_rgb565(profile->fn_lock_color_565);
+                state->frame_keys[58].r = scale_u8(fc.r, eff_bright);
+                state->frame_keys[58].g = scale_u8(fc.g, eff_bright);
+                state->frame_keys[58].b = scale_u8(fc.b, eff_bright);
             }
         }
         return;
@@ -355,6 +392,7 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
                 uint32_t age = now_ms - state->ripples[s].start_ms;
                 uint32_t radius = (age * (speed + 2U)) >> 7;
                 if (radius > 18U) {
+                    state->ripples[s].active = false;
                     continue;
                 }
                 uint8_t d = (uint8_t)(abs_diff_u8(r_pos, state->ripples[s].row) * 2U +
