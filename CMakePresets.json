@@ -94,11 +94,11 @@
     },
     {
       "name": "arm-fun60pro-bringup",
-      "displayName": "ARM FUN60 Pro Bring-up（附 30 秒 SysTick 自動回退保護）",
+      "displayName": "ARM FUN60 Pro Bring-up（附 20 秒 SysTick 自動回退保護）",
       "inherits": "arm-fun60pro-clang-release",
       "binaryDir": "${sourceDir}/build/arm-fun60pro-bringup",
       "cacheVariables": {
-        "CFW_AUTO_FALLBACK_TIMEOUT_MS": "30000"
+        "CFW_AUTO_FALLBACK_TIMEOUT_MS": "20000"
       }
     }
   ],

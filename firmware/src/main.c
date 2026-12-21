@@ -76,10 +76,14 @@ int main(void) {
     bsp_system_init();
     bsp_keyscan_init();
 
-    /* 2. 硬體緊急回退鍵檢查（開機按住 Esc 直接進入原廠 3151:502A Bootloader） */
+    /* 2. 硬體緊急回退鍵檢查（Bring-up 模式交由 SysTick 看門狗保護，避免未校準誤判） */
+#if CFW_AUTO_FALLBACK_TIMEOUT_MS == 0UL
     if (check_boot_escape_fallback()) {
         bsp_enter_ry_bootloader();
     }
+#else
+    (void)check_boot_escape_fallback;
+#endif
 
     /* 3. 載入 Flash 持久化設定檔（空白或損毀時自動載入安全預設） */
     (void)cfw_storage_load(bsp_flash_ops(), CFW_MEM_CONFIG_SECTOR_ADDR, &g_config);

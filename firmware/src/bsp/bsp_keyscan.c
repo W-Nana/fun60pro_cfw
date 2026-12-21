@@ -108,10 +108,11 @@ void bsp_keyscan_init(void) {
     gpio_init(GPIOC, &gi);
     GPIOC->clr = PC_A0 | PC_A1 | PC_A2;
 
-    /* PF7 感測器使能輸出高電位 */
+    /* PF7 感測器使能輸出高電位，並等待供電電容穩定 */
     gi.gpio_pins = PF_EN;
     gpio_init(GPIOF, &gi);
     GPIOF->scr = PF_EN;
+    bsp_delay_ms(10UL);
 
     /* ADC1 初始化：12-bit 單次軟體觸發轉換（216 MHz / 8 = 27 MHz） */
     adc_clock_div_set(ADC_DIV_8);

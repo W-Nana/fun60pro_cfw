@@ -51,7 +51,8 @@ void Reset_Handler(void) {
         *dst++ = 0UL;
     }
 
-    /* 4. 進入主韌體 */
+    /* 4. 開啟全局中斷並進入主韌體 */
+    __asm__ volatile("cpsie i" ::: "memory");
     (void)main();
 
     /* 若 main 意外返回，無條件退回原廠 Bootloader */
