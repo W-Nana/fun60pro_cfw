@@ -106,11 +106,51 @@ static void test_rapid_trigger_and_continuous_rt(void) {
     CFW_ASSERT_TRUE(!state.rt_active);
 }
 
+static void test_q16_fast_path_filter_and_analog_curves(void) {
+    cfw_hall_calibration_t cal;
+    cfw_hall_cal_init(&cal, true);
+    cal.baseline_adc = 3200U;
+    cal.bottom_adc = 1600U;
+    cal.initialized = true;
+    cfw_hall_cal_refresh_cache(&cal, 400U);
+    CFW_ASSERT_TRUE(cal.inv_span_q16 > 0UL);
+    CFW_ASSERT_EQ_UINT(1600U, cal.cached_span);
+
+    /* Q16 零除法快取結果應與標準精確除法誤差 <= 1 cmm (0.01 mm) */
+    for (uint16_t raw = 1600U; raw <= 3200U; raw = (uint16_t)(raw + 40U)) {
+        uint16_t fast = cfw_hall_adc_to_travel_cmm(raw, &cal, 400U);
+        uint16_t exact = (uint16_t)(((uint32_t)(3200U - raw) * 400U) / 1600U);
+        uint16_t diff = (fast >= exact) ? (uint16_t)(fast - exact) : (uint16_t)(exact - fast);
+        CFW_ASSERT_TRUE(diff <= 1U);
+    }
+
+    /* 自適應濾波：小雜訊平滑、大位移立即直通不拖慢觸發 */
+    cfw_hall_key_state_t st;
+    cfw_hall_state_init(&st);
+    CFW_ASSERT_EQ_UINT(3200U, cfw_hall_filter_adc(&st, 3200U, 2U, 16U));
+    uint16_t smoothed = cfw_hall_filter_adc(&st, 3192U, 2U, 16U);
+    CFW_ASSERT_EQ_UINT(3198U, smoothed); /* -8 >> 2 = -2 */
+    /* 大位移 3198 -> 2500 (>= 2 * 16) 應零延遲直通 */
+    CFW_ASSERT_EQ_UINT(2500U, cfw_hall_filter_adc(&st, 2500U, 2U, 16U));
+
+    /* Analog Response Curves：Aggressive 前段高於 Linear、Slow 前段低於 Linear */
+    cfw_analog_curve_t curves[CFW_MAX_ANALOG_CURVES];
+    cfw_hall_curves_load_defaults(curves);
+    uint8_t y_lin = cfw_hall_eval_curve(&curves[CFW_CURVE_LINEAR], 100U, 400U);
+    uint8_t y_agg = cfw_hall_eval_curve(&curves[CFW_CURVE_AGGRESSIVE], 100U, 400U);
+    uint8_t y_slow = cfw_hall_eval_curve(&curves[CFW_CURVE_SLOW], 100U, 400U);
+    CFW_ASSERT_TRUE(y_agg > y_lin);
+    CFW_ASSERT_TRUE(y_lin > y_slow);
+    CFW_ASSERT_EQ_UINT(0U, cfw_hall_eval_curve(&curves[CFW_CURVE_AGGRESSIVE], 0U, 400U));
+    CFW_ASSERT_EQ_UINT(255U, cfw_hall_eval_curve(&curves[CFW_CURVE_SLOW], 400U, 400U));
+}
+
 int main(void) {
     printf("執行 Hall 磁軸核心單元測試...\n");
     CFW_RUN_TEST(test_adc_to_travel_press_decreases);
     CFW_RUN_TEST(test_deadzone_and_auto_calibration);
     CFW_RUN_TEST(test_fixed_actuation_with_hysteresis);
     CFW_RUN_TEST(test_rapid_trigger_and_continuous_rt);
+    CFW_RUN_TEST(test_q16_fast_path_filter_and_analog_curves);
     CFW_TEST_SUMMARY();
 }

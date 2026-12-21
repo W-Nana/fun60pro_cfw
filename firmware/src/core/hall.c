@@ -4,6 +4,19 @@
 
 #include <stddef.h>
 
+/* 計算 0..400 cmm -> 0..255 之快速零除法常數：round(255 * 65536 / 400) = 41779 */
+#define CFW_INV_400_TO_255_Q16 41780U
+
+static uint16_t calc_span(const cfw_hall_calibration_t *cal) {
+    if (cal->press_decreases) {
+        return (cal->baseline_adc > cal->bottom_adc)
+                   ? (uint16_t)(cal->baseline_adc - cal->bottom_adc)
+                   : 0U;
+    }
+    return (cal->bottom_adc > cal->baseline_adc) ? (uint16_t)(cal->bottom_adc - cal->baseline_adc)
+                                                 : 0U;
+}
+
 void cfw_hall_config_default(cfw_hall_config_t *cfg) {
     if (cfg == NULL) {
         return;
@@ -15,17 +28,90 @@ void cfw_hall_config_default(cfw_hall_config_t *cfg) {
     cfg->rt_release_cmm = CFW_HALL_DEFAULT_RT_RELEASE_CMM;
     cfg->top_deadzone_cmm = CFW_HALL_DEFAULT_TOP_DEADZONE_CMM;
     cfg->bottom_deadzone_cmm = CFW_HALL_DEFAULT_BOTTOM_DEADZONE_CMM;
+    cfg->curve_id = (uint8_t)CFW_CURVE_LINEAR;
     cfg->rapid_trigger_enable = false;
     cfg->continuous_rt = false;
+}
+
+void cfw_hall_curves_load_defaults(cfw_analog_curve_t curves[CFW_MAX_ANALOG_CURVES]) {
+    if (curves == NULL) {
+        return;
+    }
+    /* 0: Linear（標準線性） */
+    curves[CFW_CURVE_LINEAR].points[0] = (cfw_analog_curve_point_t){0U, 0U, 0U};
+    curves[CFW_CURVE_LINEAR].points[1] = (cfw_analog_curve_point_t){130U, 83U, 0U};
+    curves[CFW_CURVE_LINEAR].points[2] = (cfw_analog_curve_point_t){270U, 172U, 0U};
+    curves[CFW_CURVE_LINEAR].points[3] = (cfw_analog_curve_point_t){400U, 255U, 0U};
+
+    /* 1: Aggressive（前段迅速拉升，適合 FPS/賽車快速滿油門） */
+    curves[CFW_CURVE_AGGRESSIVE].points[0] = (cfw_analog_curve_point_t){0U, 0U, 0U};
+    curves[CFW_CURVE_AGGRESSIVE].points[1] = (cfw_analog_curve_point_t){80U, 128U, 0U};
+    curves[CFW_CURVE_AGGRESSIVE].points[2] = (cfw_analog_curve_point_t){200U, 215U, 0U};
+    curves[CFW_CURVE_AGGRESSIVE].points[3] = (cfw_analog_curve_point_t){400U, 255U, 0U};
+
+    /* 2: Slow（前段緩升精細控速，後段再拉滿） */
+    curves[CFW_CURVE_SLOW].points[0] = (cfw_analog_curve_point_t){0U, 0U, 0U};
+    curves[CFW_CURVE_SLOW].points[1] = (cfw_analog_curve_point_t){180U, 55U, 0U};
+    curves[CFW_CURVE_SLOW].points[2] = (cfw_analog_curve_point_t){300U, 145U, 0U};
+    curves[CFW_CURVE_SLOW].points[3] = (cfw_analog_curve_point_t){400U, 255U, 0U};
+
+    /* 3: Custom（預設同線性，可透過 Wootility 協定自訂） */
+    curves[CFW_CURVE_CUSTOM] = curves[CFW_CURVE_LINEAR];
+}
+
+uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_t travel_cmm,
+                            uint16_t full_travel_cmm) {
+    if (full_travel_cmm == 0U || travel_cmm == 0U) {
+        return 0U;
+    }
+    if (travel_cmm >= full_travel_cmm) {
+        return 255U;
+    }
+    if (curve == NULL) {
+        if (full_travel_cmm == 400U) {
+            uint32_t fast = ((uint32_t)travel_cmm * CFW_INV_400_TO_255_Q16) >> 16;
+            return (fast > 255U) ? 255U : (uint8_t)fast;
+        }
+        uint32_t lin = ((uint32_t)travel_cmm * 255U) / (uint32_t)full_travel_cmm;
+        return (lin > 255U) ? 255U : (uint8_t)lin;
+    }
+
+    const cfw_analog_curve_point_t *pts = curve->points;
+    if (travel_cmm <= pts[0].x_cmm) {
+        return pts[0].y_u8;
+    }
+    for (uint32_t i = 0U; i < (CFW_ANALOG_CURVE_POINTS - 1U); ++i) {
+        uint16_t x0 = pts[i].x_cmm;
+        uint16_t x1 = pts[i + 1U].x_cmm;
+        if (travel_cmm <= x1) {
+            if (x1 <= x0) {
+                return pts[i + 1U].y_u8;
+            }
+            int32_t dy = (int32_t)pts[i + 1U].y_u8 - (int32_t)pts[i].y_u8;
+            int32_t dx = (int32_t)(x1 - x0);
+            int32_t num = (int32_t)(travel_cmm - x0) * dy;
+            int32_t val = (int32_t)pts[i].y_u8 + (num / dx);
+            if (val < 0) {
+                return 0U;
+            }
+            if (val > 255) {
+                return 255U;
+            }
+            return (uint8_t)val;
+        }
+    }
+    return pts[CFW_ANALOG_CURVE_POINTS - 1U].y_u8;
 }
 
 void cfw_hall_state_init(cfw_hall_key_state_t *state) {
     if (state == NULL) {
         return;
     }
+    state->filtered_adc = 0U;
     state->travel_cmm = 0U;
     state->extremum_cmm = 0U;
     state->analog_u8 = 0U;
+    state->filter_primed = false;
     state->pressed = false;
     state->rt_active = false;
 }
@@ -36,8 +122,28 @@ void cfw_hall_cal_init(cfw_hall_calibration_t *cal, bool press_decreases) {
     }
     cal->baseline_adc = 0U;
     cal->bottom_adc = 0U;
+    cal->inv_span_q16 = 0UL;
+    cal->cached_span = 0U;
+    cal->cached_full_cmm = 0U;
     cal->press_decreases = press_decreases;
     cal->initialized = false;
+}
+
+void cfw_hall_cal_refresh_cache(cfw_hall_calibration_t *cal, uint16_t full_travel_cmm) {
+    if (cal == NULL || full_travel_cmm == 0U) {
+        return;
+    }
+    uint16_t span = calc_span(cal);
+    if (span >= 64U) {
+        /* 進位防截斷：((full_travel << 16) + span - 1) / span，避免 32-bit 溢位 */
+        cal->inv_span_q16 = (((uint32_t)full_travel_cmm << 16) + (uint32_t)(span >> 1)) / span;
+        cal->cached_span = span;
+        cal->cached_full_cmm = full_travel_cmm;
+    } else {
+        cal->inv_span_q16 = 0UL;
+        cal->cached_span = 0U;
+        cal->cached_full_cmm = 0U;
+    }
 }
 
 void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_adc, uint16_t assumed_span,
@@ -55,11 +161,13 @@ void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_adc, uint16_t 
             cal->bottom_adc = (sum > 4095UL) ? 4095U : (uint16_t)sum;
         }
         cal->initialized = true;
+        cal->cached_span = 0U;
         return;
     }
 
+    bool changed = false;
     if (cal->press_decreases) {
-        /* 若讀值高於基準值，緩慢或立即追隨靜止基準漂移 */
+        /* 若讀值高於基準值，在雜訊帶內立即追隨，超出則緩慢跟隨溫漂 */
         if (raw_adc > cal->baseline_adc) {
             uint16_t diff = (uint16_t)(raw_adc - cal->baseline_adc);
             if (diff <= noise_band) {
@@ -67,10 +175,12 @@ void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_adc, uint16_t 
             } else {
                 cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
             }
+            changed = true;
         }
         /* 若壓得比目前紀錄更深，自動擴展底端校準極值 */
         if (raw_adc < cal->bottom_adc) {
             cal->bottom_adc = raw_adc;
+            changed = true;
         }
     } else {
         if (raw_adc < cal->baseline_adc) {
@@ -80,11 +190,56 @@ void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_adc, uint16_t 
             } else {
                 cal->baseline_adc = (uint16_t)(cal->baseline_adc - 1U);
             }
+            changed = true;
         }
         if (raw_adc > cal->bottom_adc) {
             cal->bottom_adc = raw_adc;
+            changed = true;
         }
     }
+
+    if (changed) {
+        cal->cached_span = 0U;
+    }
+}
+
+uint16_t cfw_hall_filter_adc(cfw_hall_key_state_t *state, uint16_t raw_adc, uint8_t filter_shift,
+                             uint16_t noise_band) {
+    if (state == NULL) {
+        return raw_adc;
+    }
+    if (!state->filter_primed || filter_shift == 0U) {
+        state->filtered_adc = raw_adc;
+        state->filter_primed = true;
+        return raw_adc;
+    }
+    if (filter_shift > 3U) {
+        filter_shift = 3U;
+    }
+
+    int32_t diff = (int32_t)raw_adc - (int32_t)state->filtered_adc;
+    uint32_t abs_diff = (diff >= 0) ? (uint32_t)diff : (uint32_t)(-diff);
+
+    /* 自適應快速直通：大位移按鍵動作直接跳過濾波器，維持零額外觸發延遲 */
+    uint32_t bypass_thresh = (uint32_t)noise_band * 2U;
+    if (bypass_thresh > 0U && abs_diff >= bypass_thresh) {
+        state->filtered_adc = raw_adc;
+        return raw_adc;
+    }
+
+    /* 小振幅雜訊以位元移位 EMA 平滑（無乘除法） */
+    int32_t step = (diff >= 0) ? (diff >> filter_shift) : -((-diff) >> filter_shift);
+    if (step == 0 && diff != 0) {
+        step = (diff > 0) ? 1 : -1;
+    }
+    int32_t next = (int32_t)state->filtered_adc + step;
+    if (next < 0) {
+        next = 0;
+    } else if (next > 4095) {
+        next = 4095;
+    }
+    state->filtered_adc = (uint16_t)next;
+    return state->filtered_adc;
 }
 
 uint16_t cfw_hall_adc_to_travel_cmm(uint16_t raw_adc, const cfw_hall_calibration_t *cal,
@@ -122,6 +277,13 @@ uint16_t cfw_hall_adc_to_travel_cmm(uint16_t raw_adc, const cfw_hall_calibration
         delta = (uint32_t)(raw_adc - cal->baseline_adc);
     }
 
+    /* 快取命中：以單週期 32-bit 乘法取代耗時除法 */
+    if (cal->inv_span_q16 != 0UL && cal->cached_span == span &&
+        cal->cached_full_cmm == full_travel_cmm) {
+        uint32_t travel = (delta * cal->inv_span_q16) >> 16;
+        return (travel > (uint32_t)full_travel_cmm) ? full_travel_cmm : (uint16_t)travel;
+    }
+
     uint32_t travel = (delta * (uint32_t)full_travel_cmm) / span;
     if (travel > (uint32_t)full_travel_cmm) {
         travel = (uint32_t)full_travel_cmm;
@@ -137,6 +299,9 @@ uint16_t cfw_hall_apply_deadzone(uint16_t travel_cmm, const cfw_hall_config_t *c
     uint32_t top = (uint32_t)cfg->top_deadzone_cmm;
     uint32_t bottom = (uint32_t)cfg->bottom_deadzone_cmm;
 
+    if (top == 0U && bottom == 0U) {
+        return (travel_cmm > cfg->full_travel_cmm) ? cfg->full_travel_cmm : travel_cmm;
+    }
     if (top + bottom >= full) {
         return (travel_cmm > cfg->full_travel_cmm) ? cfg->full_travel_cmm : travel_cmm;
     }
@@ -153,8 +318,8 @@ uint16_t cfw_hall_apply_deadzone(uint16_t travel_cmm, const cfw_hall_config_t *c
     return (scaled > full) ? cfg->full_travel_cmm : (uint16_t)scaled;
 }
 
-bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
-                     const cfw_hall_config_t *cfg) {
+bool cfw_hall_update_with_curve(cfw_hall_key_state_t *state, uint16_t travel_cmm,
+                                const cfw_hall_config_t *cfg, const cfw_analog_curve_t *curve) {
     if (state == NULL || cfg == NULL) {
         return false;
     }
@@ -165,13 +330,8 @@ bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
     }
     state->travel_cmm = clamped;
 
-    /* 同步更新 Wooting Analog SDK 使用之 0..255 正規化類比深度 */
-    if (cfg->full_travel_cmm > 0U) {
-        uint32_t a8 = ((uint32_t)clamped * 255U) / (uint32_t)cfg->full_travel_cmm;
-        state->analog_u8 = (a8 > 255U) ? 255U : (uint8_t)a8;
-    } else {
-        state->analog_u8 = 0U;
-    }
+    /* 同步透過類比曲線更新 0..255 正規化類比深度（供 Wooting Analog SDK / 手把） */
+    state->analog_u8 = cfw_hall_eval_curve(curve, clamped, cfg->full_travel_cmm);
 
     /* 非 Rapid Trigger 模式：固定觸發點與遲滯釋放點 */
     if (!cfg->rapid_trigger_enable) {
@@ -215,7 +375,7 @@ bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
         return false;
     }
 
-    /* 動態追蹤按壓極值與釋放極值 */
+    /* 動態追蹤按壓極值與釋放極值（支援獨立上下行靈敏度，最低 0.05 mm） */
     if (state->pressed) {
         if (clamped > state->extremum_cmm) {
             state->extremum_cmm = clamped;
@@ -235,14 +395,30 @@ bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
     return state->pressed;
 }
 
-bool cfw_hall_process_sample(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,
-                             uint16_t raw_adc, const cfw_hall_config_t *cfg, uint16_t assumed_span,
-                             uint16_t noise_band) {
+bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
+                     const cfw_hall_config_t *cfg) {
+    return cfw_hall_update_with_curve(state, travel_cmm, cfg, NULL);
+}
+
+bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,
+                                uint16_t raw_adc, const cfw_hall_config_t *cfg,
+                                const cfw_analog_curve_t *curve, uint16_t assumed_span,
+                                uint16_t noise_band, uint8_t filter_shift) {
     if (state == NULL || cal == NULL || cfg == NULL) {
         return false;
     }
-    cfw_hall_cal_track(cal, raw_adc, assumed_span, noise_band);
-    uint16_t raw_travel = cfw_hall_adc_to_travel_cmm(raw_adc, cal, cfg->full_travel_cmm);
+    uint16_t sample = cfw_hall_filter_adc(state, raw_adc, filter_shift, noise_band);
+    cfw_hall_cal_track(cal, sample, assumed_span, noise_band);
+    if (cal->cached_span == 0U || cal->cached_full_cmm != cfg->full_travel_cmm) {
+        cfw_hall_cal_refresh_cache(cal, cfg->full_travel_cmm);
+    }
+    uint16_t raw_travel = cfw_hall_adc_to_travel_cmm(sample, cal, cfg->full_travel_cmm);
     uint16_t effective = cfw_hall_apply_deadzone(raw_travel, cfg);
-    return cfw_hall_update(state, effective, cfg);
+    return cfw_hall_update_with_curve(state, effective, cfg, curve);
+}
+
+bool cfw_hall_process_sample(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,
+                             uint16_t raw_adc, const cfw_hall_config_t *cfg, uint16_t assumed_span,
+                             uint16_t noise_band) {
+    return cfw_hall_process_sample_ex(state, cal, raw_adc, cfg, NULL, assumed_span, noise_band, 0U);
 }

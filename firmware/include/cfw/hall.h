@@ -9,36 +9,65 @@ extern "C" {
 #endif
 
 /*
- * 磁軸（Hall-Effect / TMR）按鍵行程、自動校準與 Rapid Trigger 引擎（100% 硬體無關）
+ * 磁軸（Hall-Effect / TMR）低延遲行程、自動校準、Rapid Trigger 與類比曲線引擎
+ * （100% 硬體無關，熱路徑零 32-bit 除法）
  *
  * 所有距離單位皆採「百分之一毫米（cmm，0.01 mm）」，例如：
+ *   - 10  cmm = 0.10 mm（60HE v2 最低觸發點）
  *   - 200 cmm = 2.00 mm
  *   - 400 cmm = 4.00 mm（標準滿行程）
  */
 
+#define CFW_ANALOG_CURVE_POINTS 4U
+#define CFW_MAX_ANALOG_CURVES 4U
+
+/* 預設類比曲線編號（對應 Wooting 60HE v2 / Wootility 類比曲線槽位） */
+typedef enum {
+    CFW_CURVE_LINEAR = 0,
+    CFW_CURVE_AGGRESSIVE = 1,
+    CFW_CURVE_SLOW = 2,
+    CFW_CURVE_CUSTOM = 3,
+} cfw_analog_curve_id_t;
+
 typedef struct {
-    uint16_t full_travel_cmm;     /* 滿行程（cmm） */
-    uint16_t actuation_cmm;       /* 觸發深度（cmm） */
+    uint16_t x_cmm; /* 物理行程節點（0..400 cmm，須遞增） */
+    uint8_t y_u8;   /* 對應類比輸出（0..255） */
+    uint8_t reserved;
+} cfw_analog_curve_point_t;
+
+typedef struct {
+    cfw_analog_curve_point_t points[CFW_ANALOG_CURVE_POINTS];
+} cfw_analog_curve_t;
+
+typedef struct {
+    uint16_t full_travel_cmm;     /* 滿行程（cmm，預設 400） */
+    uint16_t actuation_cmm;       /* 觸發深度（cmm，10..400） */
     uint16_t release_cmm;         /* 非 RT 模式釋放深度（cmm） */
-    uint16_t rt_press_cmm;        /* Rapid Trigger 再觸發靈敏度（cmm） */
-    uint16_t rt_release_cmm;      /* Rapid Trigger 釋放靈敏度（cmm） */
+    uint16_t rt_press_cmm;        /* Rapid Trigger 再觸發靈敏度（cmm，最低 5 = 0.05 mm） */
+    uint16_t rt_release_cmm;      /* Rapid Trigger 釋放靈敏度（cmm，最低 5 = 0.05 mm） */
     uint16_t top_deadzone_cmm;    /* 頂部死區（低於此值一律歸零） */
     uint16_t bottom_deadzone_cmm; /* 底部死區（高於 full - bdz 一律視為壓底） */
+    uint8_t curve_id;             /* 類比輸出曲線編號（0..CFW_MAX_ANALOG_CURVES-1） */
     bool rapid_trigger_enable;    /* 是否啟用 Rapid Trigger */
     bool continuous_rt;           /* 是否啟用連續 Rapid Trigger */
 } cfw_hall_config_t;
 
 typedef struct {
-    uint16_t baseline_adc; /* 未按下時的基準 ADC 讀值 */
-    uint16_t bottom_adc;   /* 壓到底時的極值 ADC 讀值 */
-    bool press_decreases;  /* true 表示按下時 ADC 讀值下降 */
-    bool initialized;      /* 是否已由實機首筆樣本完成動態基準初始化 */
+    uint16_t baseline_adc;    /* 未按下時的基準 ADC 讀值 */
+    uint16_t bottom_adc;      /* 壓到底時的極值 ADC 讀值 */
+    uint32_t inv_span_q16;    /* 快取：(full_travel << 16) / span，供零除法熱路徑 */
+    uint16_t cached_span;     /* 快取時對應的 ADC span */
+    uint16_t cached_full_cmm; /* 快取時對應的滿行程 */
+    bool press_decreases;     /* true 表示按下時 ADC 讀值下降 */
+    bool initialized;         /* 是否已由實機首筆樣本完成動態基準初始化 */
 } cfw_hall_calibration_t;
 
 typedef struct {
-    uint16_t travel_cmm;   /* 當前估算行程（0 .. full_travel_cmm） */
+    uint16_t filtered_adc; /* 自適應低延遲濾波後 ADC 讀值 */
+    uint16_t travel_cmm;   /* 當前估算有效行程（0 .. full_travel_cmm） */
     uint16_t extremum_cmm; /* Rapid Trigger 追蹤之波峰／波谷極值 */
-    uint8_t analog_u8;     /* 正規化 8-bit 類比深度（0..255，供 Wooting Analog SDK） */
+    uint8_t analog_u8;     /* 經 Analog Curve 映射後之 8-bit 類比深度（0..255） */
+    bool filter_primed;    /* 濾波器是否已完成首筆初始化 */
     bool pressed;          /* 當前邏輯觸發狀態 */
     bool rt_active;        /* Rapid Trigger 區間是否已啟動 */
 } cfw_hall_key_state_t;
@@ -46,31 +75,55 @@ typedef struct {
 /* 取得板級預設磁軸設定 */
 void cfw_hall_config_default(cfw_hall_config_t *cfg);
 
+/* 載入預設 4 條類比曲線（Linear / Aggressive / Slow / Custom） */
+void cfw_hall_curves_load_defaults(cfw_analog_curve_t curves[CFW_MAX_ANALOG_CURVES]);
+
+/* 依 4 控制點分段線性曲線將行程（cmm）映射為 0..255 類比值 */
+uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_t travel_cmm,
+                            uint16_t full_travel_cmm);
+
 /* 初始化單鍵狀態結構 */
 void cfw_hall_state_init(cfw_hall_key_state_t *state);
 
 /* 初始化動態校準結構 */
 void cfw_hall_cal_init(cfw_hall_calibration_t *cal, bool press_decreases);
 
+/* 手動刷新 Q16 零除法快取（於基準或底端更新時自動呼叫） */
+void cfw_hall_cal_refresh_cache(cfw_hall_calibration_t *cal, uint16_t full_travel_cmm);
+
 /* 以最新原始 ADC 樣本更新動態基準漂移與底端極值 */
 void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_adc, uint16_t assumed_span,
                         uint16_t noise_band);
 
-/* 依校準資料將原始 12-bit ADC 讀值轉換為正規化行程（cmm） */
+/* 自適應低延遲濾波：小雜訊平滑、大位移立即直通零延遲（filter_shift=0 表示完全直通） */
+uint16_t cfw_hall_filter_adc(cfw_hall_key_state_t *state, uint16_t raw_adc, uint8_t filter_shift,
+                             uint16_t noise_band);
+
+/* 依校準資料將原始 12-bit ADC 讀值轉換為正規化行程（cmm，快取命中時 0 次除法） */
 uint16_t cfw_hall_adc_to_travel_cmm(uint16_t raw_adc, const cfw_hall_calibration_t *cal,
                                     uint16_t full_travel_cmm);
 
 /* 套用頂部與底部死區後，將原始行程映射為有效行程（0 .. full_travel_cmm） */
 uint16_t cfw_hall_apply_deadzone(uint16_t travel_cmm, const cfw_hall_config_t *cfg);
 
-/* 根據最新行程更新按鍵觸發狀態與 8-bit 類比深度，回傳是否按下 */
+/* 根據最新行程更新按鍵觸發狀態與類比深度，回傳是否按下 */
 bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
                      const cfw_hall_config_t *cfg);
 
-/* 整合步驟：自動追蹤校準 + ADC 換算 + 死區 + 觸發／RT 更新 */
+/* 根據最新行程與指定類比曲線更新按鍵狀態，回傳是否按下 */
+bool cfw_hall_update_with_curve(cfw_hall_key_state_t *state, uint16_t travel_cmm,
+                                const cfw_hall_config_t *cfg, const cfw_analog_curve_t *curve);
+
+/* 相容整合介面：自動校準 + ADC 換算 + 死區 + 觸發／RT 更新 */
 bool cfw_hall_process_sample(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,
                              uint16_t raw_adc, const cfw_hall_config_t *cfg, uint16_t assumed_span,
                              uint16_t noise_band);
+
+/* 高效能完整整合介面：含自適應濾波、Q16 零除法換算與 Analog Curve */
+bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,
+                                uint16_t raw_adc, const cfw_hall_config_t *cfg,
+                                const cfw_analog_curve_t *curve, uint16_t assumed_span,
+                                uint16_t noise_band, uint8_t filter_shift);
 
 #ifdef __cplusplus
 }
