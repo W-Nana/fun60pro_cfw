@@ -162,6 +162,11 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     const uint8_t *ext = (pkt_len > 7U) ? &pkt[7] : NULL;
     size_t ext_len = (pkt_len > 7U) ? (pkt_len - 7U) : 0U;
 
+    /* 記錄來自 Wootility 官方區 (0..88) 的請求以供即時除錯（不含讀取 log 本身） */
+    if (cmd < CFW_WOOT_COMMAND_COUNT && ctx->cmd_log_count < CFW_WOOT_CMD_LOG_CAP) {
+        ctx->cmd_log[ctx->cmd_log_count++] = (cfw_woot_cmd_log_entry_t){cmd, a0, a1, 0x88U};
+    }
+
     switch (cmd) {
     case CFW_WOOT_CMD_PING: {
         uint8_t inv = (uint8_t)(~a0);
@@ -181,7 +186,10 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_SERIAL: {
         if (a0 == 0U) {
-            const uint8_t legacy[10] = {25U, 1U, 0U, 2U, 0U, 1U, 0x06U, 0U, 0U, 0U};
+            /* Legacy 11-byte serial: supplier(u16), year, week, product(u16), rev(u16), id(u16), stage */
+            const uint8_t legacy[11] = {
+                0x01U, 0x00U, 25U, 1U, 0x01U, 0x00U, 0x02U, 0x00U, 0x01U, 0x00U, 0x00U,
+            };
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, legacy, sizeof(legacy), resp, resp_cap,
                                 resp_len);
         }
@@ -190,9 +198,20 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
                                 resp_len);
         }
         if (a0 == 2U) {
-            const char *s = CFW_USB_SERIAL_DEFAULT;
-            size_t slen = strlen(s);
-            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, (const uint8_t *)s, slen, resp,
+            /* Protobuf SerialNumber（Wootility V4 規範：Fields 1..7 + 9..11 全為 Varint） */
+            const uint8_t pb_serial[] = {
+                0x08U, 0x01U, /* field 1: supplier = 1 */
+                0x10U, 0x19U, /* field 2: year = 25 */
+                0x18U, 0x01U, /* field 3: week = 1 */
+                0x20U, 0x01U, /* field 4: product = 1 */
+                0x28U, 0x02U, /* field 5: revision = 2 */
+                0x30U, 0x01U, /* field 6: product_id = 1 */
+                0x38U, 0x00U, /* field 7: stage = 0 */
+                0x48U, 0x00U, /* field 9: edition = 0 */
+                0x50U, 0x00U, /* field 10: pcb_design = 0 */
+                0x58U, 0x00U, /* field 11: minor_revision = 0 */
+            };
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb_serial, sizeof(pb_serial), resp,
                                 resp_cap, resp_len);
         }
         if (a0 == 3U) {
@@ -204,41 +223,33 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_DEVICE_SETTINGS: {
-        /* 7-byte Wooting 60HE v2 裝置設定：
-         * byte0: bit0=Tachyon, bits1..2=GamepadMode (2=NoGamepad), bit4=6KRO
-         * byte1: Layout (0=ANSI)
-         * byte2: 0x11 (ReadUnprotected)
-         * byte3..4: polling_rate_hz (u16 LE)
-         * byte5: adc_filter_shift
-         * byte6: capability mask (0xFF = 全功能 60HE v2) */
-        uint8_t gp_bits = 2U;
-        uint8_t flags = 0U;
-        uint16_t poll_hz = CFW_USB_POLLING_RATE_HZ;
-        uint8_t filter_sh = 1U;
+        /* Wootility 官方 7-byte DeviceSettings 精確佈局：
+         * byte 0: speed(bit3=ForceFS) | rollover(bit4=6KRO)
+         * byte 1..3: 0
+         * byte 4: 0x11 (READ_UNPROTECTED)
+         * byte 5: layout (0x00 = ANSI)
+         * byte 6: (usb_mode << 1) | (gamepad_polling << 3)
+         *         usb_mode: 0=Xbox, 1=Classic, 2=NoGamepad
+         *         polling:  0=4ms, 1=1ms, 2=125us (8kHz) */
+        uint8_t b0 = 0U;
+        uint8_t usb_mode = 2U; /* NoGamepad */
+        uint8_t gp_poll = 2U;  /* 125 us (8000 Hz) */
         if (ctx->config != NULL) {
-            if (ctx->config->tachyon_mode != 0U) {
-                flags |= 0x01U;
+            if (ctx->config->usb_nkro_enable == 0U) {
+                b0 |= (uint8_t)(1U << 4);
             }
             if (ctx->config->gamepad_mode == 1U) {
-                gp_bits = 0U; /* Xbox */
+                usb_mode = 0U;
             } else if (ctx->config->gamepad_mode == 2U) {
-                gp_bits = 1U; /* Classic */
+                usb_mode = 1U;
             }
-            if (ctx->config->usb_nkro_enable == 0U) {
-                flags |= (uint8_t)(1U << 4);
+            if (ctx->config->polling_rate_hz <= 1000U) {
+                gp_poll = 1U;
             }
-            poll_hz = ctx->config->polling_rate_hz;
-            filter_sh = ctx->config->adc_filter_shift;
         }
-        flags |= (uint8_t)(gp_bits << 1);
-
-        uint8_t settings[7];
-        settings[0] = flags;
-        settings[1] = 0x00U; /* ANSI */
-        settings[2] = 0x11U; /* Read unprotected */
-        write_u16_le(&settings[3], poll_hz);
-        settings[5] = filter_sh;
-        settings[6] = 0xFFU; /* 60HE v2 full feature set */
+        const uint8_t settings[7] = {
+            b0, 0x00U, 0x00U, 0x00U, 0x11U, 0x00U, (uint8_t)((usb_mode << 1) | (gp_poll << 3)),
+        };
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, settings, sizeof(settings), resp, resp_cap,
                             resp_len);
     }
@@ -585,11 +596,37 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
     }
 
-    default:
-        if (cmd >= CFW_WOOT_FIRST_CURRENT_CMD && cmd < CFW_WOOT_COMMAND_COUNT) {
-            return encode_reply(cmd, CFW_WOOT_WIRE_UNSUPPORTED, NULL, 0U, resp, resp_cap, resp_len);
+    case CFW_WOOT_CMD_GET_CMD_LOG: {
+        /* 回傳最近收到的非查詢指令紀錄：[count, (cmd, a0, a1, status) * count]（最多 14 筆 = 57B） */
+        uint8_t out[1U + CFW_WOOT_CMD_LOG_CAP * 4U];
+        uint8_t cnt = ctx->cmd_log_count;
+        if (cnt > CFW_WOOT_CMD_LOG_CAP) {
+            cnt = CFW_WOOT_CMD_LOG_CAP;
         }
-        return encode_reply(cmd, CFW_WOOT_WIRE_UNKNOWN, NULL, 0U, resp, resp_cap, resp_len);
+        out[0] = cnt;
+        for (uint8_t i = 0U; i < cnt; ++i) {
+            out[1U + i * 4U] = ctx->cmd_log[i].cmd;
+            out[2U + i * 4U] = ctx->cmd_log[i].a0;
+            out[3U + i * 4U] = ctx->cmd_log[i].a1;
+            out[4U + i * 4U] = ctx->cmd_log[i].status;
+        }
+        if (a0 == 1U) {
+            ctx->cmd_log_count = 0U; /* a0=1 時順便清除紀錄 */
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, (size_t)(1U + cnt * 4U), resp,
+                            resp_cap, resp_len);
+    }
+
+    default: {
+        cfw_woot_wire_status_t st =
+            (cmd >= CFW_WOOT_FIRST_CURRENT_CMD && cmd < CFW_WOOT_COMMAND_COUNT)
+                ? CFW_WOOT_WIRE_UNSUPPORTED
+                : CFW_WOOT_WIRE_UNKNOWN;
+        if (ctx->cmd_log_count > 0U && ctx->cmd_log[ctx->cmd_log_count - 1U].cmd == cmd) {
+            ctx->cmd_log[ctx->cmd_log_count - 1U].status = (uint8_t)st;
+        }
+        return encode_reply(cmd, st, NULL, 0U, resp, resp_cap, resp_len);
+    }
     }
 }
 

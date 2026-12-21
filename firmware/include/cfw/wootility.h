@@ -59,26 +59,27 @@ typedef enum {
     CFW_WOOT_CMD_START_GAMEPAD_DETECTION = 45U,
     CFW_WOOT_CMD_STOP_GAMEPAD_DETECTION = 46U,
 
-    /* 60HE (v2) 設定檔／磁軸／進階按鍵／Tachyon／8kHz／效能遙測指令 */
-    CFW_WOOT_CMD_GET_ACTIVE_PROFILE = 0x30U,
-    CFW_WOOT_CMD_ACTIVATE_PROFILE = 0x31U,
-    CFW_WOOT_CMD_SAVE_CONFIG = 0x32U,
-    CFW_WOOT_CMD_GET_KEY_HALL = 0x33U,
-    CFW_WOOT_CMD_SET_KEY_HALL = 0x34U,
-    CFW_WOOT_CMD_GET_KEY_BINDING = 0x35U,
-    CFW_WOOT_CMD_SET_KEY_BINDING = 0x36U,
-    CFW_WOOT_CMD_SET_RGB_PROFILE = 0x37U,
-    CFW_WOOT_CMD_SET_SOCD_PAIR = 0x38U,
-    CFW_WOOT_CMD_GET_TACHYON = 0x39U,
-    CFW_WOOT_CMD_SET_TACHYON = 0x3AU,
-    CFW_WOOT_CMD_GET_POLLING_RATE = 0x3BU,
-    CFW_WOOT_CMD_SET_POLLING_RATE = 0x3CU,
-    CFW_WOOT_CMD_SET_RAPPY_PAIR = 0x3DU,
-    CFW_WOOT_CMD_SET_DKS_SLOT = 0x3EU,
-    CFW_WOOT_CMD_GET_PERF_STATS = 0x3FU,
-    CFW_WOOT_CMD_SET_ANALOG_CURVE = 0x40U,
-    CFW_WOOT_CMD_SET_KEY_LAYERS = 0x41U,
-    CFW_WOOT_CMD_GET_KEY_RAW_ADC = 0x42U,
+    /* 本韌體自定義擴充指令區（0xA0..0xB0，完全避開 Wootility 官方指令區 0..88） */
+    CFW_WOOT_CMD_GET_ACTIVE_PROFILE = 0xA0U,
+    CFW_WOOT_CMD_ACTIVATE_PROFILE = 0xA1U,
+    CFW_WOOT_CMD_SAVE_CONFIG = 0xA2U,
+    CFW_WOOT_CMD_GET_KEY_HALL = 0xA3U,
+    CFW_WOOT_CMD_SET_KEY_HALL = 0xA4U,
+    CFW_WOOT_CMD_GET_KEY_BINDING = 0xA5U,
+    CFW_WOOT_CMD_SET_KEY_BINDING = 0xA6U,
+    CFW_WOOT_CMD_SET_RGB_PROFILE = 0xA7U,
+    CFW_WOOT_CMD_SET_SOCD_PAIR = 0xA8U,
+    CFW_WOOT_CMD_GET_TACHYON = 0xA9U,
+    CFW_WOOT_CMD_SET_TACHYON = 0xAAU,
+    CFW_WOOT_CMD_GET_POLLING_RATE = 0xABU,
+    CFW_WOOT_CMD_SET_POLLING_RATE = 0xACU,
+    CFW_WOOT_CMD_SET_RAPPY_PAIR = 0xADU,
+    CFW_WOOT_CMD_SET_DKS_SLOT = 0xAEU,
+    CFW_WOOT_CMD_GET_PERF_STATS = 0xAFU,
+    CFW_WOOT_CMD_SET_ANALOG_CURVE = 0xB0U,
+    CFW_WOOT_CMD_SET_KEY_LAYERS = 0xB1U,
+    CFW_WOOT_CMD_GET_KEY_RAW_ADC = 0xB2U,
+    CFW_WOOT_CMD_GET_CMD_LOG = 0xB3U,
 } cfw_woot_cmd_t;
 
 typedef enum {
@@ -98,6 +99,15 @@ typedef struct {
     uint32_t usb_kb_tx_cnt; /* 累計送出鍵盤報表數 */
 } cfw_perf_stats_t;
 
+#define CFW_WOOT_CMD_LOG_CAP 14U
+
+typedef struct {
+    uint8_t cmd;
+    uint8_t a0;
+    uint8_t a1;
+    uint8_t status;
+} cfw_woot_cmd_log_entry_t;
+
 typedef struct {
     uint16_t vid;
     uint16_t pid;
@@ -109,6 +119,8 @@ typedef struct {
     const cfw_hall_calibration_t *diag_cal;
     const cfw_hall_key_state_t *diag_hall;
     cfw_perf_stats_t perf;
+    cfw_woot_cmd_log_entry_t cmd_log[CFW_WOOT_CMD_LOG_CAP];
+    uint8_t cmd_log_count;
     bool config_dirty;
     bool save_requested;
     bool enter_bootloader_requested;

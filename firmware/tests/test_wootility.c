@@ -53,6 +53,23 @@ static void test_woot_handshake_serial_and_update_mode(void) {
     CFW_ASSERT_EQ_UINT(1U, resp[7]);
     CFW_ASSERT_EQ_UINT(12U, resp[18]);
 
+    /* Serial Protobuf (cmd=3, selector=2) 應為合法 Protobuf Varint 序列（開頭 0x08） */
+    const uint8_t ser2_req[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_SERIAL, 2U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, ser2_req, sizeof(ser2_req), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(20U, resp[5]);
+    CFW_ASSERT_EQ_UINT(0x08U, resp[7]);
+
+    /* DeviceSettings (cmd=19)：byte4=0x11(ReadUnprotected), byte6 含 NoGamepad+125us */
+    const uint8_t ds_req[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_DEVICE_SETTINGS, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, ds_req, sizeof(ds_req), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(7U, resp[5]);
+    CFW_ASSERT_EQ_UINT(0x11U, resp[11]);
+    CFW_ASSERT_EQ_UINT(0x14U, resp[13]);
+
     /* EnterUpdateMode (cmd=2) 應觸發安全退回 Bootloader 旗標 */
     const uint8_t upd_req[7] = {
         CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_ENTER_UPDATE_MODE, 0U, 0U, 0U, 0U};

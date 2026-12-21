@@ -328,9 +328,10 @@ def _cmd_flash_cfw(args: argparse.Namespace) -> int:
 
     for label, cmd, cmd_args in (
         ("GetVersion", 0x01, b""),
+        ("GetSerial(PB)", 0x03, bytes([0x02])),
         ("GetDeviceSettings", 0x13, b""),
-        ("GetKeyRawAdc(W=16)", 0x42, bytes([16])),
-        ("GetPerfStats", 0x3F, b""),
+        ("GetKeyRawAdc(W=16)", 0xB2, bytes([16])),
+        ("GetPerfStats", 0xAF, b""),
     ):
         raw = woot_send_feature_and_read(woot.channel_hidraw, cmd, cmd_args)
         parsed = parse_woot_reply(raw)
@@ -339,7 +340,7 @@ def _cmd_flash_cfw(args: argparse.Namespace) -> int:
             continue
         rcmd, rsts, rpay = parsed
         print(f"      [OK] {label}: status=0x{rsts:02X} payload={rpay.hex(' ')}")
-        if rcmd == 0x42 and rsts == 0x88 and len(rpay) >= 10:
+        if rcmd == 0xB2 and rsts == 0x88 and len(rpay) >= 10:
             raw_v = rpay[1] | (rpay[2] << 8)
             base_v = rpay[3] | (rpay[4] << 8)
             trv_v = rpay[7] | (rpay[8] << 8)
@@ -347,7 +348,7 @@ def _cmd_flash_cfw(args: argparse.Namespace) -> int:
                 f"           -> W 鍵：raw={raw_v} base={base_v} "
                 f"travel={trv_v / 100:.2f}mm pressed={bool(rpay[9])}"
             )
-        if rcmd == 0x3F and rsts == 0x88:
+        if rcmd == 0xAF and rsts == 0x88:
             perf = parse_perf_stats(rpay)
             if perf is not None:
                 print(
@@ -357,6 +358,32 @@ def _cmd_flash_cfw(args: argparse.Namespace) -> int:
                 )
 
     print("=== 自定義韌體已就緒並停留於運行狀態，請直接開始實機測試！ ===")
+    return 0
+
+
+def _cmd_woot_log(args: argparse.Namespace) -> int:
+    """讀取自定義韌體記錄的最近 Wootility 官方區 (0..88) 指令序列，供連線除錯。"""
+    woot = find_woot_device()
+    if woot is None or woot.channel_hidraw is None:
+        print("錯誤：未偵測到運行中的 Wooting 60HE v2 自定義韌體。", file=sys.stderr)
+        return 1
+    clear_flag = 1 if args.clear else 0
+    raw = woot_send_feature_and_read(woot.channel_hidraw, 0xB3, bytes([clear_flag]))
+    parsed = parse_woot_reply(raw)
+    if parsed is None or parsed[1] != 0x88 or not parsed[2]:
+        print(f"讀取失敗：raw={raw!r}", file=sys.stderr)
+        return 1
+    payload = parsed[2]
+    count = payload[0]
+    print(f"Wootility 指令紀錄（共 {count} 筆，clear={bool(clear_flag)}）：")
+    for i in range(count):
+        off = 1 + i * 4
+        if off + 4 > len(payload):
+            break
+        c, a0, a1, st = payload[off : off + 4]
+        print(
+            f"  [{i:02d}] cmd={c:3d} (0x{c:02X}) a0=0x{a0:02X} a1=0x{a1:02X} -> status=0x{st:02X}"
+        )
     return 0
 
 
@@ -533,17 +560,18 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
                 tests = [
                     ("Ping(0x5A)", 0x00, bytes([0x5A])),
                     ("GetVersion", 0x01, b""),
+                    ("GetSerial(Legacy)", 0x03, bytes([0x00])),
                     ("GetSerial(MCU_UID)", 0x03, bytes([0x01])),
-                    ("GetSerial(String)", 0x03, bytes([0x02])),
+                    ("GetSerial(Protobuf)", 0x03, bytes([0x02])),
                     ("GetDeviceSettings", 0x13, b""),
-                    ("GetActiveProfile", 0x30, b""),
-                    ("GetKeyHall(W=16)", 0x33, bytes([16])),
-                    ("GetTachyon", 0x39, b""),
-                    ("GetPollingRate", 0x3B, b""),
-                    ("GetKeyRawAdc(Esc=0)", 0x42, bytes([0])),
-                    ("GetKeyRawAdc(W=16)", 0x42, bytes([16])),
-                    ("GetKeyRawAdc(Space=56)", 0x42, bytes([56])),
-                    ("GetPerfStats", 0x3F, b""),
+                    ("GetActiveProfile", 0xA0, b""),
+                    ("GetKeyHall(W=16)", 0xA3, bytes([16])),
+                    ("GetTachyon", 0xA9, b""),
+                    ("GetPollingRate", 0xAB, b""),
+                    ("GetKeyRawAdc(Esc=0)", 0xB2, bytes([0])),
+                    ("GetKeyRawAdc(W=16)", 0xB2, bytes([16])),
+                    ("GetKeyRawAdc(Space=56)", 0xB2, bytes([56])),
+                    ("GetPerfStats", 0xAF, b""),
                 ]
                 all_pass = True
                 for label, cmd, cmd_args in tests:
@@ -558,7 +586,7 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
                             f"      [PASS] {label}: cmd=0x{rcmd:02X} status=0x{rsts:02X}"
                             f" payload={rpay.hex(' ')}"
                         )
-                        if rcmd == 0x42 and rsts == 0x88 and len(rpay) >= 10:
+                        if rcmd == 0xB2 and rsts == 0x88 and len(rpay) >= 10:
                             k_i = rpay[0]
                             raw_v = rpay[1] | (rpay[2] << 8)
                             base_v = rpay[3] | (rpay[4] << 8)
@@ -569,7 +597,7 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
                                 f"             -> key={k_i} raw={raw_v} base={base_v} "
                                 f"btm={btm_v} travel={trv_v / 100:.2f}mm pressed={bool(prs_v)}"
                             )
-                        if rcmd == 0x3F and rsts == 0x88:
+                        if rcmd == 0xAF and rsts == 0x88:
                             perf = parse_perf_stats(rpay)
                             if perf is not None:
                                 print(
@@ -710,6 +738,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfw.add_argument("--delay-ms", type=float, default=5.0, help="每個 64B chunk 間隔毫秒數")
     p_cfw.add_argument("--arm", action="store_true", help="確認實際執行刷入")
     p_cfw.set_defaults(func=_cmd_flash_cfw)
+
+    p_wlog = sub.add_parser(
+        "woot-log",
+        help="讀取自定義韌體記錄的 Wootility 官方區指令歷史（連線除錯用）",
+    )
+    p_wlog.add_argument("--clear", action="store_true", help="讀取後清除鍵盤端紀錄")
+    p_wlog.set_defaults(func=_cmd_woot_log)
 
     p_rt = sub.add_parser(
         "test-roundtrip",

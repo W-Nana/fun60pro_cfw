@@ -237,11 +237,11 @@ def test_flash_slice_checksum_and_ack() -> None:
 def test_woot_reply_and_perf_stats_parser() -> None:
     """確認 Wootility 60HE (v2) 回應封包與 DWT 掃描效能遙測解析正確。"""
     perf_payload = struct.pack("<IIIIIHB", 76, 92, 80, 12500, 42, 8000, 1)
-    frame = bytes([1, 0xD1, 0xDA, 0x3F, 0x88, len(perf_payload), 0]) + perf_payload
+    frame = bytes([1, 0xD1, 0xDA, 0xAF, 0x88, len(perf_payload), 0]) + perf_payload
     parsed = parse_woot_reply(frame)
     assert parsed is not None
     cmd, status, payload = parsed
-    assert cmd == 0x3F
+    assert cmd == 0xAF
     assert status == 0x88
 
     stats = parse_perf_stats(payload)
