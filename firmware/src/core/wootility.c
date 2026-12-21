@@ -140,6 +140,8 @@ static uint8_t hid_to_woot_key(uint8_t hid, bool fn_if_zero) {
         return 0xE9U;
     case CFW_KEYCODE_PROFILE_NEXT:
         return 0xECU;
+    case CFW_KEYCODE_MODE_TOGGLE:
+        return 0xE6U;
     case CFW_KEYCODE_PROFILE_0:
         return 0xE5U;
     case CFW_KEYCODE_PROFILE_1:
@@ -257,6 +259,7 @@ static uint8_t woot_key_to_hid(uint8_t wb) {
     case 0xE9U:
         return CFW_KEYCODE_FN1_TOGGLE;
     case 0xE6U:
+        return CFW_KEYCODE_MODE_TOGGLE;
     case 0xECU:
         return CFW_KEYCODE_PROFILE_NEXT;
     case 0xE5U:
@@ -1007,6 +1010,7 @@ static void reset_profile_akc(cfw_keymap_profile_t *km) {
         km->keys[k].mode = CFW_KEY_MODE_NORMAL;
         km->keys[k].hold_keycode = CFW_KEYCODE_TRANSPARENT;
         km->keys[k].dks_slot = 0U;
+        km->keys[k].akc_layer = 0U;
     }
     km->socd_pair_count = 0U;
     km->rappy_pair_count = 0U;
@@ -1815,7 +1819,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_KEYMAP_LAYER: {
         /* Wootility optionalProfile ($t): a0=profileIdx, a1=namespace, a2=layer(0..3) */
-        if (a2 >= 4U) {
+        if (a1 != 0U || a2 >= 4U) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
         cfw_user_profile_t *prof = select_user_profile(ctx, a0);
@@ -2689,8 +2693,10 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
     }
 
     bool save_bit = ((flags & 0x01U) != 0U);
-    uint8_t prof_idx = (uint8_t)((flags >> 1) & 0x03U);
-    cfw_user_profile_t *prof = select_user_profile(ctx, prof_idx);
+    uint8_t prof_idx = (uint8_t)((flags >> 1) & 0x1FU);
+    uint8_t prof_ns = (uint8_t)((flags >> 6) & 0x03U);
+    cfw_user_profile_t *prof =
+        (prof_ns == 0U && prof_idx < CFW_MAX_PROFILES) ? select_user_profile(ctx, prof_idx) : NULL;
 
     if (ctx->cmd_log_count < CFW_WOOT_CMD_LOG_CAP) {
         ctx->cmd_log[ctx->cmd_log_count++] =
@@ -3645,13 +3651,16 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
         return CFW_WOOT_OK;
     }
 
-    case 0x1BU: { /* Output 0x1B: setRgbLayer (raw G6: pkt[3]=hdr, pkt[4..171]=6×14 RGB565) */
+    case 0x1BU: { /* Output 0x1B: setRgbLayer (raw G6: pkt[3]=hdr, pkt[4..171]=6×14 RGB565, tail=ns) */
         if (pkt_len >= 4U) {
             uint8_t hdr = pkt[3];
             bool enabled = ((hdr & 0x01U) != 0U);
             uint8_t p_idx = (uint8_t)((hdr >> 1) & 0x0FU);
             uint8_t layer = (uint8_t)((hdr >> 5) & 0x07U);
-            cfw_user_profile_t *lprof = select_user_profile(ctx, p_idx);
+            uint8_t l_ns =
+                (pkt_len >= (4U + 6U * 14U * 2U + 2U)) ? pkt[4U + 6U * 14U * 2U + 1U] : 0U;
+            cfw_user_profile_t *lprof =
+                (l_ns == 0U && p_idx < CFW_MAX_PROFILES) ? select_user_profile(ctx, p_idx) : NULL;
             if (lprof != NULL && layer >= 1U && layer <= 3U) {
                 uint8_t lidx = (uint8_t)(layer - 1U);
                 lprof->rgb.layer_enabled[lidx] = enabled;

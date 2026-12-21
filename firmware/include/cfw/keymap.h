@@ -61,6 +61,7 @@ extern "C" {
 #define CFW_KEYCODE_PROFILE_3 0xEBU
 #define CFW_KEYCODE_BRIGHTNESS_UP 0xECU
 #define CFW_KEYCODE_BRIGHTNESS_DOWN 0xEDU
+#define CFW_KEYCODE_MODE_TOGGLE 0xEEU
 #define CFW_KEYCODE_FN1_HOLD 0xF0U
 #define CFW_KEYCODE_FN_HOLD CFW_KEYCODE_FN1_HOLD /* 向後相容別名 */
 #define CFW_KEYCODE_FN2_HOLD 0xF1U
@@ -180,6 +181,7 @@ typedef struct {
     int8_t profile_select_event;   /* -1=無事件, 0..3=直接切換指定 Profile */
     int8_t brightness_delta_event; /* 0=無事件, +1=亮度+, -1=亮度- */
     bool profile_next_event;       /* 單次邊緣事件：切換下一個 Profile */
+    bool mode_toggle_event;        /* 單次邊緣事件：Wooting Mode 鍵 (P0 <-> Gaming) */
     bool tachyon_toggle_event;     /* 單次邊緣事件：切換 Tachyon Mode */
     bool reports_disabled;
 } cfw_keymap_runtime_t;
@@ -189,6 +191,9 @@ void cfw_keymap_profile_load_default(cfw_keymap_profile_t *profile);
 
 /* 初始化執行期狀態（DKS / Rappy Snappy / SOCD / Mod-Tap / Toggle / Layers） */
 void cfw_keymap_runtime_init(cfw_keymap_runtime_t *rt);
+
+/* 切換 Profile 時安全清空動態鎖存與狀態機（保留 prev_raw 與 reports_disabled 防幽靈鍵） */
+void cfw_keymap_runtime_on_profile_change(cfw_keymap_runtime_t *rt);
 
 /* 完整 60HE v2 報表建構（帶實體深度陣列供 Rappy Snappy 與 DKS，並更新 consumer_usage 與事件） */
 void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_profile_t *profile,

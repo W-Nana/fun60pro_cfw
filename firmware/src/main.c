@@ -187,6 +187,7 @@ int main(void) {
     uint8_t prev_layer_mask = 0U;
     uint8_t prev_idle_tier = 0U;
     uint8_t prev_active_prof = 0xFFU;
+    uint8_t last_gaming_profile = 1U;
     bool prev_analog_active = false;
     bool tachyon_rgb_synced = false;
 
@@ -219,6 +220,13 @@ int main(void) {
         /* ===== 熱路徑第一優先：管線化 61 鍵掃描 + 零除法磁軸（藏於 5 µs 欄穩壓空檔） ===== */
         uint8_t active_prof_idx =
             (g_config.active_profile < CFW_MAX_PROFILES) ? g_config.active_profile : 0U;
+        if (prev_active_prof != 0xFFU && active_prof_idx != prev_active_prof) {
+            cfw_keymap_runtime_on_profile_change(&g_keymap_rt);
+            tachyon_rgb_synced = false;
+        }
+        if (active_prof_idx >= 1U && active_prof_idx < CFW_MAX_PROFILES) {
+            last_gaming_profile = active_prof_idx;
+        }
         const cfw_user_profile_t *active_prof = &g_config.profiles[active_prof_idx];
         bool tachyon = (active_prof->tachyon_mode != 0U);
         bool gamepad_enabled = (g_config.gamepad_mode != 0U);
@@ -291,6 +299,10 @@ int main(void) {
         if (g_keymap_rt.profile_select_event >= 0 &&
             (uint8_t)g_keymap_rt.profile_select_event < CFW_MAX_PROFILES) {
             g_config.active_profile = (uint8_t)g_keymap_rt.profile_select_event;
+            g_woot_ctx.config_dirty = true;
+            tachyon_rgb_synced = false;
+        } else if (g_keymap_rt.mode_toggle_event) {
+            g_config.active_profile = (g_config.active_profile == 0U) ? last_gaming_profile : 0U;
             g_woot_ctx.config_dirty = true;
             tachyon_rgb_synced = false;
         } else if (g_keymap_rt.profile_next_event) {

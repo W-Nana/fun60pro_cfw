@@ -348,6 +348,25 @@ void cfw_keymap_runtime_init(cfw_keymap_runtime_t *rt) {
     memset(rt, 0, sizeof(*rt));
 }
 
+void cfw_keymap_runtime_on_profile_change(cfw_keymap_runtime_t *rt) {
+    if (rt == NULL) {
+        return;
+    }
+    memset(rt->toggle_latched, 0, sizeof(rt->toggle_latched));
+    memset(rt->modtap_state, 0, sizeof(rt->modtap_state));
+    memset(rt->modtap_pulse_until_ms, 0, sizeof(rt->modtap_pulse_until_ms));
+    memset(rt->dks_stage, 0, sizeof(rt->dks_stage));
+    memset(rt->dks_hold_mask, 0, sizeof(rt->dks_hold_mask));
+    memset(rt->dks_pulse_until_ms, 0, sizeof(rt->dks_pulse_until_ms));
+    memset(rt->socd_last_winner, 0, sizeof(rt->socd_last_winner));
+    memset(rt->rappy_last_winner, 0, sizeof(rt->rappy_last_winner));
+    rt->toggled_layer_mask = 0U;
+    rt->active_layer_mask = 0U;
+    rt->consumer_usage = 0U;
+    rt->mouse_buttons = 0U;
+    rt->system_control = 0U;
+}
+
 void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_profile_t *profile,
                                  const bool *raw_pressed, const uint16_t *travel_cmm,
                                  uint32_t now_ms, uint8_t boot_report[CFW_HID_BOOT_REPORT_SIZE],
@@ -369,6 +388,7 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
     rt->profile_select_event = -1;
     rt->brightness_delta_event = 0;
     rt->profile_next_event = false;
+    rt->mode_toggle_event = false;
     rt->tachyon_toggle_event = false;
 
     /* 步驟 0：先計算 4 層活躍遮罩（Toggle 邊緣 + Hold 鍵 + Mod-Tap Hold 層），供各層 AKC 精確判定 */
@@ -658,6 +678,10 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         if (rising) {
             if (kc == CFW_KEYCODE_PROFILE_NEXT) {
                 rt->profile_next_event = true;
+                continue;
+            }
+            if (kc == CFW_KEYCODE_MODE_TOGGLE) {
+                rt->mode_toggle_event = true;
                 continue;
             }
             if (kc == CFW_KEYCODE_TACHYON_TOGGLE) {

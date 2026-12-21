@@ -391,6 +391,18 @@ static void test_keymap_review_regressions(void) {
     cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 540U, boot, nkro);
     CFW_ASSERT_EQ_UINT(0x01U, rt.mouse_buttons);
     CFW_ASSERT_EQ_UINT(0x02U, rt.system_control);
+
+    /* 6. ModeKey 邊緣事件與切 Profile 清空跨檔狀態 */
+    prof.keys[2].base_keycode = CFW_KEYCODE_MODE_TOGGLE;
+    prof.keys[2].fn_keycode = CFW_KEYCODE_TRANSPARENT;
+    rt.toggle_latched[16] = true;
+    rt.toggled_layer_mask = (1U << 1);
+    pressed[2] = true;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 550U, boot, nkro);
+    CFW_ASSERT_TRUE(rt.mode_toggle_event);
+    cfw_keymap_runtime_on_profile_change(&rt);
+    CFW_ASSERT_TRUE(!rt.toggle_latched[16]);
+    CFW_ASSERT_EQ_UINT(0U, rt.toggled_layer_mask);
 }
 
 int main(void) {

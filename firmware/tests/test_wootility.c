@@ -1020,6 +1020,24 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(255U, gp_rep[9]); /* Slider = Rudder 255 */
     CFW_ASSERT_EQ_UINT(255U, gp_rep[5]); /* Z 軸正向滿推 255 */
 
+    /* 驗證非 Default namespace (bits6..7 = 1) 或越界 profile index 絕不覆寫 Profile 0 */
+    uint8_t saved_meta_len = cfg.profiles[0].meta_len;
+    const uint8_t out_linked_meta[] = {1U,
+                                       CFW_WOOT_MAGIC_0,
+                                       CFW_WOOT_MAGIC_1,
+                                       0x1AU,
+                                       (uint8_t)(0x01U | (1U << 6)),
+                                       0x04U,
+                                       0x00U,
+                                       0x0AU,
+                                       0x02U,
+                                       'X',
+                                       'Y'};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_linked_meta, sizeof(out_linked_meta),
+                                                    resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(saved_meta_len, cfg.profiles[0].meta_len);
+
     /* 驗證 cmd=38 (RELOAD_PROFILE / Discard) 應標記 reload_requested */
     const uint8_t reload_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 38U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, reload_req, sizeof(reload_req),
