@@ -28,6 +28,7 @@ from .woot_test import (
     find_woot_device,
     parse_perf_stats,
     parse_woot_reply,
+    run_woot_protocol_verify,
     wait_for_woot_device,
     woot_send_feature_and_read,
 )
@@ -675,6 +676,23 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
     return 0 if woot_ok else 2
 
 
+def _cmd_woot_verify(_args: argparse.Namespace) -> int:
+    """對運行中的自定義韌體執行完整 Wootility 60HE+ V5 ARM 協議端到端驗證。"""
+    dev = find_woot_device()
+    if dev is None or dev.channel_hidraw is None:
+        print("找不到運行中的 Wooting 相容自定義韌體 (31E3:1322/1342)。", file=sys.stderr)
+        return 1
+    print(
+        f"正在對 {dev.vid:04X}:{dev.pid:04X} ({dev.speed_mbps} Mbps, {dev.product}) "
+        f"執行完整 Wootility V5 協議驗證..."
+    )
+    failures, lines = run_woot_protocol_verify(dev.channel_hidraw)
+    for line in lines:
+        print(line)
+    print(f"驗證總結：失敗數 = {failures}")
+    return 0 if failures == 0 else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     """建立命令列參數解析器。"""
     parser = argparse.ArgumentParser(
@@ -759,6 +777,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_wlog.add_argument("--clear", action="store_true", help="讀取後清除鍵盤端紀錄")
     p_wlog.set_defaults(func=_cmd_woot_log)
+
+    p_wver = sub.add_parser(
+        "woot-verify",
+        help="對運行中的自定義韌體執行完整 Wootility 60HE+ V5 ARM 協議自動化驗證",
+    )
+    p_wver.set_defaults(func=_cmd_woot_verify)
 
     p_rt = sub.add_parser(
         "test-roundtrip",

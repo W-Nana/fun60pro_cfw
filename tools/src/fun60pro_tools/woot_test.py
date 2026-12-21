@@ -221,3 +221,91 @@ def parse_perf_stats(payload: bytes) -> WootPerfStats | None:
         polling_hz=poll_hz,
         tachyon_mode=bool(tachyon),
     )
+
+
+def run_woot_protocol_verify(channel_hidraw: Path) -> tuple[int, list[str]]:
+    """對實機執行完整 Wootility 60HE+ V5 ARM 初始化與讀寫回歸測試，回傳 (失敗數, 報告行)。"""
+    cases: list[tuple[str, int, bytes, int | None]] = [
+        ("ping", 0, b"\x5a", 1),
+        ("getVersion", 1, b"", 3),
+        ("getSerial(0 legacy)", 3, b"\x00", 11),
+        ("getSerial(1 mcu)", 3, b"\x01", 12),
+        ("getSerial(2 pb)", 3, b"\x02", 20),
+        ("getSerial(3 flash)", 3, b"\x03", 10),
+        ("getCurrentProfile", 11, b"", 1),
+        ("getDeviceConfig", 19, b"", 7),
+        ("getAnalogValues", 20, b"", 108),
+        ("getKeyboardProfile(p0)", 39, b"\x00", None),
+        ("getGamepadMapping(p0)", 40, b"\x00", 0),
+        ("getGamepadProfile(p0)", 41, b"\x00", 0),
+        ("getKeymapLayer(p0,L0)", 48, b"\x00\x00", 108),
+        ("getKeymapLayer(p0,L1)", 48, b"\x00\x01", 108),
+        ("getKeymapLayer(p0,L4)", 48, b"\x00\x04", 0),
+        ("getActuationProfile(p0)", 49, b"\x00", 0),
+        ("getRgbProfileCore(p0)", 50, b"\x00", None),
+        ("getGlobalSettings", 51, b"", 8),
+        ("getAKCProfile(p0)", 52, b"\x00", 4),
+        ("getRapidTriggerProfile(p0)", 54, b"\x00", 0),
+        ("getProfileMetadata(p0)", 55, b"\x00", None),
+        ("getIsFlashChipConnected", 56, b"", 1),
+        ("getRgbLayer(p0)", 57, b"\x00", 0),
+        ("getRGBBins", 59, b"", 0),
+        ("getFullRapidTriggerProfile", 61, b"\x00", 0),
+        ("getProfileCount(Default)", 62, b"\x00", 1),
+        ("getProfileCount(Linked)", 62, b"\x01", 1),
+        ("getProfileSaveTracker(p0)", 72, b"\x00", 4),
+        ("heartbeat", 73, b"", 0),
+        ("getKeyboardColors(168B)", 74, b"", 168),
+        ("eventSubscription", 76, b"\x01", 0),
+        ("getHs", 81, b"", 1),
+        ("getSensorConfigProfile", 82, b"", 0),
+        ("getSupportedSwitches", 83, b"", 0),
+        ("getLinkedProfileId", 85, b"", 0),
+        ("getLinkedAppCount", 86, b"", 1),
+        ("getLinkedAppProfiles", 87, b"", 0),
+    ]
+
+    lines: list[str] = []
+    failures = 0
+    for name, cmd, args, expected_len in cases:
+        raw = woot_send_feature_and_read(channel_hidraw, cmd, args)
+        parsed = parse_woot_reply(raw)
+        if parsed is None:
+            failures += 1
+            lines.append(f"  [FAIL] {name:28s} (cmd={cmd:2d}): 無回應或標頭錯誤")
+            continue
+        rcmd, st, payload = parsed
+        len_ok = expected_len is None or len(payload) == expected_len
+        ok = rcmd == cmd and st == 0x88 and len_ok
+        if name == "getProfileCount(Default)" and payload != b"\x04":
+            ok = False
+        if name == "getProfileCount(Linked)" and payload != b"\x00":
+            ok = False
+        if name == "getIsFlashChipConnected" and payload != b"\x01":
+            ok = False
+        if name == "getProfileSaveTracker(p0)" and payload == b"\x00\x00\x00\x00":
+            ok = False
+        if name == "getKeymapLayer(p0,L0)" and len(payload) >= 23 and payload[22] != 0x26:
+            # Row 1 Col 0 = Esc -> Wootility HidCode 0x26
+            ok = False
+        if not ok:
+            failures += 1
+        tag = "PASS" if ok else "FAIL"
+        lines.append(
+            f"  [{tag}] {name:28s} (cmd={cmd:2d}): st=0x{st:02X} len={len(payload):3d} "
+            f"hex={payload[:10].hex()}"
+        )
+
+    # 測試 Output Report 0x11 寫入後復原（不寫 Flash）
+    body_set = bytes([0x00, 0x04, 0x00, 0x08, 0xCD, 0x8C, 0x01])
+    body_rst = bytes([0x00, 0x04, 0x00, 0x08, 0x80, 0xC0, 0x01])
+    for label, body in (("OUT 0x11 set 0.40mm", body_set), ("OUT 0x11 restore 2.00mm", body_rst)):
+        p = parse_woot_reply(woot_send_output_and_read(channel_hidraw, 1, 0x11, body))
+        ok = p is not None and p[0] == 0x11 and p[1] == 0x88
+        if not ok:
+            failures += 1
+        lines.append(f"  [{'PASS' if ok else 'FAIL'}] {label:28s}: reply={p}")
+
+    # 清空指令紀錄以便後續真實 Wootility 連線除錯
+    woot_send_feature_and_read(channel_hidraw, 0xB3, b"\x01\x00")
+    return failures, lines

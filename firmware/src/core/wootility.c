@@ -122,6 +122,65 @@ static uint16_t woot_raw_to_cmm(uint32_t raw) {
     return (uint16_t)cmm;
 }
 
+/* 標準 USB HID Usage ID <-> Wootility V5 1-byte HidCode 雙向轉換
+ * （對齊 Wootility 公開鍵碼表：A=0x01..KP/=0x51 偏移 -3，修飾鍵 0xE0..0xE7 -> 0x63..0x6A，
+ *   Menu 0x65 -> 0x77，Fn1 -> 0xE7） */
+static uint8_t hid_to_woot_key(uint8_t hid, bool fn_if_zero) {
+    if (hid == 0x00U) {
+        return fn_if_zero ? 0xE7U : 0x00U;
+    }
+    if (hid >= 0x04U && hid <= 0x54U) {
+        return (uint8_t)(hid - 3U);
+    }
+    if (hid == 0x63U) {
+        return 0x52U;
+    }
+    if (hid >= 0x55U && hid <= 0x62U) {
+        return (uint8_t)(hid - 2U);
+    }
+    if (hid == 0x64U) {
+        return 0x61U;
+    }
+    if (hid >= 0xE0U && hid <= 0xE7U) {
+        return (uint8_t)(0x63U + (hid - 0xE0U));
+    }
+    if (hid >= 0x68U && hid <= 0x73U) {
+        return (uint8_t)(0x6BU + (hid - 0x68U));
+    }
+    if (hid == 0x65U) {
+        return 0x77U;
+    }
+    return 0x00U;
+}
+
+static uint8_t woot_key_to_hid(uint8_t wb) {
+    if (wb == 0x00U || wb == 0xE7U) {
+        return 0x00U;
+    }
+    if (wb >= 0x01U && wb <= 0x51U) {
+        return (uint8_t)(wb + 3U);
+    }
+    if (wb == 0x52U) {
+        return 0x63U;
+    }
+    if (wb >= 0x53U && wb <= 0x60U) {
+        return (uint8_t)(wb + 2U);
+    }
+    if (wb == 0x61U) {
+        return 0x64U;
+    }
+    if (wb >= 0x63U && wb <= 0x6AU) {
+        return (uint8_t)(0xE0U + (wb - 0x63U));
+    }
+    if (wb >= 0x6BU && wb <= 0x76U) {
+        return (uint8_t)(0x68U + (wb - 0x6BU));
+    }
+    if (wb == 0x77U) {
+        return 0x65U;
+    }
+    return 0x00U;
+}
+
 /* 將 6×14 矩陣（平展 84 bytes）編碼為 Wootility profiles.KeyMapping / profiles.MatrixBytes（結構相同：
  * repeated Row rows = 1; message Row { bytes values = 1; }），共 6 * 18 = 108 bytes */
 static size_t pb_encode_matrix_6x14(uint8_t *dst, size_t cap, const uint8_t *mat) {
@@ -208,6 +267,7 @@ void cfw_woot_init(cfw_woot_ctx_t *ctx, uint16_t vid, uint16_t pid, cfw_config_b
     ctx->config = config;
     ctx->keymap_rt = keymap_rt;
     ctx->rgb_state = rgb_state;
+    ctx->save_tracker = 1UL;
 }
 
 void cfw_woot_set_mcu_uid(cfw_woot_ctx_t *ctx, const uint8_t uid[12]) {
@@ -310,6 +370,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     case CFW_WOOT_CMD_SAVE_AKC_PROFILE:
     case CFW_WOOT_CMD_SAVE_KB_PROFILE: {
         ctx->save_requested = true;
+        ctx->save_tracker++;
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
@@ -367,13 +428,13 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
                 if (r < 6U && c < 14U) {
                     uint8_t kc = 0U;
                     if (a1 == 0U) {
-                        kc = prof->keymap.keys[k].base_keycode;
+                        kc = hid_to_woot_key(prof->keymap.keys[k].base_keycode, true);
                     } else if (a1 == 1U) {
-                        kc = prof->keymap.keys[k].fn_keycode;
+                        kc = hid_to_woot_key(prof->keymap.keys[k].fn_keycode, false);
                     } else if (a1 == 2U) {
-                        kc = prof->keymap.keys[k].fn2_keycode;
+                        kc = hid_to_woot_key(prof->keymap.keys[k].fn2_keycode, false);
                     } else {
-                        kc = prof->keymap.keys[k].fn3_keycode;
+                        kc = hid_to_woot_key(prof->keymap.keys[k].fn3_keycode, false);
                     }
                     mat[r][c] = kc;
                 }
@@ -528,7 +589,8 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_SAVE_TRACKER: {
-        const uint8_t tracker[4] = {0U, 0U, 0U, 0U};
+        uint8_t tracker[4];
+        write_u32_le(tracker, (ctx->save_tracker == 0UL) ? 1UL : ctx->save_tracker);
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, tracker, sizeof(tracker), resp, resp_cap,
                             resp_len);
     }
@@ -1154,7 +1216,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                     uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
                     uint8_t c = CFW_BOARD_WOOTING_COL[k];
                     if (r < 6U && c < 14U) {
-                        uint8_t kc = mat[r][c];
+                        uint8_t kc = woot_key_to_hid(mat[r][c]);
                         if (layer == 0U) {
                             prof->keymap.keys[k].base_keycode = kc;
                         } else if (layer == 1U) {
@@ -1170,6 +1232,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             }
             if (save_bit) {
                 ctx->save_requested = true;
+                ctx->save_tracker++;
             }
         }
         return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);

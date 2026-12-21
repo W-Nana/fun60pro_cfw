@@ -167,6 +167,7 @@ typedef struct {
     cfw_perf_stats_t perf;
     cfw_woot_cmd_log_entry_t cmd_log[CFW_WOOT_CMD_LOG_CAP];
     uint8_t cmd_log_count;
+    uint32_t save_tracker; /* Profile 存檔版本計數器（初始 1，避免誤觸首次開箱導覽） */
     bool config_dirty;
     bool save_requested;
     bool enter_bootloader_requested;

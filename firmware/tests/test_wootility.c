@@ -304,14 +304,14 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(1U, big_resp[5]);
     CFW_ASSERT_EQ_UINT(0U, big_resp[7]);
 
-    /* Keymap Layer (cmd=48, layer 0) 應回傳 6x14 Protobuf (108 bytes)，Esc(row=1, col=0)=0x29 */
+    /* Keymap Layer (cmd=48, layer 0) 應回傳 6x14 Protobuf (108 bytes)，Esc(HID 0x29)->Woot 0x26 */
     const uint8_t km_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 48U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, km_req, sizeof(km_req), big_resp,
                                                           sizeof(big_resp), &resp_len));
     CFW_ASSERT_EQ_UINT(3U, big_resp[0]); /* Report ID 3 (255 bytes) */
     CFW_ASSERT_EQ_UINT(108U, big_resp[5]);
     /* row 0 佔 18 bytes (offset 7..24)，row 1 標頭 4 bytes (0x0A 0x10 0x0A 0x0E) 後第一個值即 Esc */
-    CFW_ASSERT_EQ_UINT(0x29U, big_resp[7U + 18U + 4U]);
+    CFW_ASSERT_EQ_UINT(0x26U, big_resp[7U + 18U + 4U]);
 
     /* Keyboard Colors (cmd=74) 應回傳 6x14x2 = 168 bytes RGB565 */
     const uint8_t kc_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 74U, 0U, 0U, 0U, 0U};
@@ -319,7 +319,7 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
                                                           sizeof(big_resp), &resp_len));
     CFW_ASSERT_EQ_UINT(168U, big_resp[5]);
 
-    /* Output Report 0x14 寫入 Keymap Layer 0（把原本取回的 108B 改寫 Esc=0x04('A') 寫回） */
+    /* Output Report 0x14 寫入 Keymap Layer 0（把 Esc 改寫為 Woot 0x01='A' -> HID 0x04 寫回） */
     uint8_t out_km[1U + 8U + 108U];
     out_km[0] = 3U;
     out_km[1] = CFW_WOOT_MAGIC_0;
@@ -330,12 +330,10 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     out_km[6] = 0x00U; /* additional=0 */
     out_km[7] = 108U;
     out_km[8] = 0U;
-    memcpy(&out_km[9], &big_resp[7], 108U);
-    /* 重新讀取 km_req 取得乾淨 108B 再修改 Esc -> 0x04 */
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, km_req, sizeof(km_req), big_resp,
                                                           sizeof(big_resp), &resp_len));
     memcpy(&out_km[9], &big_resp[7], 108U);
-    out_km[9U + 18U + 4U] = 0x04U;
+    out_km[9U + 18U + 4U] = 0x01U; /* Wootility 'A' -> HID 0x04 */
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_km, sizeof(out_km), resp,
                                                                  sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0x04U, cfg.profiles[0].keymap.keys[0].base_keycode);
