@@ -46,3 +46,24 @@
   - `3151:502A` Bootloader 串流大型映像（104 KB / 1,628 chunks）時，每塊 64B 間隔 **5 ms** 可穩定一次通過（2 ms 過快會觸發缺塊並由 Bootloader 2 秒看門狗自動復位重擦 70 頁）。
   - 原廠 `v309` 於 `0x08028000` 被清空後首次開機會將 Keymatrix 與 Fn 層重置為出廠預設，且 `SET_MULTI_MAGNETISM`（`commit=1`）、`SET_KEYMATRIX (0x0A)`、`SET_FN (0x10)` 皆需約 **350 ms** Flash 落盤等待；補齊還原後經唯讀逐項比對與刷機前備份 100% 零差異一致。
 
+## 5. 完整自定義韌體實機 Bring-up 驗證紀錄（2026-12-21）
+
+已使用 `arm-fun60pro-bringup`（內建 20 秒 SysTick 中斷級自動回退保護）透過 `uv run fun60pro bringup-test` 完成全自動實機閉環測試：
+
+- **映像檔規格**：`fun60pro_cfw_fun60pro.bin`（19,072 bytes；含 512 B Chip-ID 標頭切片共 19,584 bytes，校驗和 `0x1DAF9E`），刷入 `0x08005200` 後 Bootloader 回傳 `0x55 OK`。
+- **USB 2.0 High-Speed 列舉**：成功透過 AT32F405 `OTGHS`（`CRM_OTGHSPHY_PERIPH_CLOCK` + `HEXT 12 MHz`）以 **480 Mbps** 列舉為 Wooting 60HE+（`VID:PID = 31E3:1322`），完整呈現 **5 個 HID 介面**（產品名稱 `Wooting 60HE+ (FUN60 Pro CFW)`）。
+- **Wootility 協定通道（Usage Page `0xFF55`）7 項實機握手全數 PASS**：
+  - `Ping(0x5A)` → `0xA5`（`status=0x88`）
+  - `GetVersion` → `v2.10.0`（`02 0a 00`）
+  - `GetSerial(MCU_UID)` → 讀取到 AT32F405 12-byte 實體晶片 UID（`1d f2 31 00 00 00 68 05 05 87 10 13`）
+  - `GetSerial(String)` → `A02B2401W001H00001`
+  - `GetDeviceSettings` → `04 00 11 00 00 00 00`
+  - `GetActiveProfile` → `0`
+  - `GetKeyHall(W=16)` → `10 c8 00 96 00 32 00 32 00 0a 14 00 00`
+- **安全軟體退回與原廠零差異還原**：發送 Wootility `EnterUpdateMode (cmd=2)` 後，韌體寫入 Mailbox `0x08004800 = 0x55AA55AA` 並安全重返 `3151:502A` Bootloader；隨後自動刷回原廠 `2304_v309`（104,188 bytes，校驗和 `0x88C2C6`）並寫回 575 筆板載設定，達成 **100% 零差異還原**。
+- **Bring-up 關鍵排錯紀要**：
+  1. AT32F405 `OTGHS` 必須顯式啟用 `CRM_OTGHSPHY_PERIPH_CLOCK`（為 `enum` 非巨集）並設定 `crm_usb_phy12_clock_select(CRM_USB_PHY12_CLOCK_HEXT_DIV_1)`。
+  2. `Reset_Handler` 進入 `main()` 前須執行 `cpsie i` 清除 Bootloader 跳轉可能殘留的 `PRIMASK` 中斷遮罩。
+  3. 拉高 `PF7` 霍爾感測器使能電源後須等待至少 `10 ms` 讓電源穩壓，避免開機瞬間 ADC 誤判按鍵按下。
+
+

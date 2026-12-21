@@ -2,7 +2,7 @@
 
 **MonsGeek FUN60 Pro（RongYuan RY5088 / Artery AT32F405）完全自定義開源韌體**，目標是完整支援透過 **[Wootility](https://wootility.io/)** 進行鍵位、觸發點、Rapid Trigger、進階按鍵與 RGB 燈效設定。
 
-> **開發狀態**：專案基礎建設（Infra）已就緒，正處於硬體 Bring-up 與 Wootility 協定相容層實作初期。請勿在未確認手邊板子 `dev_id` 與備份原廠韌體前任意刷寫實機。
+> **開發狀態**：已完成核心磁軸/鍵位/RGB/持久化引擎、Wooting 60HE+ 五介面 USB 描述子與 Wootility 協定相容層，並於實機（`dev_id=2304`, `v309`）通過 **USB 2.0 High-Speed 480 Mbps 列舉（`31E3:1322`）**、**Wootility 7 項協定握手**與 **原廠零差異安全回退** 閉環驗證。請勿在未確認手邊板子 `dev_id` 與備份原廠韌體及板載配置前任意刷寫實機。
 
 ## 核心設計目標
 
