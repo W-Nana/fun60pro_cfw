@@ -33,6 +33,7 @@ from fun60pro_tools.restore import (
     build_set_led_param_frame,
     compare_backups,
 )
+from fun60pro_tools.woot_test import parse_perf_stats, parse_woot_reply
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -231,6 +232,27 @@ def test_flash_slice_checksum_and_ack() -> None:
 
     fail_ack = parse_ack_frame(bytes([0xAB, 0xC2, 0, 0, 0xAA, 0, 0, 0]))
     assert fail_ack.ok is False
+
+
+def test_woot_reply_and_perf_stats_parser() -> None:
+    """確認 Wootility 60HE (v2) 回應封包與 DWT 掃描效能遙測解析正確。"""
+    perf_payload = struct.pack("<IIIIIHB", 76, 92, 80, 12500, 42, 8000, 1)
+    frame = bytes([1, 0xD1, 0xDA, 0x3F, 0x88, len(perf_payload), 0]) + perf_payload
+    parsed = parse_woot_reply(frame)
+    assert parsed is not None
+    cmd, status, payload = parsed
+    assert cmd == 0x3F
+    assert status == 0x88
+
+    stats = parse_perf_stats(payload)
+    assert stats is not None
+    assert stats.last_scan_us == 76
+    assert stats.peak_scan_us == 92
+    assert stats.avg_scan_us == 80
+    assert stats.polling_hz == 8000
+    assert stats.tachyon_mode is True
+    assert stats.approx_scan_hz == pytest.approx(12500.0)
+
 
 
 

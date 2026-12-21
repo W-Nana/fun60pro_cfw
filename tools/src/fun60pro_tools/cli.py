@@ -25,6 +25,7 @@ from .image_check import verify_firmware_image
 from .probe import find_ry5088_devices, parse_get_infor, read_only_query
 from .restore import restore_and_verify
 from .woot_test import (
+    parse_perf_stats,
     parse_woot_reply,
     wait_for_woot_device,
     woot_send_feature_and_read,
@@ -382,15 +383,16 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
         print("錯誤：自定義韌體校驗失敗，裝置留在 3151:502A。", file=sys.stderr)
         return 1
 
-    # 3. 偵測 31E3:1322 (Wooting 60HE+) 列舉與 Wootility 握手測試
-    print("[3/5] 正在等待自定義韌體列舉為 Wooting 60HE+ (31E3:1322)...")
+    # 3. 偵測 Wooting 60HE (v2) (31E3:1342) 列舉與 Wootility 握手 + 效能遙測測試
+    print("[3/5] 正在等待自定義韌體列舉為 Wooting 60HE (v2) (31E3:1342)...")
     woot_ok = False
     woot = wait_for_woot_device(timeout_s=12.0)
     if woot is None:
-        print("      未在 12 秒內偵測到 31E3:1322（將等待 30 秒 SysTick 自動回退至 502A）...")
+        print("      未在 12 秒內偵測到 31E3:1342（將等待 SysTick 自動回退至 502A）...")
     else:
         print(
-            f"      列舉成功！USB 速度={woot.speed_mbps} Mbps | 介面數={woot.num_interfaces}"
+            f"      列舉成功！VID:PID={woot.vid:04X}:{woot.pid:04X} | "
+            f"USB 速度={woot.speed_mbps} Mbps | 介面數={woot.num_interfaces}"
             f" | 產品={woot.product!r}"
         )
         print(
@@ -407,6 +409,9 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
                     ("GetDeviceSettings", 0x13, b""),
                     ("GetActiveProfile", 0x30, b""),
                     ("GetKeyHall(W=16)", 0x33, bytes([16])),
+                    ("GetTachyon", 0x39, b""),
+                    ("GetPollingRate", 0x3B, b""),
+                    ("GetPerfStats", 0x3F, b""),
                 ]
                 all_pass = True
                 for label, cmd, cmd_args in tests:
@@ -421,6 +426,16 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
                             f"      [PASS] {label}: cmd=0x{rcmd:02X} status=0x{rsts:02X}"
                             f" payload={rpay.hex(' ')}"
                         )
+                        if rcmd == 0x3F and rsts == 0x88:
+                            perf = parse_perf_stats(rpay)
+                            if perf is not None:
+                                print(
+                                    f"             -> 實機效能遙測：avg={perf.avg_scan_us} µs "
+                                    f"(~{perf.approx_scan_hz:.0f} Hz) | "
+                                    f"last={perf.last_scan_us} µs | peak={perf.peak_scan_us} µs | "
+                                    f"frames={perf.scan_frames} | polling={perf.polling_hz} Hz | "
+                                    f"tachyon={perf.tachyon_mode}"
+                                )
                         if rsts != 0x88:
                             all_pass = False
                 woot_ok = all_pass
@@ -433,7 +448,7 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
                 except OSError:
                     pass
             except OSError as exc:
-                print(f"      HID 存取受限（{exc}），等待 30 秒 SysTick 自動回退至 502A...")
+                print(f"      HID 存取受限（{exc}），等待 SysTick 自動回退至 502A...")
 
     # 4. 等待 3151:502A Bootloader 出現並刷回原廠 2304_v309
     print("[4/5] 正在等待鍵盤安全退回原廠 Bootloader (3151:502A)...")
