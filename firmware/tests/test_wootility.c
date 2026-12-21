@@ -686,6 +686,154 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(128U, gp_rep[3]);  /* X 中立 */
     CFW_ASSERT_EQ_UINT(1U, gp_rep[4]);    /* Y = 128 - 255/2 = 1（滿推頂端） */
 
+    /* 驗證 OUT 0x1A (ProfileMetadata) + cmd=55 讀回 */
+    const uint8_t out_meta[] = {1U,
+                                CFW_WOOT_MAGIC_0,
+                                CFW_WOOT_MAGIC_1,
+                                0x1AU,
+                                0x01U,
+                                0x08U,
+                                0x00U,
+                                0x0AU,
+                                0x06U,
+                                'G',
+                                'a',
+                                'm',
+                                'i',
+                                'n',
+                                'g'};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_meta, sizeof(out_meta),
+                                                                 resp, sizeof(resp), &resp_len));
+    const uint8_t get_meta[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 55U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_meta, sizeof(get_meta), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(8U, resp[5]);
+    CFW_ASSERT_EQ_UINT('G', resp[9]);
+
+    /* 驗證 OUT 0x17 (GlobalSettings) + cmd=51 讀回（dim=3, off=15） */
+    const uint8_t out_gs[] = {1U,
+                              CFW_WOOT_MAGIC_0,
+                              CFW_WOOT_MAGIC_1,
+                              0x17U,
+                              0x01U,
+                              0x06U,
+                              0x00U,
+                              0x0AU,
+                              0x04U,
+                              0x08U,
+                              0x03U,
+                              0x10U,
+                              0x0FU};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_gs, sizeof(out_gs), resp,
+                                                                 sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(3U, cfg.rgb_dim_mins);
+    CFW_ASSERT_EQ_UINT(15U, cfg.rgb_off_mins);
+    const uint8_t get_gs[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 51U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_gs, sizeof(get_gs), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(6U, resp[5]);
+
+    /* 驗證 OUT 0x28 (SensorConfigProfile: GateronJade type=2 -> 3.3mm) + cmd=82 讀回 */
+    const uint8_t out_sc[] = {1U,
+                              CFW_WOOT_MAGIC_0,
+                              CFW_WOOT_MAGIC_1,
+                              0x28U,
+                              0x01U,
+                              0x06U,
+                              0x00U,
+                              0x12U,
+                              0x02U,
+                              0x08U,
+                              0x02U,
+                              0x18U,
+                              0x01U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_sc, sizeof(out_sc), resp,
+                                                                 sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(2U, cfg.switch_type);
+    CFW_ASSERT_EQ_UINT(330U, cfg.profiles[0].hall[0].full_travel_cmm);
+    const uint8_t get_sc[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 82U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_sc, sizeof(get_sc), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(6U, resp[5]);
+    CFW_ASSERT_EQ_UINT(2U, resp[10]);
+
+    /* 驗證 OUT 0x27 (setHs=0 -> 1000Hz) + cmd=81 讀回 */
+    const uint8_t out_hs[] = {
+        1U, CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0x27U, 0x05U, 0x00U, 0x00U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_hs, sizeof(out_hs), resp,
+                                                                 sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, cfg.hs_mode);
+    CFW_ASSERT_EQ_UINT(1000U, cfg.polling_rate_hz);
+    const uint8_t get_hs[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 81U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_hs, sizeof(get_hs), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, resp[7]);
+
+    /* 驗證 OUT 0x0B (Live RGB 整幀 168B) 與 OUT 0x1B (Fn1 RGB Layer) + cmd=57 讀回 */
+    uint8_t out_live[4U + 168U];
+    memset(out_live, 0, sizeof(out_live));
+    out_live[0] = 3U;
+    out_live[1] = CFW_WOOT_MAGIC_0;
+    out_live[2] = CFW_WOOT_MAGIC_1;
+    out_live[3] = 0x0BU;
+    /* Row 1 Col 0 = Esc (key 0) 設純紅 0xF800 */
+    out_live[4U + 14U * 2U] = 0x00U;
+    out_live[4U + 14U * 2U + 1U] = 0xF8U;
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_live, sizeof(out_live),
+                                                                 resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(rgb_st.host_control_active);
+    CFW_ASSERT_EQ_UINT(255U, rgb_st.host_colors[0].r);
+    cfw_rgb_host_leave(&rgb_st);
+
+    uint8_t out_layer[5U + 168U];
+    memset(out_layer, 0xFF, sizeof(out_layer));
+    out_layer[0] = 3U;
+    out_layer[1] = CFW_WOOT_MAGIC_0;
+    out_layer[2] = CFW_WOOT_MAGIC_1;
+    out_layer[3] = 0x1BU;
+    out_layer[4] = (uint8_t)(0x01U | (0U << 1) | (1U << 5)); /* enabled=1, prof=0, layer=1 */
+    out_layer[5U + 14U * 2U] = 0x00U;
+    out_layer[5U + 14U * 2U + 1U] = 0xF8U; /* Esc = 純紅 */
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_layer, sizeof(out_layer),
+                                                                 resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(cfg.profiles[0].rgb.layer_enabled[0]);
+    CFW_ASSERT_EQ_UINT(0xF800U, cfg.profiles[0].rgb.layer_colors_565[0][0]);
+    const uint8_t get_rl[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 57U, 0U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_rl, sizeof(get_rl), full_resp,
+                                                          sizeof(full_resp), &resp_len));
+    CFW_ASSERT_TRUE(full_resp[5] > 20U);
+
+    /* 驗證 OUT 0x13 (AnalogAngles: snappyJoystick=1, shape=1 Square) + Snappy 同軸不抵消 */
+    const uint8_t out_gp_prof[] = {1U,
+                                   CFW_WOOT_MAGIC_0,
+                                   CFW_WOOT_MAGIC_1,
+                                   0x13U,
+                                   0x01U,
+                                   0x0AU,
+                                   0x00U,
+                                   0x12U,
+                                   0x08U,
+                                   0x08U,
+                                   0x01U,
+                                   0x10U,
+                                   0x01U,
+                                   0x18U,
+                                   0x01U,
+                                   0x20U,
+                                   0x0FU};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_gp_prof, sizeof(out_gp_prof), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(cfg.profiles[0].gamepad.snappy_joystick);
+    CFW_ASSERT_EQ_UINT(1U, cfg.profiles[0].gamepad.joystick_shape);
+    CFW_ASSERT_EQ_UINT(15U, cfg.profiles[0].gamepad.angle_adjustment);
+
+    /* 驗證 cmd=38 (RELOAD_PROFILE / Discard) 應標記 reload_requested */
+    const uint8_t reload_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 38U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, reload_req, sizeof(reload_req),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(ctx.reload_requested);
+
     /* GetCmdLog (0xB3) 應穩定回傳 <= 63 bytes 且不溢位 */
     const uint8_t log_req[7] = {
         CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_CMD_LOG, 1U, 0U, 0U, 0U};
