@@ -88,7 +88,17 @@
         "CFW_BUILD_HOST_TESTS": "OFF",
         "CFW_BUILD_FIRMWARE": "ON",
         "CFW_BUILD_SAFE_PROBE": "OFF",
-        "CFW_BOARD": "fun60pro"
+        "CFW_BOARD": "fun60pro",
+        "CFW_AUTO_FALLBACK_TIMEOUT_MS": "0"
+      }
+    },
+    {
+      "name": "arm-fun60pro-bringup",
+      "displayName": "ARM FUN60 Pro Bring-up（附 30 秒 SysTick 自動回退保護）",
+      "inherits": "arm-fun60pro-clang-release",
+      "binaryDir": "${sourceDir}/build/arm-fun60pro-bringup",
+      "cacheVariables": {
+        "CFW_AUTO_FALLBACK_TIMEOUT_MS": "30000"
       }
     }
   ],
@@ -116,6 +126,10 @@
     {
       "name": "arm-fun60pro-clang-release",
       "configurePreset": "arm-fun60pro-clang-release"
+    },
+    {
+      "name": "arm-fun60pro-bringup",
+      "configurePreset": "arm-fun60pro-bringup"
     }
   ],
   "testPresets": [

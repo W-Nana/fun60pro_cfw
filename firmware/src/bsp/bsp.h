@@ -18,9 +18,10 @@ extern "C" {
 /* 系統時脈（12 MHz HEXT -> 216 MHz）與 1 kHz SysTick 初始化 */
 void bsp_system_init(void);
 
-/* 取得開機後累計毫秒數與毫秒延遲 */
+/* 取得開機後累計毫秒數、毫秒延遲與 Auto-Fallback 看門狗解除 */
 uint32_t bsp_millis(void);
 void bsp_delay_ms(uint32_t ms);
+void bsp_disarm_auto_fallback(void);
 
 /* 讀取 AT32F405 內建 96-bit 唯一晶片 ID */
 void bsp_read_mcu_uid(uint8_t out_uid[12]);

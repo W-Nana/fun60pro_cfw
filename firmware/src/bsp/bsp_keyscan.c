@@ -72,7 +72,9 @@ static void complete_column_sweep(uint8_t col) {
 
 static uint16_t sample_adc1_ch2(void) {
     adc_ordinary_software_trigger_enable(ADC1, TRUE);
-    while (adc_flag_get(ADC1, ADC_CCE_FLAG) == RESET) {
+    uint32_t timeout = 100000UL;
+    while (adc_flag_get(ADC1, ADC_CCE_FLAG) == RESET && timeout > 0UL) {
+        timeout--;
     }
     return adc_ordinary_conversion_data_get(ADC1);
 }
@@ -125,12 +127,16 @@ void bsp_keyscan_init(void) {
     adc_ordinary_conversion_trigger_set(ADC1, ADC12_ORDINARY_TRIG_SOFTWARE, TRUE);
     adc_enable(ADC1, TRUE);
 
-    /* 執行 ADC 內建自動校準 */
+    /* 執行 ADC 內建自動校準（附超時保護避免硬體異常卡死） */
     adc_calibration_init(ADC1);
-    while (adc_calibration_init_status_get(ADC1) != RESET) {
+    uint32_t cal_to = 500000UL;
+    while (adc_calibration_init_status_get(ADC1) != RESET && cal_to > 0UL) {
+        cal_to--;
     }
     adc_calibration_start(ADC1);
-    while (adc_calibration_status_get(ADC1) != RESET) {
+    cal_to = 500000UL;
+    while (adc_calibration_status_get(ADC1) != RESET && cal_to > 0UL) {
+        cal_to--;
     }
 }
 

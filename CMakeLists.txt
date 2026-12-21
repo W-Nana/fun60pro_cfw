@@ -17,6 +17,7 @@ option(CFW_BUILD_FIRMWARE "建置 AT32F405 ARM 韌體映像檔" OFF)
 option(CFW_BUILD_SAFE_PROBE "建置 AT32F405 最小 Auto-Fallback 安全寫入探針映像檔（免 BSP）" OFF)
 set(CFW_BOARD "fun60pro" CACHE STRING "目標鍵盤板級設定名稱（對應 boards/<name>.toml）")
 set(CFW_BSP_DIR "${CMAKE_SOURCE_DIR}/vendor/AT32F402_405_Firmware_Library" CACHE PATH "Artery AT32F402_405 官方 BSP 路徑")
+set(CFW_AUTO_FALLBACK_TIMEOUT_MS "0" CACHE STRING "開機自動回退 Bootloader 逾時毫秒數（0 為停用，Bring-up 建議設 30000）")
 
 # 檢查板級設定檔是否存在
 set(CFW_BOARD_TOML "${CMAKE_SOURCE_DIR}/boards/${CFW_BOARD}.toml")

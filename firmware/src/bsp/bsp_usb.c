@@ -310,12 +310,12 @@ void OTGHS_IRQHandler(void) {
 
 void bsp_usb_init(cfw_woot_ctx_t *woot_ctx) {
     g_woot_ctx = woot_ctx;
+    memset(&g_otg_core, 0, sizeof(g_otg_core));
 
-    /* 開啟 OTGHS 與內建 12 MHz HS PHY 時脈 */
+    /* 開啟 OTGHS 與內建 12 MHz High-Speed PHY 時脈（AT32F405 必備順序） */
     crm_periph_clock_enable(CRM_OTGHS_PERIPH_CLOCK, TRUE);
-#ifdef CRM_OTGHSPHY_PERIPH_CLOCK
     crm_periph_clock_enable(CRM_OTGHSPHY_PERIPH_CLOCK, TRUE);
-#endif
+    crm_usb_phy12_clock_select(CRM_USB_PHY12_CLOCK_HEXT_DIV_1);
     crm_pllu_output_set(TRUE);
     while (crm_flag_get(CRM_PLLU_STABLE_FLAG) != SET) {
     }

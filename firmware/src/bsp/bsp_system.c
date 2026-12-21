@@ -25,10 +25,19 @@
 #define EFC_CTRL_ERSTR (1UL << 6)
 #define EFC_CTRL_OPLK (1UL << 7)
 
+#ifndef CFW_AUTO_FALLBACK_TIMEOUT_MS
+#define CFW_AUTO_FALLBACK_TIMEOUT_MS 0UL
+#endif
+
 static volatile uint32_t g_millis = 0UL;
+static volatile bool g_fallback_disarmed = false;
 
 /* CMSIS 系統時脈全域變數（免除官方 system_at32f402_405.c 之 64-bit 除法依賴） */
 uint32_t system_core_clock = 8000000UL;
+
+void bsp_disarm_auto_fallback(void) {
+    g_fallback_disarmed = true;
+}
 
 void system_core_clock_update(void) {
     switch (crm_sysclk_switch_status_get()) {
@@ -48,6 +57,12 @@ void system_core_clock_update(void) {
 
 void SysTick_Handler(void) {
     g_millis++;
+#if CFW_AUTO_FALLBACK_TIMEOUT_MS > 0UL
+    /* 中斷層級無條件看門狗：即便主迴圈阻塞，逾時仍強制寫回 Boot Mailbox 退回 3151:502A */
+    if (!g_fallback_disarmed && g_millis >= CFW_AUTO_FALLBACK_TIMEOUT_MS) {
+        bsp_enter_ry_bootloader();
+    }
+#endif
 }
 
 uint32_t bsp_millis(void) {

@@ -24,6 +24,11 @@ from .gen_board import generate_board_files
 from .image_check import verify_firmware_image
 from .probe import find_ry5088_devices, parse_get_infor, read_only_query
 from .restore import restore_and_verify
+from .woot_test import (
+    parse_woot_reply,
+    wait_for_woot_device,
+    woot_send_feature_and_read,
+)
 
 ARTERY_BSP_REPO = "https://github.com/ArteryTek/AT32F402_405_Firmware_Library.git"
 
@@ -331,6 +336,145 @@ def _cmd_test_roundtrip(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_bringup_test(args: argparse.Namespace) -> int:
+    """刷入含 30 秒自動回退的完整自定義韌體，實測 Wooting 列舉與握手後還原原廠與配置。"""
+    stock_slice = extract_stock_slice(args.stock_image.read_bytes())
+    app_bin = args.firmware_bin.read_bytes()
+    cfw_slice = build_app_slice(stock_slice[:0x200], app_bin)
+
+    cfw_cks = compute_transfer_checksum(cfw_slice)
+    stock_cks = compute_transfer_checksum(stock_slice)
+    print("=== 完整自定義韌體實機 Bring-up 安全閉環測試 ===")
+    print(f"  自定義韌體：{args.firmware_bin}（切片 {len(cfw_slice)} B, cks=0x{cfw_cks:06X}）")
+    print(f"  原廠退路  ：{args.stock_image}（切片 {len(stock_slice)} B, cks=0x{stock_cks:06X}）")
+    print(f"  配置備份  ：{args.backup}")
+
+    if not args.arm:
+        print("Dry-run 驗證通過。加上 --arm 執行實機刷寫、Wootility 握手測試與自動還原。")
+        return 0
+
+    if not args.backup.exists():
+        print(f"錯誤：找不到事先備份檔 {args.backup}！", file=sys.stderr)
+        return 1
+
+    # 1. 進入 3151:502A Bootloader
+    boot_devs = [d for d in find_ry5088_devices() if d.mode == "bootloader"]
+    if boot_devs:
+        boot_dev = boot_devs[0]
+        print(f"[1/5] 裝置已在 Bootloader：{boot_dev.hidraw_path}")
+    else:
+        normal_devs = [d for d in find_ry5088_devices() if d.mode == "normal"]
+        if not normal_devs:
+            print("錯誤：未偵測到 RY5088 裝置。", file=sys.stderr)
+            return 1
+        print(f"[1/5] 正在引導 {normal_devs[0].hidraw_path} 進入原廠 Bootloader (3151:502A)...")
+        boot_dev = enter_bootloader_from_normal(normal_devs[0])
+        print(f"      已進入 Bootloader：{boot_dev.hidraw_path}")
+
+    # 2. 寫入完整自定義韌體（5 ms 穩健間隔）
+    print("[2/5] 正在刷入完整自定義韌體至 App Slot (0x08005200)...")
+    ack_cfw = flash_slice_over_bootloader(boot_dev, cfw_slice, chunk_delay_s=0.005)
+    print(
+        f"      刷寫完成：ACK ok={ack_cfw.ok}, "
+        f"cks={ack_cfw.device_checksum}, raw={ack_cfw.raw_hex}"
+    )
+    if ack_cfw.ok is False:
+        print("錯誤：自定義韌體校驗失敗，裝置留在 3151:502A。", file=sys.stderr)
+        return 1
+
+    # 3. 偵測 31E3:1322 (Wooting 60HE+) 列舉與 Wootility 握手測試
+    print("[3/5] 正在等待自定義韌體列舉為 Wooting 60HE+ (31E3:1322)...")
+    woot_ok = False
+    woot = wait_for_woot_device(timeout_s=12.0)
+    if woot is None:
+        print("      未在 12 秒內偵測到 31E3:1322（將等待 30 秒 SysTick 自動回退至 502A）...")
+    else:
+        print(
+            f"      列舉成功！USB 速度={woot.speed_mbps} Mbps | 介面數={woot.num_interfaces}"
+            f" | 產品={woot.product!r}"
+        )
+        print(
+            f"      hidraw={list(woot.all_hidraws)} | Wootility 0xFF55 通道={woot.channel_hidraw}"
+        )
+        if woot.channel_hidraw is not None:
+            time.sleep(0.35)
+            try:
+                tests = [
+                    ("Ping(0x5A)", 0x00, bytes([0x5A])),
+                    ("GetVersion", 0x01, b""),
+                    ("GetSerial(MCU_UID)", 0x03, bytes([0x01])),
+                    ("GetSerial(String)", 0x03, bytes([0x02])),
+                    ("GetDeviceSettings", 0x13, b""),
+                    ("GetActiveProfile", 0x30, b""),
+                    ("GetKeyHall(W=16)", 0x33, bytes([16])),
+                ]
+                all_pass = True
+                for label, cmd, cmd_args in tests:
+                    raw = woot_send_feature_and_read(woot.channel_hidraw, cmd, cmd_args)
+                    parsed = parse_woot_reply(raw)
+                    if parsed is None:
+                        print(f"      [FAIL] {label}: 無回應或格式錯誤 (raw={raw!r})")
+                        all_pass = False
+                    else:
+                        rcmd, rsts, rpay = parsed
+                        print(
+                            f"      [PASS] {label}: cmd=0x{rcmd:02X} status=0x{rsts:02X}"
+                            f" payload={rpay.hex(' ')}"
+                        )
+                        if rsts != 0x88:
+                            all_pass = False
+                woot_ok = all_pass
+                # 驗證軟體一鍵退回原廠 Bootloader（EnterUpdateMode cmd=2）
+                print("      發送 Wootility EnterUpdateMode (cmd=2) 測試安全軟體退回 502A...")
+                try:
+                    _ = woot_send_feature_and_read(
+                        woot.channel_hidraw, 0x02, b"", read_timeout_s=0.3
+                    )
+                except OSError:
+                    pass
+            except OSError as exc:
+                print(f"      HID 存取受限（{exc}），等待 30 秒 SysTick 自動回退至 502A...")
+
+    # 4. 等待 3151:502A Bootloader 出現並刷回原廠 2304_v309
+    print("[4/5] 正在等待鍵盤安全退回原廠 Bootloader (3151:502A)...")
+    boot_back = wait_for_mode("bootloader", timeout_s=40.0, poll_interval_s=0.25)
+    if boot_back is None:
+        print("錯誤：40 秒內未偵測到 3151:502A Bootloader！", file=sys.stderr)
+        return 1
+    print(f"      已安全回到 Bootloader：{boot_back.hidraw_path}，正在刷回原廠 2304_v309...")
+    time.sleep(0.35)
+    ack_stock = flash_slice_over_bootloader(boot_back, stock_slice, chunk_delay_s=0.005)
+    print(f"      原廠刷寫完成：ACK ok={ack_stock.ok}, cks={ack_stock.device_checksum}")
+    if ack_stock.ok is False:
+        print("錯誤：原廠韌體校驗失敗，裝置仍安全留在 3151:502A。", file=sys.stderr)
+        return 1
+
+    normal_back = wait_for_mode("normal", timeout_s=20.0)
+    if normal_back is None:
+        print("錯誤：刷回原廠後未偵測到 3151:502D。", file=sys.stderr)
+        return 1
+    time.sleep(0.6)
+    print(
+        f"      原廠已恢復：{normal_back.hidraw_path}"
+        f" | GET_INFOR={parse_get_infor(read_only_query(normal_back.hidraw_path, 0x8F))}"
+    )
+
+    # 5. 還原並驗證 100% 零差異板載配置
+    print("[5/5] 正在還原所有板載配置並執行零差異比對...")
+    sent, diffs, _after = restore_and_verify(normal_back, args.backup)
+    print(f"      已寫回 {sent} 筆設定封包。")
+    if diffs:
+        print("警告：還原後比對有差異：", file=sys.stderr)
+        for d in diffs:
+            print(f"  - {d}", file=sys.stderr)
+        return 1
+    print(
+        f"=== Bring-up 測試結案：Wootility 實機握手={'PASS' if woot_ok else '待調校'}"
+        f" | 原廠與板載配置=100% 零差異還原 ==="
+    )
+    return 0 if woot_ok else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     """建立命令列參數解析器。"""
     parser = argparse.ArgumentParser(
@@ -403,6 +547,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_rt.add_argument("--backup", type=Path, required=True, help="事先備份的板載配置 JSON 路徑")
     p_rt.add_argument("--arm", action="store_true", help="確認實際執行實機刷寫測試")
     p_rt.set_defaults(func=_cmd_test_roundtrip)
+
+    p_bu = sub.add_parser(
+        "bringup-test",
+        help="刷入完整自定義 Bring-up 韌體，實測 31E3:1322 列舉與 Wootility 握手後還原原廠與配置",
+    )
+    p_bu.add_argument("--stock-image", type=Path, required=True, help="同型號原廠完整韌體路徑")
+    p_bu.add_argument("--firmware-bin", type=Path, required=True, help="完整自定義韌體 .bin 路徑")
+    p_bu.add_argument("--backup", type=Path, required=True, help="事先備份的板載配置 JSON 路徑")
+    p_bu.add_argument("--arm", action="store_true", help="確認實際執行實機刷寫測試")
+    p_bu.set_defaults(func=_cmd_bringup_test)
 
     return parser
 

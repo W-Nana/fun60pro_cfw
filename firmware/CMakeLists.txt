@@ -130,6 +130,7 @@ if(CFW_BUILD_FIRMWARE)
 
     target_compile_definitions(${CFW_ELF_TARGET} PRIVATE
         CFW_TARGET_AT32F405=1
+        CFW_AUTO_FALLBACK_TIMEOUT_MS=${CFW_AUTO_FALLBACK_TIMEOUT_MS}UL
     )
 
     target_include_directories(${CFW_ELF_TARGET} PRIVATE

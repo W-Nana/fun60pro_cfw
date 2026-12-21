@@ -104,7 +104,6 @@ int main(void) {
     uint32_t last_rgb_ms = 0UL;
     uint32_t last_analog_ms = 0UL;
     uint32_t dirty_since_ms = 0UL;
-    bool ever_configured = false;
 
     for (;;) {
         uint32_t now_ms = bsp_millis();
@@ -115,16 +114,6 @@ int main(void) {
             bsp_delay_ms(20UL);
             bsp_enter_ry_bootloader();
         }
-
-        if (bsp_usb_is_configured()) {
-            ever_configured = true;
-        }
-        (void)ever_configured;
-#if CFW_AUTO_FALLBACK_TIMEOUT_MS > 0UL
-        if (!ever_configured && now_ms >= CFW_AUTO_FALLBACK_TIMEOUT_MS) {
-            bsp_enter_ry_bootloader();
-        }
-#endif
 
         /* 掃描 84 掃描點 ADC 並更新 61 鍵磁軸觸發與 Rapid Trigger 狀態 */
         bsp_keyscan_scan(g_raw_adc);
