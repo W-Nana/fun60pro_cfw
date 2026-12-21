@@ -111,6 +111,24 @@ static void test_rgb_wootility_effects_and_analog_touch(void) {
     prof.direction = 1U;
     cfw_rgb_render_analog(&state, &prof, pressed, analog, 200U, false);
     CFW_ASSERT_TRUE(state.frame_keys[0].r > state.frame_keys[0].b);
+
+    /* Tachyon Mode 仍保留 CapsLock (key 28) 指示燈色與 Fn1 層覆寫 */
+    prof.brightness = 200U;
+    prof.primary_color = (cfw_rgb_color_t){0U, 0U, 200U};
+    prof.caps_color_565 = 0xF800U; /* 純紅 */
+    prof.layer_enabled[0] = true;
+    prof.layer_colors_565[0][0] = 0x07E0U; /* Fn1 層 Esc 純綠 */
+    state.kb_leds = 0x02U;
+    state.active_layer_mask = (1U << 1);
+    cfw_rgb_render_analog(&state, &prof, pressed, analog, 300U, true);
+    CFW_ASSERT_TRUE(state.frame_keys[28].r > 80U && state.frame_keys[28].b == 0U);
+    CFW_ASSERT_TRUE(state.frame_keys[0].g > 80U && state.frame_keys[0].r == 0U);
+
+    /* Ripple 超過最大半徑後自動回收 active = false */
+    prof.effect = CFW_RGB_EFFECT_RIPPLE;
+    state.active_layer_mask = 0U;
+    cfw_rgb_render_analog(&state, &prof, pressed, analog, 5000U, false);
+    CFW_ASSERT_TRUE(!state.ripples[0].active);
 }
 
 int main(void) {

@@ -803,7 +803,7 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
                                                           sizeof(full_resp), &resp_len));
     CFW_ASSERT_TRUE(full_resp[5] > 20U);
 
-    /* 驗證 OUT 0x13 (AnalogAngles: snappyJoystick=1, shape=1 Square) + Snappy 同軸不抵消 */
+    /* 驗證 OUT 0x13 (AnalogAngles: fortnite=1, shape=1 Square, snappy=1, adj=15) + 3.3mm 軸體滿行程 */
     const uint8_t out_gp_prof[] = {1U,
                                    CFW_WOOT_MAGIC_0,
                                    CFW_WOOT_MAGIC_1,
@@ -827,6 +827,79 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_TRUE(cfg.profiles[0].gamepad.snappy_joystick);
     CFW_ASSERT_EQ_UINT(1U, cfg.profiles[0].gamepad.joystick_shape);
     CFW_ASSERT_EQ_UINT(15U, cfg.profiles[0].gamepad.angle_adjustment);
+
+    /* Gateron Jade 3.3mm 滿行程按到底 (330 cmm) 時，手把與 Analog V2 均須達滿行程 */
+    cfg.profiles[0].gamepad.map[31] = 0x88U; /* D -> LS_Right */
+    gp_states[16].travel_cmm = 330U;
+    gp_states[31].travel_cmm = 330U;
+    cfw_woot_build_gamepad_report_ex(&cfg.profiles[0].gamepad, cfg.profiles[0].hall, gp_states,
+                                     gp_pressed, gp_rep);
+    CFW_ASSERT_EQ_UINT(255U, gp_rep[3]);                 /* X 滿推右端 */
+    CFW_ASSERT_TRUE(gp_rep[4] > 1U && gp_rep[4] < 128U); /* 斜向角度調整縮減前向分量 */
+
+    uint8_t an_rep[CFW_WOOT_ANALOG_REPORT_SIZE];
+    size_t an_used = cfw_woot_build_analog_report_profile(gp_states, &cfg.profiles[0], an_rep);
+    CFW_ASSERT_TRUE(an_used >= 4U);
+    uint16_t v10 = (uint16_t)(((uint16_t)an_rep[3] << 2) | (an_rep[2] >> 6));
+    CFW_ASSERT_EQ_UINT(1023U, v10);
+
+    /* 驗證每組 Profile 獨立 Tachyon Mode（寫入 Profile 1 不影響 Profile 0） */
+    const uint8_t out_p1_tach[] = {1U,
+                                   CFW_WOOT_MAGIC_0,
+                                   CFW_WOOT_MAGIC_1,
+                                   0x11U,
+                                   (uint8_t)(0x01U | (1U << 1)),
+                                   0x04U,
+                                   0x00U,
+                                   0x0AU,
+                                   0x02U,
+                                   0x28U,
+                                   0x01U};
+    cfg.profiles[0].tachyon_mode = 0U;
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_p1_tach, sizeof(out_p1_tach), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, cfg.profiles[0].tachyon_mode);
+    CFW_ASSERT_EQ_UINT(1U, cfg.profiles[1].tachyon_mode);
+
+    /* 驗證 OUT 0x18 Rappy Snappy + SOCD 二合一：僅建立 1 筆帶 socd_mode 的 Rappy 配對 */
+    /* A (key 29, idx=0x61), D (key 31, idx=0x63), rappy(f4) { sec=0x63, socd=4(Last) } */
+    const uint8_t out_akc_rs[] = {1U,
+                                  CFW_WOOT_MAGIC_0,
+                                  CFW_WOOT_MAGIC_1,
+                                  0x18U,
+                                  0x01U,
+                                  0x0CU,
+                                  0x00U,
+                                  0x0AU,
+                                  0x0AU,
+                                  0x22U,
+                                  0x04U,
+                                  0x08U,
+                                  0x63U,
+                                  0x10U,
+                                  0x04U,
+                                  0x40U,
+                                  0x61U,
+                                  0x48U,
+                                  0x00U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_akc_rs, sizeof(out_akc_rs), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, cfg.profiles[0].keymap.rappy_pair_count);
+    CFW_ASSERT_EQ_UINT(0U, cfg.profiles[0].keymap.socd_pair_count);
+    CFW_ASSERT_EQ_UINT((uint32_t)CFW_SOCD_LAST_INPUT,
+                       (uint32_t)cfg.profiles[0].keymap.rappy_pairs[0].socd_mode);
+
+    /* 驗證 cmd=82 (a0=1 預設軸體) 與 cmd=83 (a0=3 分頁結尾) */
+    const uint8_t get_def_sc[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 82U, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_def_sc, sizeof(get_def_sc),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, resp[10]); /* 出廠預設 Lekker type=0 */
+    const uint8_t get_sw_end[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 83U, 3U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_sw_end, sizeof(get_sw_end),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(2U, resp[5]); /* 僅含 field 2: totalItems=3 */
 
     /* 驗證 cmd=38 (RELOAD_PROFILE / Discard) 應標記 reload_requested */
     const uint8_t reload_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 38U, 0U, 0U, 0U, 0U};

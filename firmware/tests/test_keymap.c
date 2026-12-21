@@ -288,6 +288,80 @@ static void test_keymap_mod_tap_permissive_and_toggle_hold_cancel(void) {
     CFW_ASSERT_TRUE(!nkro_has_key(nkro, 0x1AU));
 }
 
+static void test_keymap_review_regressions(void) {
+    cfw_keymap_profile_t prof;
+    cfw_keymap_runtime_t rt;
+    cfw_keymap_profile_load_default(&prof);
+    cfw_keymap_runtime_init(&rt);
+
+    bool pressed[CFW_MATRIX_KEY_COUNT];
+    uint16_t travel[CFW_MATRIX_KEY_COUNT];
+    uint8_t boot[CFW_HID_BOOT_REPORT_SIZE];
+    uint8_t nkro[CFW_HID_NKRO_REPORT_SIZE];
+    memset(pressed, 0, sizeof(pressed));
+    memset(travel, 0, sizeof(travel));
+
+    /* 1. Mod-Tap Hold=Fn1：進入 Fn1 層後放開必須退出，絕不可鎖死 Fn1 */
+    prof.keys[28].mode = CFW_KEY_MODE_MOD_TAP;
+    prof.keys[28].base_keycode = 0x29U; /* Tap = Esc */
+    prof.keys[28].hold_keycode = CFW_KEYCODE_FN1_HOLD;
+    prof.keys[28].hold_delay_ms = 150U;
+
+    pressed[28] = true;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 100U, boot, nkro);
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 300U, boot, nkro);
+    /* 下一幀起進入 Fn1 層，按下 W(16) 應輸出 Up(0x52) */
+    pressed[16] = true;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 310U, boot, nkro);
+    CFW_ASSERT_EQ_UINT((uint8_t)(1U << 1), rt.active_layer_mask);
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x52U));
+    /* 放開 Mod-Tap 鍵與 W，下一幀必須回到 Base 層 (mask == 0) */
+    pressed[28] = false;
+    pressed[16] = false;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 320U, boot, nkro);
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 330U, boot, nkro);
+    CFW_ASSERT_EQ_UINT(0U, rt.active_layer_mask);
+
+    /* 2. 原生 4 點 DKS raw_points：p0=DOWN(1), p1=0, p2=UP(2), p3=0 */
+    prof.keys[17].mode = CFW_KEY_MODE_DKS;
+    prof.keys[17].dks_slot = 1U;
+    prof.dks_slots[1].act1_cmm = 150U;
+    prof.dks_slots[1].act2_cmm = 350U;
+    prof.dks_slots[1].rel1_cmm = 300U;
+    prof.dks_slots[1].rel2_cmm = 100U;
+    prof.dks_slots[1].actions[0] = (cfw_dks_action_t){
+        0x08U, CFW_DKS_FLAG_RAW_POINTS, (uint8_t)(1U | (2U << 4))}; /* E: act1 DOWN, rel1 UP */
+    travel[17] = 200U;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 400U, boot, nkro);
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x08U));
+    travel[17] = 380U; /* 壓底仍按住 */
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 410U, boot, nkro);
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x08U));
+    travel[17] = 250U; /* 上行跨過 rel1 (300) -> 立即釋放 */
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 420U, boot, nkro);
+    CFW_ASSERT_TRUE(!nkro_has_key(nkro, 0x08U));
+
+    /* 3. Rappy Snappy + SOCD Last Input 協同：雙鍵同壓底時後按勝出 */
+    prof.rappy_pair_count = 1U;
+    prof.rappy_pairs[0].key_a = 29U; /* A */
+    prof.rappy_pairs[0].key_b = 31U; /* D */
+    prof.rappy_pairs[0].hysteresis_cmm = 5U;
+    prof.rappy_pairs[0].enabled = true;
+    prof.rappy_pairs[0].socd_mode = CFW_SOCD_LAST_INPUT;
+    memset(pressed, 0, sizeof(pressed));
+    memset(travel, 0, sizeof(travel));
+    pressed[29] = true;
+    travel[29] = 400U;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 500U, boot, nkro);
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x04U));
+    /* D 隨後亦壓到底 (400 == 400) -> SOCD Last Input 介入由 D 勝出 */
+    pressed[31] = true;
+    travel[31] = 400U;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 510U, boot, nkro);
+    CFW_ASSERT_TRUE(!nkro_has_key(nkro, 0x04U));
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x07U));
+}
+
 int main(void) {
     printf("執行 Wooting 60HE (v2) Keymap / DKS / Rappy Snappy / SOCD / Mod-Tap 單元測試...\n");
     CFW_RUN_TEST(test_keymap_4layers_media_and_nkro_rollover);
@@ -295,5 +369,6 @@ int main(void) {
     CFW_RUN_TEST(test_keymap_rappy_snappy);
     CFW_RUN_TEST(test_keymap_dks_four_point_actions);
     CFW_RUN_TEST(test_keymap_mod_tap_permissive_and_toggle_hold_cancel);
+    CFW_RUN_TEST(test_keymap_review_regressions);
     CFW_TEST_SUMMARY();
 }
