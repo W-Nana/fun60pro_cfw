@@ -15,7 +15,7 @@ extern "C" {
 #endif
 
 /*
- * Wootility（Wooting 60HE+ V2/V4）USB HID 協定相容層（100% 硬體無關）
+ * Wootility（Wooting 60HE v2 相容）USB HID 協定層與即時效能遙測（100% 硬體無關）
  *
  * 線路格式（對齊公開 Wooting V2/V4 與 MIT 授權 openwoot 規格）：
  *   - Feature Request（7 bytes，Report ID 1）：[0xD1, 0xDA, cmd, arg0, arg1, arg2, arg3]
@@ -43,7 +43,7 @@ typedef enum {
     CFW_WOOT_WIRE_ERROR = 0xFFU,
 } cfw_woot_wire_status_t;
 
-/* Wootility 標準指令集 + 自定義韌體擴充調參指令 */
+/* Wootility 標準指令集 + Wooting 60HE (v2) 全功能與效能遙測指令 */
 typedef enum {
     CFW_WOOT_CMD_PING = 0U,
     CFW_WOOT_CMD_GET_VERSION = 1U,
@@ -59,7 +59,7 @@ typedef enum {
     CFW_WOOT_CMD_START_GAMEPAD_DETECTION = 45U,
     CFW_WOOT_CMD_STOP_GAMEPAD_DETECTION = 46U,
 
-    /* 擴充即時設定檔／磁軸／鍵位／RGB／SOCD 指令（與持久化設定檔連動） */
+    /* 60HE (v2) 設定檔／磁軸／進階按鍵／Tachyon／8kHz／效能遙測指令 */
     CFW_WOOT_CMD_GET_ACTIVE_PROFILE = 0x30U,
     CFW_WOOT_CMD_ACTIVATE_PROFILE = 0x31U,
     CFW_WOOT_CMD_SAVE_CONFIG = 0x32U,
@@ -69,6 +69,15 @@ typedef enum {
     CFW_WOOT_CMD_SET_KEY_BINDING = 0x36U,
     CFW_WOOT_CMD_SET_RGB_PROFILE = 0x37U,
     CFW_WOOT_CMD_SET_SOCD_PAIR = 0x38U,
+    CFW_WOOT_CMD_GET_TACHYON = 0x39U,
+    CFW_WOOT_CMD_SET_TACHYON = 0x3AU,
+    CFW_WOOT_CMD_GET_POLLING_RATE = 0x3BU,
+    CFW_WOOT_CMD_SET_POLLING_RATE = 0x3CU,
+    CFW_WOOT_CMD_SET_RAPPY_PAIR = 0x3DU,
+    CFW_WOOT_CMD_SET_DKS_SLOT = 0x3EU,
+    CFW_WOOT_CMD_GET_PERF_STATS = 0x3FU,
+    CFW_WOOT_CMD_SET_ANALOG_CURVE = 0x40U,
+    CFW_WOOT_CMD_SET_KEY_LAYERS = 0x41U,
 } cfw_woot_cmd_t;
 
 typedef enum {
@@ -79,6 +88,15 @@ typedef enum {
     CFW_WOOT_ERR_BUF_TOO_SMALL = -4,
 } cfw_woot_status_t;
 
+/* 實機掃描與低延遲效能遙測（由主迴圈透過 DWT 週期計數器即時更新） */
+typedef struct {
+    uint32_t last_scan_us;  /* 最近一次全鍵掃描 + 核心運算耗時（µs） */
+    uint32_t peak_scan_us;  /* 歷史峰值掃描耗時（µs） */
+    uint32_t avg_scan_us;   /* 指數平滑平均掃描耗時（µs） */
+    uint32_t scan_frames;   /* 累計完成全鍵掃描幀數 */
+    uint32_t usb_kb_tx_cnt; /* 累計送出鍵盤報表數 */
+} cfw_perf_stats_t;
+
 typedef struct {
     uint16_t vid;
     uint16_t pid;
@@ -86,6 +104,7 @@ typedef struct {
     cfw_config_blob_t *config;
     cfw_keymap_runtime_t *keymap_rt;
     cfw_rgb_state_t *rgb_state;
+    cfw_perf_stats_t perf;
     bool config_dirty;
     bool save_requested;
     bool enter_bootloader_requested;
@@ -99,7 +118,10 @@ void cfw_woot_init(cfw_woot_ctx_t *ctx, uint16_t vid, uint16_t pid, cfw_config_b
 /* 設定 12-byte MCU 唯一識別碼（由 AT32F405 UID 暫存器填入） */
 void cfw_woot_set_mcu_uid(cfw_woot_ctx_t *ctx, const uint8_t uid[12]);
 
-/* 透過 Wooting 60HE+ (row, col) 反查 FUN60 Pro 邏輯鍵索引（無對應時回傳 0xFF） */
+/* 更新單幀掃描微秒耗時遙測 */
+void cfw_woot_record_scan_us(cfw_woot_ctx_t *ctx, uint32_t scan_us);
+
+/* 透過 Wooting 60HE (v2) (row, col) 反查 FUN60 Pro 邏輯鍵索引（無對應時回傳 0xFF） */
 uint8_t cfw_woot_matrix_to_key(uint8_t row, uint8_t col);
 
 /* 處理來自 Wootility 的 Feature / Output 請求並組裝帶 Report ID 的回應報表 */

@@ -254,7 +254,7 @@ static const uint8_t g_device_desc[18] = {
 #define RDESC_LEN_LO(arr) ((uint8_t)(sizeof(arr) & 0xFFU))
 #define RDESC_LEN_HI(arr) ((uint8_t)((sizeof(arr) >> 8) & 0xFFU))
 
-static const uint8_t g_config_desc[CFW_USB_CONFIG_DESC_LEN] = {
+static uint8_t g_config_desc[CFW_USB_CONFIG_DESC_LEN] = {
     /* Configuration Descriptor (9 bytes) */
     9U,
     0x02U,
@@ -409,6 +409,20 @@ static const uint8_t g_config_desc[CFW_USB_CONFIG_DESC_LEN] = {
     1U,
 };
 
+uint8_t cfw_usb_polling_to_hs_binterval(uint16_t polling_rate_hz) {
+    /* USB 2.0 High-Speed Interrupt Endpoint 週期 = 2^(bInterval - 1) * 125 us */
+    if (polling_rate_hz >= 8000U) {
+        return 1U; /* 125 us = 8000 Hz */
+    }
+    if (polling_rate_hz >= 4000U) {
+        return 2U; /* 250 us = 4000 Hz */
+    }
+    if (polling_rate_hz >= 2000U) {
+        return 3U; /* 500 us = 2000 Hz */
+    }
+    return 4U; /* 1000 us = 1000 Hz */
+}
+
 const uint8_t *cfw_usb_get_device_desc(size_t *out_len) {
     if (out_len != NULL) {
         *out_len = sizeof(g_device_desc);
@@ -416,11 +430,17 @@ const uint8_t *cfw_usb_get_device_desc(size_t *out_len) {
     return g_device_desc;
 }
 
-const uint8_t *cfw_usb_get_config_desc(size_t *out_len) {
+const uint8_t *cfw_usb_get_config_desc_for_rate(uint16_t polling_rate_hz, size_t *out_len) {
+    /* IF1 Keyboard Endpoint bInterval 位於 offset 34 + 9 + 9 + 6 = 58 */
+    g_config_desc[58] = cfw_usb_polling_to_hs_binterval(polling_rate_hz);
     if (out_len != NULL) {
         *out_len = sizeof(g_config_desc);
     }
     return g_config_desc;
+}
+
+const uint8_t *cfw_usb_get_config_desc(size_t *out_len) {
+    return cfw_usb_get_config_desc_for_rate(CFW_USB_POLLING_RATE_HZ, out_len);
 }
 
 const uint8_t *cfw_usb_get_hid_report_desc(uint8_t iface_num, size_t *out_len) {

@@ -30,6 +30,15 @@ static void test_rgb565_conversion_and_host_control(void) {
     cfw_rgb_host_reset_key(&state, 0U);
     cfw_rgb_render(&state, &prof, NULL, 120U);
     CFW_ASSERT_EQ_UINT(0U, state.frame_keys[0].r);
+
+    /* Tachyon Mode 鎖定靜態且將最高亮度限幅於 96 以壓低雜訊與功耗 */
+    cfw_rgb_host_leave(&state);
+    prof.effect = CFW_RGB_EFFECT_WAVE;
+    prof.brightness = 255U;
+    prof.primary_color = (cfw_rgb_color_t){255U, 100U, 50U};
+    cfw_rgb_render_ex(&state, &prof, NULL, 500U, true);
+    CFW_ASSERT_TRUE(state.frame_keys[0].r <= 96U && state.frame_keys[0].r >= 94U);
+    CFW_ASSERT_EQ_UINT(state.frame_keys[0].r, state.frame_keys[10].r);
 }
 
 static void test_ws2812_serpentine_encoding(void) {

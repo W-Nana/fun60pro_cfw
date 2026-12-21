@@ -23,7 +23,7 @@ extern "C" {
  */
 
 #define CFW_STORAGE_MAGIC 0x43303646UL /* "F60C" */
-#define CFW_STORAGE_SCHEMA_VERSION 1U
+#define CFW_STORAGE_SCHEMA_VERSION 2U  /* v2: Wooting 60HE v2 完整功能與 8kHz/Tachyon */
 #define CFW_STORAGE_SECTOR_SIZE 2048U
 #define CFW_STORAGE_CAL_PROTECT_START 0x08032000UL
 #define CFW_STORAGE_CAL_PROTECT_END 0x08033800UL
@@ -37,6 +37,7 @@ typedef struct {
 
 typedef struct {
     cfw_hall_config_t hall[CFW_MATRIX_KEY_COUNT];
+    cfw_analog_curve_t curves[CFW_MAX_ANALOG_CURVES];
     cfw_keymap_profile_t keymap;
     cfw_rgb_profile_t rgb;
 } cfw_user_profile_t;
@@ -46,8 +47,11 @@ typedef struct {
     uint16_t schema_version;
     uint8_t active_profile;
     uint8_t usb_nkro_enable;
-    uint16_t polling_rate_hz;
-    uint16_t reserved;
+    uint16_t polling_rate_hz; /* 1000 / 2000 / 4000 / 8000 */
+    uint8_t tachyon_mode;     /* 0=標準模式, 1=Tachyon 極速低延遲模式 */
+    uint8_t adc_filter_shift; /* 0=完全直通, 1..3=自適應低延遲平滑 */
+    uint8_t gamepad_mode;     /* 0=NoGamepad, 1=Xbox, 2=Classic */
+    uint8_t reserved[3];
     cfw_user_profile_t profiles[CFW_MAX_PROFILES];
     uint32_t crc32;
 } cfw_config_blob_t;
@@ -66,7 +70,7 @@ uint32_t cfw_crc32(const uint8_t *data, size_t len);
 /* 檢查目標位址與長度是否違反硬體保護紅線（Bootloader / 出廠校準區） */
 bool cfw_storage_range_is_safe(uint32_t addr, size_t len);
 
-/* 將設定檔初始化為板級安全預設值 */
+/* 將設定檔初始化為板級安全預設值（含 8000 Hz 與 60HE v2 預設類比曲線） */
 void cfw_config_load_defaults(cfw_config_blob_t *cfg);
 
 /* 由 Flash 載入並驗證 Magic / Schema / CRC32；若空白或損毀則自動填回預設值 */

@@ -70,6 +70,10 @@ void cfw_rgb_host_reset_key(cfw_rgb_state_t *state, uint8_t key_idx);
 void cfw_rgb_render(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
                     const bool *key_pressed, uint32_t now_ms);
 
+/* 支援 Tachyon Mode（鎖定低干擾靜態或熄燈，免除動畫運算與 PWM 雜訊）之渲染介面 */
+void cfw_rgb_render_ex(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
+                       const bool *key_pressed, uint32_t now_ms, bool tachyon_mode);
+
 /* 將邏輯鍵顏色依板級蛇形順序編碼為 WS2812 SPI GRB 位元串流 */
 void cfw_rgb_encode_ws2812(const cfw_rgb_color_t key_colors[CFW_RGB_LED_COUNT],
                            uint8_t out_spi_buf[CFW_WS2812_FRAME_BYTES]);

@@ -53,11 +53,15 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
     cfg->active_profile = 0U;
     cfg->usb_nkro_enable = 1U;
     cfg->polling_rate_hz = CFW_USB_POLLING_RATE_HZ;
+    cfg->tachyon_mode = 0U;
+    cfg->adc_filter_shift = 1U;
+    cfg->gamepad_mode = 0U;
 
     for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
         for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
             cfw_hall_config_default(&cfg->profiles[p].hall[k]);
         }
+        cfw_hall_curves_load_defaults(cfg->profiles[p].curves);
         cfw_keymap_profile_load_default(&cfg->profiles[p].keymap);
         cfw_rgb_profile_default(&cfg->profiles[p].rgb);
     }

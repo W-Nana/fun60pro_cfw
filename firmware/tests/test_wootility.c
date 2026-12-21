@@ -34,7 +34,7 @@ static void test_woot_handshake_serial_and_update_mode(void) {
     CFW_ASSERT_EQ_UINT(1U, resp[5]);
     CFW_ASSERT_EQ_UINT(0xA5U, resp[7]);
 
-    /* Version (cmd=1) */
+    /* Version (cmd=1) -> 60HE v2 相容 v2.11.0 */
     const uint8_t ver_req[7] = {
         CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_VERSION, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, ver_req, sizeof(ver_req), resp,
@@ -42,7 +42,7 @@ static void test_woot_handshake_serial_and_update_mode(void) {
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
     CFW_ASSERT_EQ_UINT(3U, resp[5]);
     CFW_ASSERT_EQ_UINT(2U, resp[7]);
-    CFW_ASSERT_EQ_UINT(10U, resp[8]);
+    CFW_ASSERT_EQ_UINT(11U, resp[8]);
 
     /* Serial MCU UID (cmd=3, selector=1) */
     const uint8_t ser_req[7] = {
@@ -168,8 +168,8 @@ static void test_woot_rejects_invalid_and_unsupported(void) {
         CFW_WOOT_ERR_BAD_MAGIC,
         cfw_woot_handle_packet(&ctx, bad_magic, sizeof(bad_magic), resp, sizeof(resp), &resp_len));
 
-    /* 指令 60 落在現行 Wootility 指令區間 (38..88) 應乾淨回覆 0xAA Unsupported */
-    const uint8_t unsup_cmd[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 60U, 0U, 0U, 0U, 0U};
+    /* 指令 70 落在現行 Wootility 指令區間 (38..88) 應乾淨回覆 0xAA Unsupported */
+    const uint8_t unsup_cmd[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 70U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, unsup_cmd, sizeof(unsup_cmd), resp,
                                                           sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_UNSUPPORTED, resp[4]);
@@ -181,11 +181,94 @@ static void test_woot_rejects_invalid_and_unsupported(void) {
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_UNKNOWN, resp[4]);
 }
 
+static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
+    cfw_config_blob_t cfg;
+    cfw_keymap_runtime_t km_rt;
+    cfw_rgb_state_t rgb_st;
+    cfw_woot_ctx_t ctx;
+
+    cfw_config_load_defaults(&cfg);
+    cfw_keymap_runtime_init(&km_rt);
+    cfw_rgb_state_init(&rgb_st);
+    cfw_woot_init(&ctx, CFW_USB_VID, CFW_USB_PID, &cfg, &km_rt, &rgb_st);
+
+    uint8_t resp[64];
+    size_t resp_len = 0U;
+
+    /* 開啟 Tachyon Mode */
+    const uint8_t set_tach[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SET_TACHYON, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, set_tach, sizeof(set_tach), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, cfg.tachyon_mode);
+
+    /* 設定 8000 Hz + filter_shift=0（完全零延遲直通） */
+    const uint8_t set_poll[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SET_POLLING_RATE, 0x40U, 0x1FU, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, set_poll, sizeof(set_poll), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(8000U, cfg.polling_rate_hz);
+    CFW_ASSERT_EQ_UINT(0U, cfg.adc_filter_shift);
+    CFW_ASSERT_EQ_UINT(1U, cfw_usb_polling_to_hs_binterval(8000U));
+    CFW_ASSERT_EQ_UINT(4U, cfw_usb_polling_to_hs_binterval(1000U));
+
+    /* 設定 Rappy Snappy 配對 0：A(29) 與 D(31)，啟用 + 遲滯 12 cmm */
+    const uint8_t set_rappy[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SET_RAPPY_PAIR, 0U, 29U, 31U, 0x8CU};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, set_rappy, sizeof(set_rappy), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(cfg.profiles[0].keymap.rappy_pairs[0].enabled);
+    CFW_ASSERT_EQ_UINT(12U, cfg.profiles[0].keymap.rappy_pairs[0].hysteresis_cmm);
+
+    /* 設定 DKS 槽位 0 */
+    const uint8_t set_dks[21] = {
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        CFW_WOOT_CMD_SET_DKS_SLOT,
+        0U,
+        25U,
+        150U,
+        0U,
+        104U,
+        1U,
+        44U,
+        1U,
+        100U,
+        0U,
+        0x1AU,
+        0x11U,
+        0x2CU,
+        0x02U,
+        0U,
+        0U,
+        0U,
+        0U,
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, set_dks, sizeof(set_dks), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(360U, cfg.profiles[0].keymap.dks_slots[0].act2_cmm);
+    CFW_ASSERT_EQ_UINT(0x1AU, cfg.profiles[0].keymap.dks_slots[0].actions[0].keycode);
+
+    /* 記錄與查詢 DWT 掃描微秒遙測 */
+    cfw_woot_record_scan_us(&ctx, 78U);
+    cfw_woot_record_scan_us(&ctx, 86U);
+    const uint8_t get_perf[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_PERF_STATS, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_perf, sizeof(get_perf), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(23U, resp[5]);
+    CFW_ASSERT_EQ_UINT(86U, resp[7]);  /* last_scan_us */
+    CFW_ASSERT_EQ_UINT(86U, resp[11]); /* peak_scan_us */
+    CFW_ASSERT_EQ_UINT(2U, resp[19]);  /* scan_frames */
+    CFW_ASSERT_EQ_UINT(1U, resp[29]);  /* tachyon_mode */
+}
+
 int main(void) {
-    printf("執行 Wootility 協定與 USB 描述子核心單元測試...\n");
+    printf("執行 Wootility 60HE (v2) 協定與 USB 描述子核心單元測試...\n");
     CFW_RUN_TEST(test_woot_handshake_serial_and_update_mode);
     CFW_RUN_TEST(test_woot_rgb_hall_config_and_analog_report);
     CFW_RUN_TEST(test_woot_usb_descriptors_integrity);
     CFW_RUN_TEST(test_woot_rejects_invalid_and_unsupported);
+    CFW_RUN_TEST(test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf);
     CFW_TEST_SUMMARY();
 }

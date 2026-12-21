@@ -35,11 +35,17 @@ extern "C" {
 
 #define CFW_USB_CONFIG_DESC_LEN 141U
 
+/* 將目標 USB 回報率（1000/2000/4000/8000 Hz）換算為 USB 2.0 HS bInterval（4/3/2/1） */
+uint8_t cfw_usb_polling_to_hs_binterval(uint16_t polling_rate_hz);
+
 /* 取得標準 Device Descriptor（18 bytes） */
 const uint8_t *cfw_usb_get_device_desc(size_t *out_len);
 
-/* 取得標準 5 介面 Configuration Descriptor（141 bytes） */
+/* 取得標準 5 介面 Configuration Descriptor（141 bytes，預設使用板級回報率） */
 const uint8_t *cfw_usb_get_config_desc(size_t *out_len);
+
+/* 依指定回報率動態更新並回傳 5 介面 Configuration Descriptor */
+const uint8_t *cfw_usb_get_config_desc_for_rate(uint16_t polling_rate_hz, size_t *out_len);
 
 /* 依介面編號（0..4）取得對應之 HID Report Descriptor */
 const uint8_t *cfw_usb_get_hid_report_desc(uint8_t iface_num, size_t *out_len);

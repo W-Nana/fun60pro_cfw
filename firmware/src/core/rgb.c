@@ -6,8 +6,32 @@
 #include <string.h>
 
 static uint8_t scale_u8(uint8_t val, uint8_t factor) {
-    return (uint8_t)(((uint16_t)val * (uint16_t)factor) / 255U);
+    /* 零除法精確近似：(val * factor + 255) >> 8（0 -> 0, 255*255 -> 255） */
+    if (val == 0U || factor == 0U) {
+        return 0U;
+    }
+    return (uint8_t)(((uint32_t)val * (uint32_t)factor + 255U) >> 8);
 }
+
+/* 4-bit Nibble -> 4 bytes WS2812 SPI 位元樣式查表（零分支極速編碼） */
+static const uint8_t k_ws2812_nibble_lut[16][4] = {
+    {CFW_WS2812_BIT0, CFW_WS2812_BIT0, CFW_WS2812_BIT0, CFW_WS2812_BIT0},
+    {CFW_WS2812_BIT0, CFW_WS2812_BIT0, CFW_WS2812_BIT0, CFW_WS2812_BIT1},
+    {CFW_WS2812_BIT0, CFW_WS2812_BIT0, CFW_WS2812_BIT1, CFW_WS2812_BIT0},
+    {CFW_WS2812_BIT0, CFW_WS2812_BIT0, CFW_WS2812_BIT1, CFW_WS2812_BIT1},
+    {CFW_WS2812_BIT0, CFW_WS2812_BIT1, CFW_WS2812_BIT0, CFW_WS2812_BIT0},
+    {CFW_WS2812_BIT0, CFW_WS2812_BIT1, CFW_WS2812_BIT0, CFW_WS2812_BIT1},
+    {CFW_WS2812_BIT0, CFW_WS2812_BIT1, CFW_WS2812_BIT1, CFW_WS2812_BIT0},
+    {CFW_WS2812_BIT0, CFW_WS2812_BIT1, CFW_WS2812_BIT1, CFW_WS2812_BIT1},
+    {CFW_WS2812_BIT1, CFW_WS2812_BIT0, CFW_WS2812_BIT0, CFW_WS2812_BIT0},
+    {CFW_WS2812_BIT1, CFW_WS2812_BIT0, CFW_WS2812_BIT0, CFW_WS2812_BIT1},
+    {CFW_WS2812_BIT1, CFW_WS2812_BIT0, CFW_WS2812_BIT1, CFW_WS2812_BIT0},
+    {CFW_WS2812_BIT1, CFW_WS2812_BIT0, CFW_WS2812_BIT1, CFW_WS2812_BIT1},
+    {CFW_WS2812_BIT1, CFW_WS2812_BIT1, CFW_WS2812_BIT0, CFW_WS2812_BIT0},
+    {CFW_WS2812_BIT1, CFW_WS2812_BIT1, CFW_WS2812_BIT0, CFW_WS2812_BIT1},
+    {CFW_WS2812_BIT1, CFW_WS2812_BIT1, CFW_WS2812_BIT1, CFW_WS2812_BIT0},
+    {CFW_WS2812_BIT1, CFW_WS2812_BIT1, CFW_WS2812_BIT1, CFW_WS2812_BIT1},
+};
 
 static cfw_rgb_color_t color_wheel(uint8_t pos) {
     cfw_rgb_color_t c;
@@ -30,9 +54,8 @@ static cfw_rgb_color_t color_wheel(uint8_t pos) {
 }
 
 static void encode_byte_ws2812(uint8_t *dst, uint8_t val) {
-    for (uint32_t bit = 0U; bit < 8U; ++bit) {
-        dst[bit] = ((val & (uint8_t)(0x80U >> bit)) != 0U) ? CFW_WS2812_BIT1 : CFW_WS2812_BIT0;
-    }
+    memcpy(&dst[0], k_ws2812_nibble_lut[val >> 4], 4U);
+    memcpy(&dst[4], k_ws2812_nibble_lut[val & 0x0FU], 4U);
 }
 
 void cfw_rgb_profile_default(cfw_rgb_profile_t *profile) {
@@ -100,9 +123,26 @@ void cfw_rgb_host_reset_key(cfw_rgb_state_t *state, uint8_t key_idx) {
     state->host_override[key_idx] = false;
 }
 
-void cfw_rgb_render(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
-                    const bool *key_pressed, uint32_t now_ms) {
+void cfw_rgb_render_ex(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
+                       const bool *key_pressed, uint32_t now_ms, bool tachyon_mode) {
     if (state == NULL || profile == NULL) {
+        return;
+    }
+
+    /* Wooting 60HE v2 Tachyon Mode：鎖定靜態底色（無動態特效與動畫刷幀），將 CPU 與電源雜訊降至最低 */
+    if (tachyon_mode && !state->host_control_active) {
+        uint8_t eff_bright = (profile->brightness > 96U) ? 96U : profile->brightness;
+        for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
+            if (profile->effect == CFW_RGB_EFFECT_OFF) {
+                state->frame_keys[i] = (cfw_rgb_color_t){0U, 0U, 0U};
+            } else {
+                cfw_rgb_color_t c =
+                    profile->use_per_key ? profile->per_key_colors[i] : profile->primary_color;
+                state->frame_keys[i].r = scale_u8(c.r, eff_bright);
+                state->frame_keys[i].g = scale_u8(c.g, eff_bright);
+                state->frame_keys[i].b = scale_u8(c.b, eff_bright);
+            }
+        }
         return;
     }
 
@@ -173,6 +213,11 @@ void cfw_rgb_render(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
         state->frame_keys[i].g = scale_u8(c.g, profile->brightness);
         state->frame_keys[i].b = scale_u8(c.b, profile->brightness);
     }
+}
+
+void cfw_rgb_render(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
+                    const bool *key_pressed, uint32_t now_ms) {
+    cfw_rgb_render_ex(state, profile, key_pressed, now_ms, false);
 }
 
 void cfw_rgb_encode_ws2812(const cfw_rgb_color_t key_colors[CFW_RGB_LED_COUNT],
