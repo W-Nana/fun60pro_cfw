@@ -392,18 +392,20 @@ bool cfw_hall_update_with_curve(cfw_hall_key_state_t *state, uint16_t travel_cmm
         return false;
     }
 
-    /* 動態追蹤按壓極值與釋放極值（支援獨立上下行靈敏度，最低 0.05 mm） */
+    /* 動態追蹤按壓極值與釋放極值（支援獨立上下行靈敏度，最低保底 0.01 mm 避免 0 值每幀震盪） */
+    uint16_t rt_rel = (cfg->rt_release_cmm > 0U) ? cfg->rt_release_cmm : 1U;
+    uint16_t rt_prs = (cfg->rt_press_cmm > 0U) ? cfg->rt_press_cmm : 1U;
     if (state->pressed) {
         if (clamped > state->extremum_cmm) {
             state->extremum_cmm = clamped;
-        } else if ((uint16_t)(state->extremum_cmm - clamped) >= cfg->rt_release_cmm) {
+        } else if ((uint16_t)(state->extremum_cmm - clamped) >= rt_rel) {
             state->pressed = false;
             state->extremum_cmm = clamped;
         }
     } else {
         if (clamped < state->extremum_cmm) {
             state->extremum_cmm = clamped;
-        } else if ((uint16_t)(clamped - state->extremum_cmm) >= cfg->rt_press_cmm) {
+        } else if ((uint16_t)(clamped - state->extremum_cmm) >= rt_prs) {
             state->pressed = true;
             state->extremum_cmm = clamped;
         }

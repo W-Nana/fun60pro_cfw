@@ -23,17 +23,16 @@ extern "C" {
  */
 
 #define CFW_STORAGE_MAGIC 0x43303646UL /* "F60C" */
-#define CFW_STORAGE_SCHEMA_VERSION_V6 6U
 #define CFW_STORAGE_SCHEMA_VERSION                                                                 \
-    7U /* v7: 新增 App-Linked Profiles (namespace=1) 與每組 Linked Apps 持久化，支援 v6 無損遷移 */
+    8U /* v8: Per-Profile 持久化 save_tracker、264B LinkedApp/256B SensorCfg/160B RGB 零截斷 */
 #define CFW_STORAGE_SECTOR_SIZE 2048U
 #define CFW_STORAGE_CAL_PROTECT_START 0x08032000UL
 #define CFW_STORAGE_CAL_PROTECT_END 0x08033800UL
 
-#define CFW_MAX_LINKED_PROFILES 6U
+#define CFW_MAX_LINKED_PROFILES 5U
 #define CFW_TOTAL_PROFILES (CFW_MAX_PROFILES + CFW_MAX_LINKED_PROFILES)
 #define CFW_MAX_LINKED_APPS_PER_PROFILE 4U
-#define CFW_LINKED_APP_PB_MAX 160U
+#define CFW_LINKED_APP_PB_MAX 264U
 
 typedef struct {
     int (*read)(uint32_t addr, uint8_t *buf, size_t len, void *user_ctx);
@@ -44,7 +43,7 @@ typedef struct {
 
 #define CFW_PROFILE_META_MAX 96U
 #define CFW_GLOBAL_SETTINGS_MAX 96U
-#define CFW_SENSOR_CFG_MAX 128U
+#define CFW_SENSOR_CFG_MAX 256U
 
 /* 單組 Profile 之手把類比映射與曲線設定 */
 typedef struct {
@@ -68,12 +67,13 @@ typedef struct {
     uint8_t dks_tick_rate; /* KBase.dksTickRate: 0=NoTick(5ms), 1=Tick60(17ms), 2=Tick30(34ms) */
     uint8_t meta_len;
     uint8_t meta_pb[CFW_PROFILE_META_MAX]; /* ProfileMetadata Protobuf（名稱/圖示/顏色） */
+    uint32_t save_tracker;                 /* Per-Profile 持久化存檔版本計數器（供 cmd=72） */
 } cfw_user_profile_t;
 
 /* 單組 Linked Profile 綁定的應用程式篩選器清單（profiles.LinkedAppProfile raw Protobuf） */
 typedef struct {
     uint8_t count;
-    uint8_t lengths[CFW_MAX_LINKED_APPS_PER_PROFILE];
+    uint16_t lengths[CFW_MAX_LINKED_APPS_PER_PROFILE];
     uint8_t entries[CFW_MAX_LINKED_APPS_PER_PROFILE][CFW_LINKED_APP_PB_MAX];
 } cfw_linked_app_list_t;
 
@@ -94,10 +94,9 @@ typedef struct {
     uint8_t switch_type; /* 0=Lekker(4.0mm), 2=Jade(3.3mm), 3=GeonRawHE(3.4mm) */
     uint8_t global_settings_len;
     uint8_t global_settings_pb[CFW_GLOBAL_SETTINGS_MAX];
-    uint8_t sensor_cfg_len;
+    uint16_t sensor_cfg_len;
     uint8_t sensor_cfg_pb[CFW_SENSOR_CFG_MAX];
     cfw_user_profile_t profiles[CFW_MAX_PROFILES];
-    /* v7 新增欄位必須緊接於 profiles 之後且維持 4-byte 對齊，以支援 v6 無損自動遷移 */
     uint8_t linked_profile_count;
     uint8_t linked_reserved[3];
     cfw_user_profile_t linked_profiles[CFW_MAX_LINKED_PROFILES];

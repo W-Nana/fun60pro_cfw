@@ -45,7 +45,7 @@ typedef enum {
     CFW_RGB_EFFECT_SNAKE = 16,
 } cfw_rgb_effect_t;
 
-#define CFW_RGB_WOOT_EFFECTS_MAX 96U
+#define CFW_RGB_WOOT_EFFECTS_MAX 160U
 #define CFW_RGB_MAX_RIPPLES 4U
 
 typedef struct {

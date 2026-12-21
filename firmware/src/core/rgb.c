@@ -308,6 +308,14 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
         }
     }
 
+    /* 進入逐鍵著色前先統一淘汰過期漣漪，避免 32-bit 乘法 ~4.14 天溢位重播並省去 61 次重複算式 */
+    uint32_t max_ripple_age = (19UL << 7) / (uint32_t)(speed + 2U);
+    for (uint8_t s = 0U; s < CFW_RGB_MAX_RIPPLES; ++s) {
+        if (state->ripples[s].active && (now_ms - state->ripples[s].start_ms) > max_ripple_age) {
+            state->ripples[s].active = false;
+        }
+    }
+
     for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
         bool pressed = (key_pressed != NULL && key_pressed[i]);
         uint8_t analog = (key_analog_u8 != NULL) ? key_analog_u8[i] : (pressed ? 255U : 0U);
@@ -541,6 +549,7 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
                     uint32_t age = now_ms - state->ripples[s].start_ms;
                     uint32_t radius = (age * (speed + 2U)) >> 7;
                     if (radius > 18U) {
+                        state->ripples[s].active = false;
                         continue;
                     }
                     uint8_t d = (uint8_t)(abs_diff_u8(r_pos, state->ripples[s].row) * 2U +

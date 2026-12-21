@@ -6,8 +6,6 @@
 _Static_assert(sizeof(cfw_config_blob_t) <=
                    (CFW_STORAGE_CAL_PROTECT_START - CFW_MEM_CONFIG_SECTOR_ADDR),
                "cfw_config_blob_t exceeds protected Flash budget before 0x08032000");
-_Static_assert((offsetof(cfw_config_blob_t, linked_profile_count) % 4U) == 0U,
-               "v6->v7 migration prefix must stay 4-byte aligned");
 
 uint32_t cfw_crc32(const uint8_t *data, size_t len) {
     if (data == NULL) {
@@ -67,6 +65,7 @@ void cfw_user_profile_load_defaults(cfw_user_profile_t *prof, uint32_t profile_i
     prof->digital_enabled = true;
     prof->tachyon_mode = 0U;
     prof->dks_tick_rate = 2U; /* Wootility 預設 Tick30 (34 ms) */
+    prof->save_tracker = 1UL; /* 非 0 初始值，避免觸發 Wootility 首次開箱導覽 */
 
     if (is_linked) {
         uint8_t meta_def[10] = {
@@ -123,7 +122,7 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
 
     static const uint8_t k_default_sc[6] = {0x12U, 0x02U, 0x08U, 0x00U, 0x18U, 0x01U};
     memcpy(cfg->sensor_cfg_pb, k_default_sc, sizeof(k_default_sc));
-    cfg->sensor_cfg_len = (uint8_t)sizeof(k_default_sc);
+    cfg->sensor_cfg_len = (uint16_t)sizeof(k_default_sc);
 
     for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
         cfw_user_profile_load_defaults(&cfg->profiles[p], p, false);
@@ -148,34 +147,15 @@ cfw_storage_status_t cfw_storage_load(const cfw_flash_ops_t *ops, uint32_t base_
         return CFW_STORAGE_ERR_IO;
     }
 
-    /* 支援 v6 -> v7 無損自動遷移：保留使用者既有 4 組 Default Profile 與全域設定 */
-    if (out_cfg->magic == CFW_STORAGE_MAGIC &&
-        out_cfg->schema_version == CFW_STORAGE_SCHEMA_VERSION_V6 &&
-        out_cfg->active_profile < CFW_MAX_PROFILES) {
-        size_t v6_body_len = offsetof(cfw_config_blob_t, linked_profile_count);
-        uint32_t stored_v6_crc = 0UL;
-        memcpy(&stored_v6_crc, (const uint8_t *)out_cfg + v6_body_len, sizeof(stored_v6_crc));
-        if (stored_v6_crc == cfw_crc32((const uint8_t *)out_cfg, v6_body_len)) {
-            out_cfg->schema_version = CFW_STORAGE_SCHEMA_VERSION;
-            out_cfg->linked_profile_count = 0U;
-            memset(out_cfg->linked_reserved, 0, sizeof(out_cfg->linked_reserved));
-            memset(out_cfg->linked_apps, 0, sizeof(out_cfg->linked_apps));
-            for (uint32_t p = 0U; p < CFW_MAX_LINKED_PROFILES; ++p) {
-                cfw_user_profile_load_defaults(&out_cfg->linked_profiles[p], p, true);
-            }
-            size_t body_len = offsetof(cfw_config_blob_t, crc32);
-            out_cfg->crc32 = cfw_crc32((const uint8_t *)out_cfg, body_len);
-            return CFW_STORAGE_OK;
-        }
-    }
-
     size_t body_len = offsetof(cfw_config_blob_t, crc32);
     uint32_t expected_crc = cfw_crc32((const uint8_t *)out_cfg, body_len);
 
     if (out_cfg->magic != CFW_STORAGE_MAGIC ||
         out_cfg->schema_version != CFW_STORAGE_SCHEMA_VERSION ||
         out_cfg->active_profile >= CFW_MAX_PROFILES ||
-        out_cfg->linked_profile_count > CFW_MAX_LINKED_PROFILES || out_cfg->crc32 != expected_crc) {
+        out_cfg->linked_profile_count > CFW_MAX_LINKED_PROFILES ||
+        out_cfg->sensor_cfg_len > CFW_SENSOR_CFG_MAX ||
+        out_cfg->global_settings_len > CFW_GLOBAL_SETTINGS_MAX || out_cfg->crc32 != expected_crc) {
         cfw_config_load_defaults(out_cfg);
         return CFW_STORAGE_LOADED_DEFAULTS;
     }
@@ -213,6 +193,15 @@ cfw_storage_status_t cfw_storage_save(const cfw_flash_ops_t *ops, uint32_t base_
     cfg->schema_version = CFW_STORAGE_SCHEMA_VERSION;
     if (cfg->active_profile >= CFW_MAX_PROFILES) {
         cfg->active_profile = 0U;
+    }
+    if (cfg->linked_profile_count > CFW_MAX_LINKED_PROFILES) {
+        cfg->linked_profile_count = CFW_MAX_LINKED_PROFILES;
+    }
+    if (cfg->sensor_cfg_len > CFW_SENSOR_CFG_MAX) {
+        cfg->sensor_cfg_len = CFW_SENSOR_CFG_MAX;
+    }
+    if (cfg->global_settings_len > CFW_GLOBAL_SETTINGS_MAX) {
+        cfg->global_settings_len = CFW_GLOBAL_SETTINGS_MAX;
     }
     size_t body_len = offsetof(cfw_config_blob_t, crc32);
     cfg->crc32 = cfw_crc32((const uint8_t *)cfg, body_len);

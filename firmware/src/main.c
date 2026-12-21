@@ -181,6 +181,7 @@ int main(void) {
     uint32_t last_analog_ms = 0UL;
     uint32_t last_activity_ms = 0UL;
     uint32_t dirty_since_ms = 0UL;
+    bool dirty_timer_active = false;
     uint32_t last_write_ms = 0UL;
     uint32_t prev_write_seq = 0UL;
     uint16_t prev_consumer_usage = 0U;
@@ -189,9 +190,12 @@ int main(void) {
     uint8_t prev_kb_leds = 0U;
     uint8_t prev_layer_mask = 0U;
     uint8_t prev_idle_tier = 0U;
-    uint8_t prev_active_prof = 0xFFU;
+    uint8_t prev_keymap_prof =
+        (g_config.active_profile < CFW_MAX_PROFILES) ? g_config.active_profile : 0U;
+    uint8_t prev_rgb_prof = 0xFFU;
     uint8_t last_gaming_profile = 1U;
     bool prev_analog_active = false;
+    bool rgb_sleep_locked = false;
     bool tachyon_rgb_synced = false;
 
     for (;;) {
@@ -210,13 +214,21 @@ int main(void) {
             bsp_enter_ry_bootloader();
         }
 
-        /* 放棄未存檔修改：從 Flash 重新載入已保存設定並刷新快取 */
+        /* 放棄未存檔修改：從 Flash 重新載入已保存設定並刷新快取與 Linked 狀態 */
         if (g_woot_ctx.reload_requested) {
             g_woot_ctx.reload_requested = false;
             g_woot_ctx.config_dirty = false;
-            dirty_since_ms = 0UL;
+            g_woot_ctx.save_requested = false;
+            g_woot_ctx.deferred_event_mask = 0U;
+            dirty_timer_active = false;
             (void)cfw_storage_load(bsp_flash_ops(), CFW_MEM_CONFIG_SECTOR_ADDR, &g_config);
             cfw_woot_sync_cache(&g_woot_ctx);
+            if (g_woot_ctx.linked_profile_active && g_woot_ctx.linked_profile_ns == 1U &&
+                g_woot_ctx.linked_profile_idx >= g_config.linked_profile_count) {
+                g_woot_ctx.linked_profile_active = false;
+                g_woot_ctx.linked_profile_idx = 0U;
+                g_woot_ctx.linked_profile_ns = 0U;
+            }
             tachyon_rgb_synced = false;
         }
 
@@ -228,11 +240,13 @@ int main(void) {
             active_prof_idx = 0U;
             active_prof = &g_config.profiles[0];
         }
-        if (prev_active_prof != 0xFFU && active_prof_idx != prev_active_prof) {
+        if (active_prof_idx != prev_keymap_prof) {
             cfw_keymap_runtime_on_profile_change(&g_keymap_rt);
+            prev_keymap_prof = active_prof_idx;
             tachyon_rgb_synced = false;
         }
-        if (active_prof_idx >= 1U && active_prof_idx < CFW_MAX_PROFILES) {
+        if (!g_woot_ctx.linked_profile_active && active_prof_idx >= 1U &&
+            active_prof_idx < CFW_MAX_PROFILES) {
             last_gaming_profile = active_prof_idx;
         }
         bool tachyon = (active_prof->tachyon_mode != 0U);
@@ -255,6 +269,7 @@ int main(void) {
         }
         if (any_pressed) {
             last_activity_ms = now_ms;
+            rgb_sleep_locked = false;
         }
         if (!active_prof->digital_enabled) {
             memset(g_kb_pressed, 0, sizeof(g_kb_pressed));
@@ -373,29 +388,35 @@ int main(void) {
             }
         }
 
-        /* RGB 燈效：標準模式 60 Hz；Tachyon 僅於靜態狀態/指示燈/層/休眠變更時刷新一次 */
+        /* RGB 燈效：標準模式 60 Hz；Tachyon 靜止 250 ms，狀態變更或主機控制時 16 ms 即時同步 */
         uint8_t cur_kb_leds = bsp_usb_get_kb_leds();
         uint32_t idle_ms = now_ms - last_activity_ms;
         uint8_t idle_tier = 0U;
-        if (g_config.rgb_off_mins > 0U && idle_ms >= (uint32_t)g_config.rgb_off_mins * 60000UL) {
+        if (g_config.rgb_sleep_turn_off != 0U && bsp_usb_is_suspended()) {
             idle_tier = 2U;
+        } else if (rgb_sleep_locked || (g_config.rgb_off_mins > 0U &&
+                                        idle_ms >= (uint32_t)g_config.rgb_off_mins * 60000UL)) {
+            idle_tier = 2U;
+            rgb_sleep_locked = true;
         } else if (g_config.rgb_dim_mins > 0U &&
                    idle_ms >= (uint32_t)g_config.rgb_dim_mins * 60000UL) {
             idle_tier = 1U;
         }
         g_woot_ctx.rgb_sleeping = (idle_tier == 2U);
         if (cur_kb_leds != prev_kb_leds || g_keymap_rt.active_layer_mask != prev_layer_mask ||
-            idle_tier != prev_idle_tier || active_prof_idx != prev_active_prof) {
+            idle_tier != prev_idle_tier || active_prof_idx != prev_rgb_prof) {
             tachyon_rgb_synced = false;
         }
-        uint32_t rgb_interval = tachyon ? CFW_RGB_TACHYON_INTERVAL_MS : CFW_RGB_FRAME_INTERVAL_MS;
         bool need_rgb = !tachyon || !tachyon_rgb_synced || g_rgb_state.host_control_active;
+        uint32_t rgb_interval = (tachyon && tachyon_rgb_synced && !g_rgb_state.host_control_active)
+                                    ? CFW_RGB_TACHYON_INTERVAL_MS
+                                    : CFW_RGB_FRAME_INTERVAL_MS;
         if (need_rgb && (now_ms - last_rgb_ms) >= rgb_interval && !bsp_rgb_is_busy()) {
             last_rgb_ms = now_ms;
             prev_kb_leds = cur_kb_leds;
             prev_layer_mask = g_keymap_rt.active_layer_mask;
             prev_idle_tier = idle_tier;
-            prev_active_prof = active_prof_idx;
+            prev_rgb_prof = active_prof_idx;
             g_rgb_state.kb_leds = cur_kb_leds;
             g_rgb_state.fn_locked = ((g_keymap_rt.toggled_layer_mask & (1U << 1)) != 0U);
             g_rgb_state.active_layer_mask = g_keymap_rt.active_layer_mask;
@@ -422,17 +443,18 @@ int main(void) {
             prev_write_seq = g_woot_ctx.write_seq;
             last_write_ms = now_ms;
         }
-        if (g_woot_ctx.config_dirty && dirty_since_ms == 0UL) {
+        if (g_woot_ctx.config_dirty && !dirty_timer_active) {
             dirty_since_ms = now_ms;
+            dirty_timer_active = true;
         }
         bool fast_save_ready =
             g_woot_ctx.save_requested && ((now_ms - last_write_ms) >= CFW_SAVE_FAST_DEBOUNCE_MS);
-        bool lazy_save_ready =
-            g_woot_ctx.config_dirty && ((now_ms - dirty_since_ms) >= CFW_SAVE_DEBOUNCE_MS);
+        bool lazy_save_ready = g_woot_ctx.config_dirty && dirty_timer_active &&
+                               ((now_ms - dirty_since_ms) >= CFW_SAVE_DEBOUNCE_MS);
         if (fast_save_ready || lazy_save_ready) {
             g_woot_ctx.save_requested = false;
             g_woot_ctx.config_dirty = false;
-            dirty_since_ms = 0UL;
+            dirty_timer_active = false;
             (void)cfw_storage_save(bsp_flash_ops(), CFW_MEM_CONFIG_SECTOR_ADDR, &g_config);
             cfw_woot_flush_deferred_events(&g_woot_ctx);
         }

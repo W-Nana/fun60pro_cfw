@@ -165,6 +165,9 @@ void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES], bsp_col_read
             while (((row_mask >> first_row) & 1U) == 0U && first_row < CFW_MATRIX_ROWS) {
                 first_row++;
             }
+            if (first_row >= CFW_MATRIX_ROWS) {
+                continue;
+            }
 
             /* 預先切換第一個有效列並開啟本欄供電 */
             GPIOC->scr = k_row_mux_scr[first_row];

@@ -109,7 +109,7 @@ static void test_storage_save_load_and_corruption_fallback(void) {
     CFW_ASSERT_EQ_UINT(0U, loaded.active_profile);
 }
 
-static void test_storage_v6_to_v7_migration(void) {
+static void test_storage_v8_linked_and_bounds(void) {
     mock_flash_t flash;
     memset(flash.mem, 0xFF, sizeof(flash.mem));
     flash.erase_count = 0U;
@@ -121,37 +121,43 @@ static void test_storage_v6_to_v7_migration(void) {
         .user_ctx = &flash,
     };
 
-    /* 建構一份合法的 v6 設定檔映像（CRC32 緊接於 profiles[CFW_MAX_PROFILES] 之後） */
-    cfw_config_blob_t legacy;
-    cfw_config_load_defaults(&legacy);
-    legacy.schema_version = CFW_STORAGE_SCHEMA_VERSION_V6;
-    legacy.active_profile = 1U;
-    legacy.profiles[0].hall[16].actuation_cmm = 20U;
-    legacy.profiles[0].hall[16].rapid_trigger_enable = true;
-    legacy.profiles[1].rgb.brightness = 77U;
-    legacy.rgb_off_mins = 1U;
+    /* 驗證 v8 完整支援 260B 長路徑 LinkedApp、256B SensorConfig 與 Per-Profile save_tracker */
+    cfw_config_blob_t cfg;
+    cfw_config_load_defaults(&cfg);
+    cfg.profiles[0].save_tracker = 42UL;
+    cfg.linked_profile_count = 2U;
+    cfg.linked_profiles[0].save_tracker = 9UL;
+    cfg.linked_apps[0].count = 1U;
+    cfg.linked_apps[0].lengths[0] = 260U;
+    memset(cfg.linked_apps[0].entries[0], 0x5AU, 260U);
+    cfg.sensor_cfg_len = 200U;
+    memset(cfg.sensor_cfg_pb, 0x33U, 200U);
 
-    size_t v6_body_len = offsetof(cfw_config_blob_t, linked_profile_count);
-    uint32_t v6_crc = cfw_crc32((const uint8_t *)&legacy, v6_body_len);
-    memcpy(flash.mem, &legacy, v6_body_len);
-    memcpy(&flash.mem[v6_body_len], &v6_crc, sizeof(v6_crc));
+    CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_save(&ops, MOCK_FLASH_BASE, &cfg));
 
-    cfw_config_blob_t migrated;
-    memset(&migrated, 0, sizeof(migrated));
-    CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_load(&ops, MOCK_FLASH_BASE, &migrated));
-    CFW_ASSERT_EQ_UINT(CFW_STORAGE_SCHEMA_VERSION, migrated.schema_version);
-    CFW_ASSERT_EQ_UINT(1U, migrated.active_profile);
-    CFW_ASSERT_EQ_UINT(20U, migrated.profiles[0].hall[16].actuation_cmm);
-    CFW_ASSERT_TRUE(migrated.profiles[0].hall[16].rapid_trigger_enable);
-    CFW_ASSERT_EQ_UINT(77U, migrated.profiles[1].rgb.brightness);
-    CFW_ASSERT_EQ_UINT(1U, migrated.rgb_off_mins);
-    CFW_ASSERT_EQ_UINT(0U, migrated.linked_profile_count);
+    cfw_config_blob_t loaded;
+    memset(&loaded, 0, sizeof(loaded));
+    CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_load(&ops, MOCK_FLASH_BASE, &loaded));
+    CFW_ASSERT_EQ_UINT(CFW_STORAGE_SCHEMA_VERSION, loaded.schema_version);
+    CFW_ASSERT_EQ_UINT(42UL, loaded.profiles[0].save_tracker);
+    CFW_ASSERT_EQ_UINT(9UL, loaded.linked_profiles[0].save_tracker);
+    CFW_ASSERT_EQ_UINT(2U, loaded.linked_profile_count);
+    CFW_ASSERT_EQ_UINT(260U, loaded.linked_apps[0].lengths[0]);
+    CFW_ASSERT_EQ_UINT(0x5AU, loaded.linked_apps[0].entries[0][259]);
+    CFW_ASSERT_EQ_UINT(200U, loaded.sensor_cfg_len);
+
+    /* 越界 linked_profile_count 儲存前應被安全夾回上限，避免開機整片重設 */
+    loaded.linked_profile_count = 99U;
+    CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_save(&ops, MOCK_FLASH_BASE, &loaded));
+    CFW_ASSERT_EQ_UINT(CFW_MAX_LINKED_PROFILES, loaded.linked_profile_count);
+    CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_load(&ops, MOCK_FLASH_BASE, &cfg));
+    CFW_ASSERT_EQ_UINT(CFW_MAX_LINKED_PROFILES, cfg.linked_profile_count);
 }
 
 int main(void) {
     printf("執行 Flash 持久化與 CRC32 單元測試...\n");
     CFW_RUN_TEST(test_storage_safety_boundaries);
     CFW_RUN_TEST(test_storage_save_load_and_corruption_fallback);
-    CFW_RUN_TEST(test_storage_v6_to_v7_migration);
+    CFW_RUN_TEST(test_storage_v8_linked_and_bounds);
     CFW_TEST_SUMMARY();
 }

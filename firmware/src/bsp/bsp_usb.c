@@ -22,19 +22,32 @@ static volatile bool g_kb_tx_busy = false;
 static volatile bool g_ch_tx_busy = false;
 static volatile bool g_ctrl_tx_busy = false;
 static volatile bool g_analog_tx_busy = false;
-static uint8_t g_ctrl_report_buf[4];
+static volatile bool g_usb_suspended = false;
 
+/* 各 IN 端點獨立靜態 TX 緩衝（OTGHS PIO+TXFEMP 非同步讀出，杜絕主迴圈 Buffer Aliasing） */
+static uint8_t g_gp_tx_buf[CFW_USB_GAMEPAD_REPORT_SIZE];
+static uint8_t g_kb_tx_buf[CFW_HID_NKRO_REPORT_SIZE];
+static uint8_t g_ctrl_report_buf[4];
+static uint8_t g_analog_tx_buf[CFW_WOOT_ANALOG_REPORT_SIZE];
+static uint8_t g_ch_tx_buf[2048];
+
+/* ISR Producer -> 主迴圈 Consumer 解耦通道：ISR 僅搬運原始封包，絕不操作 g_config / g_woot_ctx */
 static uint8_t g_ep0_rx_buf[64];
+static volatile uint16_t g_ep0_rx_len = 0U;
+static uint8_t g_ch_fea_req_buf[64];
+static volatile uint16_t g_ch_fea_req_len = 0U;
+static volatile bool g_ch_fea_req_ready = false;
+
 static uint8_t g_ch_out_pkt[64];
 static uint8_t g_ch_out_accum[2048];
 static size_t g_ch_out_accum_len = 0U;
 static size_t g_ch_out_expected_len = 0U;
-static uint8_t g_ch_reply_buf[2048];
-static size_t g_ch_reply_len = 0U;
-static volatile bool g_ch_reply_pending = false;
+static volatile bool g_ch_out_ready = false;
 
 static uint8_t g_hid_protocol[CFW_USB_INTERFACE_COUNT] = {1U, 1U, 1U, 1U, 1U};
 static uint8_t g_hid_idle[CFW_USB_INTERFACE_COUNT] = {0U, 0U, 0U, 0U, 0U};
+static uint8_t g_hid_zero = 0U;
+static uint8_t g_hid_one = 1U;
 static volatile uint8_t g_kb_leds = 0U;
 
 /* USB 字串描述子緩衝區（UTF-16LE） */
@@ -130,6 +143,20 @@ static usbd_desc_handler g_woot_desc_handler = {
     .get_hs_device_configuration = desc_get_config,
 };
 
+static void reset_channel_and_tx_state(void) {
+    g_gp_tx_busy = false;
+    g_kb_tx_busy = false;
+    g_ch_tx_busy = false;
+    g_ctrl_tx_busy = false;
+    g_analog_tx_busy = false;
+    g_ch_fea_req_ready = false;
+    g_ch_fea_req_len = 0U;
+    g_ch_out_ready = false;
+    g_ch_out_accum_len = 0U;
+    g_ch_out_expected_len = 0U;
+    g_ep0_rx_len = 0U;
+}
+
 static usb_sts_type class_init(void *udev) {
     usbd_core_type *pudev = (usbd_core_type *)udev;
     usbd_ept_open(pudev, CFW_USB_EP_GAMEPAD_IN, EPT_INT_TYPE, 16U);
@@ -139,27 +166,21 @@ static usb_sts_type class_init(void *udev) {
     usbd_ept_open(pudev, CFW_USB_EP_CONTROLS_IN, EPT_INT_TYPE, 8U);
     usbd_ept_open(pudev, CFW_USB_EP_ANALOG_IN, EPT_INT_TYPE, 64U);
 
-    g_gp_tx_busy = false;
-    g_kb_tx_busy = false;
-    g_ch_tx_busy = false;
-    g_ctrl_tx_busy = false;
-    g_analog_tx_busy = false;
-    g_ch_reply_pending = false;
-
-    g_ch_out_accum_len = 0U;
-    g_ch_out_expected_len = 0U;
+    reset_channel_and_tx_state();
+    g_usb_suspended = false;
     usbd_ept_recv(pudev, CFW_USB_EP_CHANNEL_OUT, g_ch_out_pkt, sizeof(g_ch_out_pkt));
     return USB_OK;
 }
 
 static usb_sts_type class_clear(void *udev) {
     usbd_core_type *pudev = (usbd_core_type *)udev;
-    usbd_ept_close(pudev, CFW_USB_EP_PLACEHOLDER_IN);
+    usbd_ept_close(pudev, CFW_USB_EP_GAMEPAD_IN);
     usbd_ept_close(pudev, CFW_USB_EP_KEYBOARD_IN);
     usbd_ept_close(pudev, CFW_USB_EP_CHANNEL_OUT);
     usbd_ept_close(pudev, CFW_USB_EP_CHANNEL_IN);
     usbd_ept_close(pudev, CFW_USB_EP_CONTROLS_IN);
     usbd_ept_close(pudev, CFW_USB_EP_ANALOG_IN);
+    reset_channel_and_tx_state();
     return USB_OK;
 }
 
@@ -198,8 +219,8 @@ static usb_sts_type class_setup(void *udev, usb_setup_type *setup) {
             return USB_OK;
 
         case HID_REQ_GET_IDLE: {
-            uint8_t val = (iface < CFW_USB_INTERFACE_COUNT) ? g_hid_idle[iface] : 0U;
-            usbd_ctrl_send(pudev, &val, 1U);
+            uint8_t *ptr = (iface < CFW_USB_INTERFACE_COUNT) ? &g_hid_idle[iface] : &g_hid_zero;
+            usbd_ctrl_send(pudev, ptr, 1U);
             return USB_OK;
         }
 
@@ -211,16 +232,17 @@ static usb_sts_type class_setup(void *udev, usb_setup_type *setup) {
             return USB_OK;
 
         case HID_REQ_GET_PROTOCOL: {
-            uint8_t val = (iface < CFW_USB_INTERFACE_COUNT) ? g_hid_protocol[iface] : 1U;
-            usbd_ctrl_send(pudev, &val, 1U);
+            uint8_t *ptr = (iface < CFW_USB_INTERFACE_COUNT) ? &g_hid_protocol[iface] : &g_hid_one;
+            usbd_ctrl_send(pudev, ptr, 1U);
             return USB_OK;
         }
 
         case HID_REQ_SET_REPORT: {
             uint16_t rx_len = setup->wLength;
             if (rx_len > sizeof(g_ep0_rx_buf)) {
-                rx_len = sizeof(g_ep0_rx_buf);
+                rx_len = (uint16_t)sizeof(g_ep0_rx_buf);
             }
+            g_ep0_rx_len = rx_len;
             if (rx_len > 0U) {
                 usbd_ctrl_recv(pudev, g_ep0_rx_buf, rx_len);
             } else {
@@ -230,11 +252,27 @@ static usb_sts_type class_setup(void *udev, usb_setup_type *setup) {
         }
 
         case HID_REQ_GET_REPORT: {
-            uint16_t tx_len = setup->wLength;
-            if (tx_len > sizeof(g_ch_reply_buf)) {
-                tx_len = sizeof(g_ch_reply_buf);
+            if (iface == CFW_USB_IF_CHANNEL) {
+                uint16_t tx_len = setup->wLength;
+                if (tx_len > sizeof(g_ch_tx_buf)) {
+                    tx_len = (uint16_t)sizeof(g_ch_tx_buf);
+                }
+                usbd_ctrl_send(pudev, g_ch_tx_buf, tx_len);
+            } else if (iface == CFW_USB_IF_KEYBOARD) {
+                uint16_t tx_len = setup->wLength;
+                if (tx_len > sizeof(g_kb_tx_buf)) {
+                    tx_len = (uint16_t)sizeof(g_kb_tx_buf);
+                }
+                usbd_ctrl_send(pudev, g_kb_tx_buf, tx_len);
+            } else if (iface == CFW_USB_IF_GAMEPAD) {
+                uint16_t tx_len = setup->wLength;
+                if (tx_len > sizeof(g_gp_tx_buf)) {
+                    tx_len = (uint16_t)sizeof(g_gp_tx_buf);
+                }
+                usbd_ctrl_send(pudev, g_gp_tx_buf, tx_len);
+            } else {
+                usbd_ctrl_unsupport(pudev);
             }
-            usbd_ctrl_send(pudev, g_ch_reply_buf, tx_len);
             return USB_OK;
         }
 
@@ -247,29 +285,23 @@ static usb_sts_type class_setup(void *udev, usb_setup_type *setup) {
     return USB_OK;
 }
 
-static void dispatch_woot_request(const uint8_t *req, size_t req_len) {
-    if (g_woot_ctx == NULL) {
-        return;
-    }
-    size_t out_len = 0U;
-    if (cfw_woot_handle_packet(g_woot_ctx, req, req_len, g_ch_reply_buf, sizeof(g_ch_reply_buf),
-                               &out_len) == CFW_WOOT_OK &&
-        out_len > 0U) {
-        g_ch_reply_len = out_len;
-        g_ch_reply_pending = true;
-    }
-}
-
 static usb_sts_type class_ept0_rx(void *udev) {
     usbd_core_type *pudev = (usbd_core_type *)udev;
     uint8_t iface = (uint8_t)(pudev->setup.wIndex & 0xFFU);
-    if (iface == CFW_USB_IF_CHANNEL) {
-        dispatch_woot_request(g_ep0_rx_buf, pudev->setup.wLength);
-    } else if (iface == CFW_USB_IF_KEYBOARD && pudev->setup.wLength >= 1U) {
+    uint16_t rx_len = g_ep0_rx_len;
+    if (rx_len > sizeof(g_ep0_rx_buf)) {
+        rx_len = (uint16_t)sizeof(g_ep0_rx_buf);
+    }
+    if (iface == CFW_USB_IF_CHANNEL && rx_len > 0U) {
+        /* 僅入隊供主迴圈處理，絕不在 ISR 內修改 g_config / g_woot_ctx */
+        memcpy(g_ch_fea_req_buf, g_ep0_rx_buf, rx_len);
+        g_ch_fea_req_len = rx_len;
+        g_ch_fea_req_ready = true;
+    } else if (iface == CFW_USB_IF_KEYBOARD && rx_len >= 1U) {
         /* 接收作業系統送來的 HID LED Output Report（bit0=Num, bit1=Caps, bit2=Scroll） */
         g_kb_leds = g_ep0_rx_buf[0];
     }
-    usbd_ctrl_send_status(pudev);
+    /* 注意：Artery usbd_core_out_handler 於 ept0_rx_handler 返回後會自動呼叫 usbd_ctrl_send_status */
     return USB_OK;
 }
 
@@ -309,19 +341,6 @@ static size_t channel_report_total_len(uint8_t report_id) {
     }
 }
 
-static void dispatch_woot_output(const uint8_t *report, size_t report_len) {
-    if (g_woot_ctx == NULL) {
-        return;
-    }
-    size_t out_len = 0U;
-    if (cfw_woot_handle_output_packet(g_woot_ctx, report, report_len, g_ch_reply_buf,
-                                      sizeof(g_ch_reply_buf), &out_len) == CFW_WOOT_OK &&
-        out_len > 0U) {
-        g_ch_reply_len = out_len;
-        g_ch_reply_pending = true;
-    }
-}
-
 static usb_sts_type class_out(void *udev, uint8_t ept_num) {
     usbd_core_type *pudev = (usbd_core_type *)udev;
     if ((ept_num & 0x7FU) == (CFW_USB_EP_CHANNEL_OUT & 0x7FU)) {
@@ -340,9 +359,9 @@ static usb_sts_type class_out(void *udev, uint8_t ept_num) {
             g_ch_out_accum_len += copy_len;
 
             if (g_ch_out_accum_len >= g_ch_out_expected_len || rx_len < sizeof(g_ch_out_pkt)) {
-                dispatch_woot_output(g_ch_out_accum, g_ch_out_accum_len);
-                g_ch_out_accum_len = 0U;
-                g_ch_out_expected_len = 0U;
+                /* 完整報表就緒：暫停重開 OUT 接收，利用 USB 硬體 NAK 流控直到主迴圈消費完成 */
+                g_ch_out_ready = true;
+                return USB_OK;
             }
         }
         usbd_ept_recv(pudev, CFW_USB_EP_CHANNEL_OUT, g_ch_out_pkt, sizeof(g_ch_out_pkt));
@@ -354,12 +373,17 @@ static usb_sts_type class_event(void *udev, usbd_event_type event) {
     (void)udev;
     /* 注意：Artery 官方 BSP 標頭檔中為拼寫 USBD_DISCONNECT_EVNET */
     if (event == USBD_RESET_EVENT || event == USBD_DISCONNECT_EVNET) {
-        g_gp_tx_busy = false;
-        g_kb_tx_busy = false;
-        g_ch_tx_busy = false;
-        g_ctrl_tx_busy = false;
-        g_analog_tx_busy = false;
-        g_ch_reply_pending = false;
+        reset_channel_and_tx_state();
+        g_usb_suspended = false;
+        g_kb_leds = 0U;
+        for (uint32_t i = 0U; i < CFW_USB_INTERFACE_COUNT; ++i) {
+            g_hid_protocol[i] = 1U; /* 依 HID 規範 Reset 後回復 Report Protocol (NKRO) */
+            g_hid_idle[i] = 0U;
+        }
+    } else if (event == USBD_SUSPEND_EVENT) {
+        g_usb_suspended = true;
+    } else if (event == USBD_WAKEUP_EVENT) {
+        g_usb_suspended = false;
     }
     return USB_OK;
 }
@@ -402,6 +426,10 @@ bool bsp_usb_is_configured(void) {
     return usbd_connect_state_get(&g_otg_core.dev) == USB_CONN_STATE_CONFIGURED;
 }
 
+bool bsp_usb_is_suspended(void) {
+    return g_usb_suspended;
+}
+
 bool bsp_usb_is_boot_protocol(void) {
     return g_hid_protocol[CFW_USB_IF_KEYBOARD] == 0U;
 }
@@ -410,28 +438,46 @@ uint8_t bsp_usb_get_kb_leds(void) {
     return g_kb_leds;
 }
 
+/* 短臨界區保護 usbd_ept_send 內部對 diepempmsk 的非原子 RMW，杜絕與 OTGHS_IRQHandler 互蓋導致端點卡死 */
 bool bsp_usb_send_gamepad(const uint8_t report[12]) {
-    if (!bsp_usb_is_configured() || g_gp_tx_busy || report == NULL) {
+    if (!bsp_usb_is_configured() || report == NULL) {
         return false;
     }
+    NVIC_DisableIRQ(OTGHS_IRQn);
+    if (g_gp_tx_busy) {
+        NVIC_EnableIRQ(OTGHS_IRQn);
+        return false;
+    }
+    memcpy(g_gp_tx_buf, report, CFW_USB_GAMEPAD_REPORT_SIZE);
     g_gp_tx_busy = true;
-    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_GAMEPAD_IN, (uint8_t *)(uintptr_t)report,
-                  CFW_USB_GAMEPAD_REPORT_SIZE);
+    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_GAMEPAD_IN, g_gp_tx_buf, CFW_USB_GAMEPAD_REPORT_SIZE);
+    NVIC_EnableIRQ(OTGHS_IRQn);
     return true;
 }
 
 bool bsp_usb_send_keyboard(const uint8_t *report, size_t len) {
-    if (!bsp_usb_is_configured() || g_kb_tx_busy || report == NULL || len == 0U) {
+    if (!bsp_usb_is_configured() || report == NULL || len == 0U || len > sizeof(g_kb_tx_buf)) {
         return false;
     }
+    NVIC_DisableIRQ(OTGHS_IRQn);
+    if (g_kb_tx_busy) {
+        NVIC_EnableIRQ(OTGHS_IRQn);
+        return false;
+    }
+    memcpy(g_kb_tx_buf, report, len);
     g_kb_tx_busy = true;
-    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_KEYBOARD_IN, (uint8_t *)(uintptr_t)report,
-                  (uint16_t)len);
+    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_KEYBOARD_IN, g_kb_tx_buf, (uint16_t)len);
+    NVIC_EnableIRQ(OTGHS_IRQn);
     return true;
 }
 
 bool bsp_usb_send_controls(uint16_t consumer_usage) {
-    if (!bsp_usb_is_configured() || g_ctrl_tx_busy) {
+    if (!bsp_usb_is_configured()) {
+        return false;
+    }
+    NVIC_DisableIRQ(OTGHS_IRQn);
+    if (g_ctrl_tx_busy) {
+        NVIC_EnableIRQ(OTGHS_IRQn);
         return false;
     }
     g_ctrl_report_buf[0] = 0x01U; /* Report ID 1: Consumer Control */
@@ -439,11 +485,17 @@ bool bsp_usb_send_controls(uint16_t consumer_usage) {
     g_ctrl_report_buf[2] = (uint8_t)((consumer_usage >> 8) & 0xFFU);
     g_ctrl_tx_busy = true;
     usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CONTROLS_IN, g_ctrl_report_buf, 3U);
+    NVIC_EnableIRQ(OTGHS_IRQn);
     return true;
 }
 
 bool bsp_usb_send_mouse(uint8_t buttons) {
-    if (!bsp_usb_is_configured() || g_ctrl_tx_busy) {
+    if (!bsp_usb_is_configured()) {
+        return false;
+    }
+    NVIC_DisableIRQ(OTGHS_IRQn);
+    if (g_ctrl_tx_busy) {
+        NVIC_EnableIRQ(OTGHS_IRQn);
         return false;
     }
     g_ctrl_report_buf[0] = 0x02U; /* Report ID 2: Mouse 5 Buttons */
@@ -452,49 +504,99 @@ bool bsp_usb_send_mouse(uint8_t buttons) {
     g_ctrl_report_buf[3] = 0x00U;
     g_ctrl_tx_busy = true;
     usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CONTROLS_IN, g_ctrl_report_buf, 4U);
+    NVIC_EnableIRQ(OTGHS_IRQn);
     return true;
 }
 
 bool bsp_usb_send_system(uint8_t sys_bits) {
-    if (!bsp_usb_is_configured() || g_ctrl_tx_busy) {
+    if (!bsp_usb_is_configured()) {
+        return false;
+    }
+    NVIC_DisableIRQ(OTGHS_IRQn);
+    if (g_ctrl_tx_busy) {
+        NVIC_EnableIRQ(OTGHS_IRQn);
         return false;
     }
     g_ctrl_report_buf[0] = 0x03U; /* Report ID 3: System Control */
     g_ctrl_report_buf[1] = (uint8_t)(sys_bits & 0x07U);
     g_ctrl_tx_busy = true;
     usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CONTROLS_IN, g_ctrl_report_buf, 2U);
+    NVIC_EnableIRQ(OTGHS_IRQn);
     return true;
 }
 
 bool bsp_usb_send_analog(const uint8_t report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
-    if (!bsp_usb_is_configured() || g_analog_tx_busy || report == NULL) {
+    if (!bsp_usb_is_configured() || report == NULL) {
         return false;
     }
+    NVIC_DisableIRQ(OTGHS_IRQn);
+    if (g_analog_tx_busy) {
+        NVIC_EnableIRQ(OTGHS_IRQn);
+        return false;
+    }
+    memcpy(g_analog_tx_buf, report, CFW_WOOT_ANALOG_REPORT_SIZE);
     g_analog_tx_busy = true;
-    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_ANALOG_IN, (uint8_t *)(uintptr_t)report,
+    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_ANALOG_IN, g_analog_tx_buf,
                   CFW_WOOT_ANALOG_REPORT_SIZE);
+    NVIC_EnableIRQ(OTGHS_IRQn);
     return true;
 }
 
 void bsp_usb_poll_channel(void) {
-    if (!bsp_usb_is_configured() || g_ch_tx_busy) {
+    if (!bsp_usb_is_configured() || g_woot_ctx == NULL) {
         return;
     }
-    if (g_ch_reply_pending) {
-        g_ch_reply_pending = false;
-        g_ch_tx_busy = true;
-        usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CHANNEL_IN, g_ch_reply_buf,
-                      (uint16_t)g_ch_reply_len);
+
+    /* 1. 優先於主迴圈單執行緒消費已重組完成的 EP3 OUT Report，消費完才重啟硬體接收 */
+    if (g_ch_out_ready) {
+        size_t out_len = 0U;
+        uint8_t dummy_resp[64];
+        (void)cfw_woot_handle_output_packet(g_woot_ctx, g_ch_out_accum, g_ch_out_accum_len,
+                                            dummy_resp, sizeof(dummy_resp), &out_len);
+        NVIC_DisableIRQ(OTGHS_IRQn);
+        g_ch_out_accum_len = 0U;
+        g_ch_out_expected_len = 0U;
+        g_ch_out_ready = false;
+        usbd_ept_recv(&g_otg_core.dev, CFW_USB_EP_CHANNEL_OUT, g_ch_out_pkt, sizeof(g_ch_out_pkt));
+        NVIC_EnableIRQ(OTGHS_IRQn);
+    }
+
+    /* 2. 僅在 EP3 IN 閒置時處理 EP0 Feature Request，確保絕不覆寫傳送中的 g_ch_tx_buf */
+    if (g_ch_tx_busy) {
         return;
     }
-    /* 無待回覆命令時，推送主機已訂閱的 Wootility 非同步 Event（0xEE） */
-    if (g_woot_ctx != NULL) {
-        size_t ev_len = 0U;
-        if (cfw_woot_pop_event_packet(g_woot_ctx, g_ch_reply_buf, sizeof(g_ch_reply_buf),
-                                      &ev_len) &&
-            ev_len > 0U) {
-            g_ch_tx_busy = true;
-            usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CHANNEL_IN, g_ch_reply_buf, (uint16_t)ev_len);
+
+    if (g_ch_fea_req_ready) {
+        uint8_t req_copy[64];
+        uint16_t req_len = 0U;
+        NVIC_DisableIRQ(OTGHS_IRQn);
+        req_len = g_ch_fea_req_len;
+        if (req_len > sizeof(req_copy)) {
+            req_len = (uint16_t)sizeof(req_copy);
         }
+        memcpy(req_copy, g_ch_fea_req_buf, req_len);
+        g_ch_fea_req_ready = false;
+        NVIC_EnableIRQ(OTGHS_IRQn);
+
+        size_t tx_len = 0U;
+        if (cfw_woot_handle_packet(g_woot_ctx, req_copy, req_len, g_ch_tx_buf, sizeof(g_ch_tx_buf),
+                                   &tx_len) == CFW_WOOT_OK &&
+            tx_len > 0U) {
+            NVIC_DisableIRQ(OTGHS_IRQn);
+            g_ch_tx_busy = true;
+            usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CHANNEL_IN, g_ch_tx_buf, (uint16_t)tx_len);
+            NVIC_EnableIRQ(OTGHS_IRQn);
+            return;
+        }
+    }
+
+    /* 3. 無待回覆命令時，推送主機已訂閱的 Wootility 非同步 Event（0xEE） */
+    size_t ev_len = 0U;
+    if (cfw_woot_pop_event_packet(g_woot_ctx, g_ch_tx_buf, sizeof(g_ch_tx_buf), &ev_len) &&
+        ev_len > 0U) {
+        NVIC_DisableIRQ(OTGHS_IRQn);
+        g_ch_tx_busy = true;
+        usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CHANNEL_IN, g_ch_tx_buf, (uint16_t)ev_len);
+        NVIC_EnableIRQ(OTGHS_IRQn);
     }
 }

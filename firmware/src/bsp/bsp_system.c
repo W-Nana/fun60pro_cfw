@@ -239,6 +239,7 @@ static int efc_erase_sector(uint32_t addr, void *user_ctx) {
         !cfw_storage_range_is_safe(addr, CFW_STORAGE_SECTOR_SIZE)) {
         return -1;
     }
+    uint32_t primask = __get_PRIMASK();
     __disable_irq();
     EFC_UNLOCK = EFC_UNLOCK_KEY1;
     EFC_UNLOCK = EFC_UNLOCK_KEY2;
@@ -251,7 +252,7 @@ static int efc_erase_sector(uint32_t addr, void *user_ctx) {
     EFC_CTRL &= ~EFC_CTRL_SECERS;
 
     EFC_CTRL |= EFC_CTRL_OPLK;
-    __enable_irq();
+    __set_PRIMASK(primask);
     return 0;
 }
 
@@ -261,6 +262,7 @@ static int efc_write_words(uint32_t addr, const uint32_t *words, size_t word_cou
     if (words == NULL || (addr % 4UL) != 0UL || !cfw_storage_range_is_safe(addr, word_count * 4U)) {
         return -1;
     }
+    uint32_t primask = __get_PRIMASK();
     __disable_irq();
     EFC_UNLOCK = EFC_UNLOCK_KEY1;
     EFC_UNLOCK = EFC_UNLOCK_KEY2;
@@ -274,7 +276,7 @@ static int efc_write_words(uint32_t addr, const uint32_t *words, size_t word_cou
     }
 
     EFC_CTRL |= EFC_CTRL_OPLK;
-    __enable_irq();
+    __set_PRIMASK(primask);
     return 0;
 }
 

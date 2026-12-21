@@ -757,9 +757,16 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(6U, resp[5]);
     CFW_ASSERT_EQ_UINT(2U, resp[10]);
 
-    /* 驗證 OUT 0x27 (setHs=0 -> 1000Hz) + cmd=81 讀回 */
+    /* 驗證 OUT 0x27 (setHs=0 含 0x7A45465E 魔數 -> 1000Hz；錯誤魔數須忽略) + cmd=81 讀回 */
+    const uint8_t out_hs_bad[] = {
+        1U, CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0x27U, 0x05U, 0x00U, 0x00U, 1U, 2U, 3U, 4U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_hs_bad, sizeof(out_hs_bad), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, cfg.hs_mode); /* 錯誤魔數絕不改寫 */
     const uint8_t out_hs[] = {
-        1U, CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0x27U, 0x05U, 0x00U, 0x00U, 0U, 0U, 0U, 0U};
+        1U,   CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0x27U, 0x05U, 0x00U, 0x00U, 0x5EU, 0x46U, 0x45U,
+        0x7AU};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_hs, sizeof(out_hs), resp,
                                                                  sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, cfg.hs_mode);
@@ -785,15 +792,18 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(255U, rgb_st.host_colors[0].r);
     cfw_rgb_host_leave(&rgb_st);
 
-    uint8_t out_layer[5U + 168U];
+    /* 驗證 OUT 0x1B (setRgbLayer 6×21 步幅 + 0xAE 魔數) + cmd=57 (getRgbLayer) */
+    uint8_t out_layer[5U + 252U];
     memset(out_layer, 0xFF, sizeof(out_layer));
-    out_layer[0] = 3U;
+    out_layer[0] = 4U; /* Report ID 4 */
     out_layer[1] = CFW_WOOT_MAGIC_0;
     out_layer[2] = CFW_WOOT_MAGIC_1;
     out_layer[3] = 0x1BU;
     out_layer[4] = (uint8_t)(0x01U | (0U << 1) | (1U << 5)); /* enabled=1, prof=0, layer=1 */
-    out_layer[5U + 14U * 2U] = 0x00U;
-    out_layer[5U + 14U * 2U + 1U] = 0xF8U; /* Esc = 純紅 */
+    out_layer[5U + 21U * 2U] = 0x00U;
+    out_layer[5U + 21U * 2U + 1U] = 0xF8U; /* Row 1 Col 0 = Esc -> 純紅 */
+    out_layer[5U + 250U] = 0x00U;          /* namespace = 0 (Default) */
+    out_layer[5U + 251U] = 0xAEU;          /* Wootility setRgbLayer 魔數 */
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_layer, sizeof(out_layer),
                                                                  resp, sizeof(resp), &resp_len));
     CFW_ASSERT_TRUE(cfg.profiles[0].rgb.layer_enabled[0]);
@@ -1100,10 +1110,19 @@ static void test_woot_linked_profiles_and_events(void) {
                                              sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, resp[7]);
 
-    /* 2. 開啟 Event Subscription (cmd=76, event=0, enable=1) */
-    const uint8_t sub_ev[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 76U, 0U, 1U, 0U, 0U};
-    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, sub_ev, sizeof(sub_ev), resp,
+    /* 2. 驗證 cmd=76 按位訂閱過濾：僅訂閱 LinkedAppChanged (field 4) 不應彈出 ProfileChanged */
+    const uint8_t sub_linked[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 76U, 4U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, sub_linked, sizeof(sub_linked),
+                                                          resp, sizeof(resp), &resp_len));
+    cfw_woot_notify_profile_changed(&ctx);
+    uint8_t ev_pkt[64];
+    size_t ev_len = 0U;
+    CFW_ASSERT_TRUE(!cfw_woot_pop_event_packet(&ctx, ev_pkt, sizeof(ev_pkt), &ev_len));
+    const uint8_t sub_prof[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 76U, 1U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, sub_prof, sizeof(sub_prof), resp,
                                                           sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(cfw_woot_pop_event_packet(&ctx, ev_pkt, sizeof(ev_pkt), &ev_len));
+    CFW_ASSERT_EQ_UINT(0x0AU, ev_pkt[4]); /* field 1: ProfileChangedEvent */
 
     /* 3. 建立 Linked Profile 0 (cmd=64, idx=0, ns=1) 並驗證觸發 LinkedAppChangedEvent */
     const uint8_t create_lp0[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 64U, 0U, 1U, 0U, 0U};
@@ -1117,8 +1136,6 @@ static void test_woot_linked_profiles_and_events(void) {
                                              sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(1U, resp[7]);
 
-    uint8_t ev_pkt[64];
-    size_t ev_len = 0U;
     /* 落盤前事件應暫緩，完成批次落盤 flush 後才推送，避免背景服務撞上 Flash 寫入超時 */
     CFW_ASSERT_TRUE(!cfw_woot_pop_event_packet(&ctx, ev_pkt, sizeof(ev_pkt), &ev_len));
     cfw_woot_flush_deferred_events(&ctx);
@@ -1195,13 +1212,32 @@ static void test_woot_linked_profiles_and_events(void) {
     CFW_ASSERT_EQ_UINT(CFW_MAX_PROFILES, eff_slot);
     CFW_ASSERT_EQ_UINT(2U, cfg.active_profile);
 
-    /* 確認 cmd=85 (getLinkedProfileId) 回傳 [0, 1] 且 Heartbeat 回傳 namespace=1 */
+    /* 確認 cmd=11 (getCurrentProfile) 回傳 2 bytes [0, 1]，cmd=85 回 [0, 1] 且 Heartbeat ns=1 */
+    const uint8_t get_cur_p[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 11U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_cur_p, sizeof(get_cur_p), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(2U, resp[5]);
+    CFW_ASSERT_EQ_UINT(0U, resp[7]);
+    CFW_ASSERT_EQ_UINT(1U, resp[8]);
+
     const uint8_t get_lpid[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 85U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_lpid, sizeof(get_lpid), resp,
                                                           sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(2U, resp[5]);
     CFW_ASSERT_EQ_UINT(0U, resp[7]);
     CFW_ASSERT_EQ_UINT(1U, resp[8]);
+
+    /* 驗證 Per-Profile save_tracker (cmd=72)：存在回 4B 且不存在 Linked Profile 回空 body */
+    const uint8_t get_st_lp0[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 72U, 0U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_st_lp0, sizeof(get_st_lp0),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(4U, resp[5]);
+    CFW_ASSERT_TRUE(resp[7] >= 2U); /* 已透過 OUT 0x11 / 0x2C 遞增 */
+    const uint8_t get_st_missing[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 72U, 3U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_packet(&ctx, get_st_missing, sizeof(get_st_missing), resp,
+                                             sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, resp[5]);
 
     const uint8_t hb_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 73U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, hb_req, sizeof(hb_req), resp,
@@ -1224,20 +1260,87 @@ static void test_woot_linked_profiles_and_events(void) {
                                                           sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, resp[5]);
 
-    /* 8. 透過 OUT 0x2C 空長度刪除 App 條目，再透過 cmd=63 刪除 Linked Profile 0 */
+    /* 8. 驗證 OUT 0x2C 非尾端刪除（保留 index 1，刪 index 0 時 count 仍為 2）與 260B 長路徑零截斷 */
+    uint8_t out_app1[10U + 260U];
+    out_app1[0] = 4U;
+    out_app1[1] = CFW_WOOT_MAGIC_0;
+    out_app1[2] = CFW_WOOT_MAGIC_1;
+    out_app1[3] = 0x2CU;
+    out_app1[4] = (uint8_t)(0x01U | (1U << 6));
+    out_app1[5] = 1U; /* appIdx = 1 */
+    out_app1[6] = 0U;
+    out_app1[7] = 0U;
+    out_app1[8] = (uint8_t)(260U & 0xFFU);
+    out_app1[9] = (uint8_t)(260U >> 8);
+    memset(&out_app1[10], 'A', 260U);
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_app1, sizeof(out_app1),
+                                                                 resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(2U, cfg.linked_apps[0].count);
+    CFW_ASSERT_EQ_UINT(260U, cfg.linked_apps[0].lengths[1]);
+
     const uint8_t del_app0[10] = {
         1U, CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0x2CU, (uint8_t)(0x01U | (1U << 6)), 0U, 0U, 0U, 0U,
         0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, del_app0, sizeof(del_app0),
                                                                  resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(2U, cfg.linked_apps[0].count); /* index 1 仍在，count 不得誤截為 0 */
+
+    const uint8_t del_app1[10] = {
+        1U, CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0x2CU, (uint8_t)(0x01U | (1U << 6)), 1U, 0U, 0U, 0U,
+        0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, del_app1, sizeof(del_app1),
+                                                                 resp, sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_app_cnt, sizeof(get_app_cnt),
                                                           resp, sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, resp[7]);
 
+    /* 9. 驗證刪除排在前面之 Linked Profile 時，正在啟用的 linked_profile_idx 正確左移 */
+    const uint8_t create_lp1[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 64U, 1U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, create_lp1, sizeof(create_lp1),
+                                                          resp, sizeof(resp), &resp_len));
+    const uint8_t set_lp1[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 84U, 1U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, set_lp1, sizeof(set_lp1), resp,
+                                                          sizeof(resp), &resp_len));
     const uint8_t del_lp0[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 63U, 0U, 1U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, del_lp0, sizeof(del_lp0), resp,
                                                           sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, cfg.linked_profile_count);
+    CFW_ASSERT_TRUE(ctx.linked_profile_active);
+    CFW_ASSERT_EQ_UINT(0U, ctx.linked_profile_idx); /* 原先 idx=1 正確左移至 0 */
+
+    /* 刪除正啟用中的 Linked Profile 0 -> 應立即取消覆寫並還原 Default */
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, del_lp0, sizeof(del_lp0), resp,
+                                                          sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, cfg.linked_profile_count);
+    CFW_ASSERT_TRUE(!ctx.linked_profile_active);
+
+    /* 10. 驗證 OUT 0x14 空 payload 清除 Fn2 層，以及 OUT 0x28 3.00mm(60 steps) 墊片 + 快取同步 */
+    cfg.profiles[0].keymap.keys[0].fn2_keycode = 0x04U;
+    const uint8_t clear_fn2[10] = {
+        1U, CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0x14U, 0x01U, 2U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, clear_fn2, sizeof(clear_fn2),
+                                                                 resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_KEYCODE_TRANSPARENT, cfg.profiles[0].keymap.keys[0].fn2_keycode);
+
+    const uint8_t out_sc_spacer60[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x28U,
+        0x01U,
+        0x06U,
+        0x00U,
+        0x12U,
+        0x04U,
+        0x08U,
+        0U,
+        0x18U,
+        60U}; /* Lekker 4.00mm - 3.00mm(60 steps) = 1.00mm(100 cmm) */
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_sc_spacer60, sizeof(out_sc_spacer60),
+                                                    resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(100U, cfg.profiles[0].hall[0].full_travel_cmm);
+    CFW_ASSERT_EQ_UINT(100U, ctx.global_act_cmm[0]); /* 全域快取同步更新 */
 }
 
 int main(void) {
