@@ -43,23 +43,42 @@ typedef enum {
     CFW_WOOT_WIRE_ERROR = 0xFFU,
 } cfw_woot_wire_status_t;
 
-/* Wootility 標準指令集 + Wooting 60HE (v2) 全功能與效能遙測指令 */
+/* Wootility 標準與 V5 ARM 官方指令集 + 本韌體自定義擴充指令 */
 typedef enum {
     CFW_WOOT_CMD_PING = 0U,
     CFW_WOOT_CMD_GET_VERSION = 1U,
     CFW_WOOT_CMD_ENTER_UPDATE_MODE = 2U,
     CFW_WOOT_CMD_GET_SERIAL = 3U,
+    CFW_WOOT_CMD_SAVE_RGB_PROFILE = 8U,
+    CFW_WOOT_CMD_GET_CURRENT_PROFILE = 11U,
     CFW_WOOT_CMD_GET_DEVICE_SETTINGS = 19U,
     CFW_WOOT_CMD_DISABLE_KEY_REPORTS = 21U,
     CFW_WOOT_CMD_ENABLE_KEY_REPORTS = 22U,
+    CFW_WOOT_CMD_ACTIVATE_PROFILE_WOOT = 23U,
+    CFW_WOOT_CMD_SOFT_RESET = 25U,
     CFW_WOOT_CMD_SET_KEY_COLOR = 30U,
     CFW_WOOT_CMD_RESET_KEY_COLOR = 31U,
     CFW_WOOT_CMD_LEAVE_HOST_CONTROL = 32U,
     CFW_WOOT_CMD_ENTER_HOST_CONTROL = 33U,
+    CFW_WOOT_CMD_GET_RGB_COLORS_P1 = 35U,
+    CFW_WOOT_CMD_GET_RGB_COLORS_P2 = 36U,
+    CFW_WOOT_CMD_RELOAD_PROFILE = 38U,
+    CFW_WOOT_CMD_GET_KB_PROFILE_BASE = 39U,
     CFW_WOOT_CMD_START_GAMEPAD_DETECTION = 45U,
     CFW_WOOT_CMD_STOP_GAMEPAD_DETECTION = 46U,
+    CFW_WOOT_CMD_GET_PER_KEY_ACTUATION = 49U,
+    CFW_WOOT_CMD_GET_RGB_PROFILE_CORE = 50U,
+    CFW_WOOT_CMD_GET_GLOBAL_SETTINGS = 51U,
+    CFW_WOOT_CMD_GET_AKC_PROFILE = 52U,
+    CFW_WOOT_CMD_SAVE_AKC_PROFILE = 53U,
+    CFW_WOOT_CMD_GET_LEGACY_RT_PROFILE = 54U,
+    CFW_WOOT_CMD_GET_PROFILE_METADATA = 55U,
+    CFW_WOOT_CMD_GET_FULL_RT_PROFILE = 61U,
+    CFW_WOOT_CMD_GET_SENSOR_CONFIG = 62U,
+    CFW_WOOT_CMD_GET_SAVE_TRACKER = 72U,
+    CFW_WOOT_CMD_GET_HEARTBEAT_STATUS = 73U,
 
-    /* 本韌體自定義擴充指令區（0xA0..0xB0，完全避開 Wootility 官方指令區 0..88） */
+    /* 本韌體自定義擴充指令區（0xA0..0xB3，完全避開 Wootility 官方指令區 0..88） */
     CFW_WOOT_CMD_GET_ACTIVE_PROFILE = 0xA0U,
     CFW_WOOT_CMD_ACTIVATE_PROFILE = 0xA1U,
     CFW_WOOT_CMD_SAVE_CONFIG = 0xA2U,
@@ -99,7 +118,7 @@ typedef struct {
     uint32_t usb_kb_tx_cnt; /* 累計送出鍵盤報表數 */
 } cfw_perf_stats_t;
 
-#define CFW_WOOT_CMD_LOG_CAP 14U
+#define CFW_WOOT_CMD_LOG_CAP 13U
 
 typedef struct {
     uint8_t cmd;
@@ -144,9 +163,14 @@ void cfw_woot_bind_diagnostics(cfw_woot_ctx_t *ctx, const uint16_t *raw_adc,
 /* 透過 Wooting 60HE (v2) (row, col) 反查 FUN60 Pro 邏輯鍵索引（無對應時回傳 0xFF） */
 uint8_t cfw_woot_matrix_to_key(uint8_t row, uint8_t col);
 
-/* 處理來自 Wootility 的 Feature / Output 請求並組裝帶 Report ID 的回應報表 */
+/* 處理來自 Wootility 的 Feature Report 請求並組裝帶 Report ID 的回應報表 */
 cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req, size_t req_len,
                                          uint8_t *resp, size_t resp_cap, size_t *resp_len);
+
+/* 處理來自 Wootility 的 Output Report 寫入報表（獨立指令空間：0x11 Base / 0x15 Act / 0x16 RGB / 0x17 Global / 0x1D RT） */
+cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8_t *report,
+                                                size_t report_len, uint8_t *resp, size_t resp_cap,
+                                                size_t *resp_len);
 
 /* 建構 Wooting Analog SDK 64-byte 按鍵類比深度報表（Interface 4） */
 size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],

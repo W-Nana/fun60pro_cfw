@@ -24,8 +24,11 @@ static volatile bool g_analog_tx_busy = false;
 static uint8_t g_ctrl_report_buf[3];
 
 static uint8_t g_ep0_rx_buf[64];
-static uint8_t g_ch_out_buf[64];
-static uint8_t g_ch_reply_buf[64];
+static uint8_t g_ch_out_pkt[64];
+static uint8_t g_ch_out_accum[512];
+static size_t g_ch_out_accum_len = 0U;
+static size_t g_ch_out_expected_len = 0U;
+static uint8_t g_ch_reply_buf[512];
 static size_t g_ch_reply_len = 0U;
 static volatile bool g_ch_reply_pending = false;
 
@@ -140,7 +143,9 @@ static usb_sts_type class_init(void *udev) {
     g_analog_tx_busy = false;
     g_ch_reply_pending = false;
 
-    usbd_ept_recv(pudev, CFW_USB_EP_CHANNEL_OUT, g_ch_out_buf, sizeof(g_ch_out_buf));
+    g_ch_out_accum_len = 0U;
+    g_ch_out_expected_len = 0U;
+    usbd_ept_recv(pudev, CFW_USB_EP_CHANNEL_OUT, g_ch_out_pkt, sizeof(g_ch_out_pkt));
     return USB_OK;
 }
 
@@ -277,12 +282,58 @@ static usb_sts_type class_in(void *udev, uint8_t ept_num) {
     return USB_OK;
 }
 
+static size_t channel_report_total_len(uint8_t report_id) {
+    switch (report_id) {
+    case 1U:
+        return 33U;
+    case 2U:
+        return 63U;
+    case 3U:
+        return 255U;
+    case 4U:
+        return 511U;
+    default:
+        return 0U;
+    }
+}
+
+static void dispatch_woot_output(const uint8_t *report, size_t report_len) {
+    if (g_woot_ctx == NULL) {
+        return;
+    }
+    size_t out_len = 0U;
+    if (cfw_woot_handle_output_packet(g_woot_ctx, report, report_len, g_ch_reply_buf,
+                                      sizeof(g_ch_reply_buf), &out_len) == CFW_WOOT_OK &&
+        out_len > 0U) {
+        g_ch_reply_len = out_len;
+        g_ch_reply_pending = true;
+    }
+}
+
 static usb_sts_type class_out(void *udev, uint8_t ept_num) {
     usbd_core_type *pudev = (usbd_core_type *)udev;
     if ((ept_num & 0x7FU) == (CFW_USB_EP_CHANNEL_OUT & 0x7FU)) {
         uint32_t rx_len = usbd_get_recv_len(pudev, CFW_USB_EP_CHANNEL_OUT);
-        dispatch_woot_request(g_ch_out_buf, (size_t)rx_len);
-        usbd_ept_recv(pudev, CFW_USB_EP_CHANNEL_OUT, g_ch_out_buf, sizeof(g_ch_out_buf));
+        if (rx_len > 0U) {
+            if (g_ch_out_accum_len == 0U) {
+                size_t expected = channel_report_total_len(g_ch_out_pkt[0]);
+                if (expected == 0U || expected > sizeof(g_ch_out_accum)) {
+                    expected = (size_t)rx_len;
+                }
+                g_ch_out_expected_len = expected;
+            }
+            size_t space = sizeof(g_ch_out_accum) - g_ch_out_accum_len;
+            size_t copy_len = ((size_t)rx_len < space) ? (size_t)rx_len : space;
+            memcpy(&g_ch_out_accum[g_ch_out_accum_len], g_ch_out_pkt, copy_len);
+            g_ch_out_accum_len += copy_len;
+
+            if (g_ch_out_accum_len >= g_ch_out_expected_len || rx_len < sizeof(g_ch_out_pkt)) {
+                dispatch_woot_output(g_ch_out_accum, g_ch_out_accum_len);
+                g_ch_out_accum_len = 0U;
+                g_ch_out_expected_len = 0U;
+            }
+        }
+        usbd_ept_recv(pudev, CFW_USB_EP_CHANNEL_OUT, g_ch_out_pkt, sizeof(g_ch_out_pkt));
     }
     return USB_OK;
 }

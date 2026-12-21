@@ -34,7 +34,7 @@ static void test_woot_handshake_serial_and_update_mode(void) {
     CFW_ASSERT_EQ_UINT(1U, resp[5]);
     CFW_ASSERT_EQ_UINT(0xA5U, resp[7]);
 
-    /* Version (cmd=1) -> 60HE v2 相容 v2.11.0 */
+    /* Version (cmd=1) -> 60HE v2 相容 v2.13.0 */
     const uint8_t ver_req[7] = {
         CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_VERSION, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, ver_req, sizeof(ver_req), resp,
@@ -42,7 +42,7 @@ static void test_woot_handshake_serial_and_update_mode(void) {
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
     CFW_ASSERT_EQ_UINT(3U, resp[5]);
     CFW_ASSERT_EQ_UINT(2U, resp[7]);
-    CFW_ASSERT_EQ_UINT(11U, resp[8]);
+    CFW_ASSERT_EQ_UINT(13U, resp[8]);
 
     /* Serial MCU UID (cmd=3, selector=1) */
     const uint8_t ser_req[7] = {
@@ -278,6 +278,50 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(86U, resp[11]); /* peak_scan_us */
     CFW_ASSERT_EQ_UINT(2U, resp[19]);  /* scan_frames */
     CFW_ASSERT_EQ_UINT(1U, resp[29]);  /* tachyon_mode */
+
+    /* Wootility V5 ARM 初始化讀取指令（0x0B / 0x27 / 0x32 / 0x33 / 0x37 / 0x3D / 0x3E / 0x48）全數 SUCCESS */
+    const uint8_t v5_cmds[] = {0x0BU, 0x27U, 0x31U, 0x32U, 0x33U,
+                               0x34U, 0x37U, 0x3DU, 0x3EU, 0x48U};
+    for (size_t i = 0U; i < sizeof(v5_cmds); ++i) {
+        const uint8_t q[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, v5_cmds[i], 0U, 0U, 0U, 0U};
+        CFW_ASSERT_EQ_INT(
+            CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, q, sizeof(q), resp, sizeof(resp), &resp_len));
+        CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    }
+
+    /* Output Report 0x11 寫入 KeyboardProfile.KBase：設 actuation=17613(0.30mm)、RT=on、Tachyon=on */
+    const uint8_t out_kbase[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x11U,
+        0x01U,
+        0x09U,
+        0x00U,
+        0x08U,
+        0xCDU,
+        0x89U,
+        0x01U, /* field 1: 17613 (0.30mm) */
+        0x18U,
+        0x01U, /* field 3: rt_enable = 1 */
+        0x28U,
+        0x01U, /* field 5: tachyon = 1 */
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_kbase, sizeof(out_kbase),
+                                                                 resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(30U, cfg.profiles[0].hall[0].actuation_cmm);
+    CFW_ASSERT_TRUE(cfg.profiles[0].hall[0].rapid_trigger_enable);
+    CFW_ASSERT_EQ_UINT(1U, cfg.tachyon_mode);
+    CFW_ASSERT_TRUE(ctx.save_requested);
+
+    /* GetCmdLog (0xB3) 應穩定回傳 <= 63 bytes 且不溢位 */
+    const uint8_t log_req[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_CMD_LOG, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, log_req, sizeof(log_req), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_TRUE(resp_len <= 63U);
+    CFW_ASSERT_TRUE(resp[7] > 0U);
 }
 
 int main(void) {
