@@ -48,6 +48,19 @@ static void test_deadzone_and_auto_calibration(void) {
     CFW_ASSERT_TRUE(cfw_hall_process_sample(&state, &cal, 1500U, &cfg, 1600U, 16U));
     CFW_ASSERT_EQ_UINT(1500U, cal.bottom_adc);
     CFW_ASSERT_EQ_UINT(255U, state.analog_u8);
+
+    /* 物理霍爾反平方線性化補償：ADC 下降約 32% 時應對應約 2.00 mm 中間行程 */
+    cfw_hall_calibration_t cal2;
+    cfw_hall_key_state_t st2;
+    cfw_hall_cal_init(&cal2, true);
+    cfw_hall_state_init(&st2);
+    cfw_hall_cal_seed_baseline(&cal2, 2200U, 1000U, 400U);
+    cfg.top_deadzone_cmm = 10U;
+    cfg.bottom_deadzone_cmm = 20U;
+    cfg.actuation_cmm = 200U;
+    /* 下降 320 / 1000 (32%) 應跨過 2.00 mm 觸發點（未線性化前僅 1.28 mm） */
+    CFW_ASSERT_TRUE(cfw_hall_process_sample(&st2, &cal2, 1880U, &cfg, 1000U, 16U));
+    CFW_ASSERT_TRUE(st2.travel_cmm >= 200U && st2.travel_cmm <= 235U);
 }
 
 static void test_fixed_actuation_with_hysteresis(void) {

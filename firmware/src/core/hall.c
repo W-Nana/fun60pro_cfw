@@ -417,6 +417,40 @@ bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
     return cfw_hall_update_with_curve(state, travel_cmm, cfg, NULL);
 }
 
+/*
+ * 物理磁偶極反平方霍爾線性化查表（d0=5.0 mm, L=4.0 mm，17 點步距 25 cmm）：
+ * 補償霍爾磁軸前段磁通變化較平緩、後段陡降之物理非線性，使 0.1..4.0 mm 皆貼合真實鍵程。
+ */
+static const uint16_t k_hall_linearize_lut[17] = {
+    0U,   57U,  105U, 145U, 179U, 210U, 237U, 260U, 282U,
+    301U, 319U, 335U, 350U, 364U, 377U, 389U, 400U,
+};
+
+static uint16_t linearize_hall_travel(uint16_t raw_cmm, uint16_t full_travel_cmm) {
+    if (raw_cmm == 0U || full_travel_cmm == 0U) {
+        return 0U;
+    }
+    if (raw_cmm >= full_travel_cmm) {
+        return full_travel_cmm;
+    }
+    /* 將任意滿行程歸一化至 0..400 cmm 查表並分段線性插值（400 mm 為常數快路徑） */
+    uint32_t norm = (full_travel_cmm == 400U)
+                        ? (uint32_t)raw_cmm
+                        : (((uint32_t)raw_cmm * 400U) / (uint32_t)full_travel_cmm);
+    uint32_t idx = norm / 25U;
+    if (idx >= 16U) {
+        return full_travel_cmm;
+    }
+    uint32_t rem = norm - idx * 25U;
+    uint32_t y0 = k_hall_linearize_lut[idx];
+    uint32_t y1 = k_hall_linearize_lut[idx + 1U];
+    uint32_t lin = y0 + (((y1 - y0) * rem) / 25U);
+    if (full_travel_cmm != 400U) {
+        lin = (lin * (uint32_t)full_travel_cmm) / 400U;
+    }
+    return (lin > full_travel_cmm) ? full_travel_cmm : (uint16_t)lin;
+}
+
 bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,
                                 uint16_t raw_adc, const cfw_hall_config_t *cfg,
                                 const cfw_analog_curve_t *curve, uint16_t assumed_span,
@@ -430,7 +464,8 @@ bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state, cfw_hall_calibratio
         cfw_hall_cal_refresh_cache(cal, cfg->full_travel_cmm);
     }
     uint16_t raw_travel = cfw_hall_adc_to_travel_cmm(sample, cal, cfg->full_travel_cmm);
-    uint16_t effective = cfw_hall_apply_deadzone(raw_travel, cfg);
+    uint16_t phys_travel = linearize_hall_travel(raw_travel, cfg->full_travel_cmm);
+    uint16_t effective = cfw_hall_apply_deadzone(phys_travel, cfg);
     /* Linear 預設曲線直接走零除法快速路徑 */
     const cfw_analog_curve_t *eff_curve =
         (cfg->curve_id == (uint8_t)CFW_CURVE_LINEAR) ? NULL : curve;
