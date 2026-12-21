@@ -47,7 +47,13 @@ jobs:
             firmware/include/cfw/*.h \
             firmware/src/core/*.c \
             firmware/src/main.c \
+            firmware/src/bsp/bsp.h \
+            firmware/src/bsp/bsp_system.c \
+            firmware/src/bsp/bsp_keyscan.c \
+            firmware/src/bsp/bsp_rgb.c \
+            firmware/src/bsp/bsp_usb.c \
             firmware/src/bsp/startup.c \
+            firmware/src/bsp/safe_probe.c \
             firmware/tests/*.c \
             firmware/tests/*.h
 

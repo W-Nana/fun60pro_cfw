@@ -51,13 +51,28 @@ uv run ruff check
 
 ### 3. 建置 AT32F405 ARM 韌體映像檔
 
-先確認本機已安裝 `arm-none-eabi-gcc`，並下載 Artery 官方 BSP：
+本專案同時支援 **Clang + LLD**（免安裝 `arm-none-eabi-gcc`）與 **ARM GNU Toolchain**：
 
 ```bash
 uv run fun60pro fetch-bsp
+
+# 使用本機 Clang + LLD 建置完整韌體
+cmake --preset arm-fun60pro-clang-release
+cmake --build --preset arm-fun60pro-clang-release
+uv run fun60pro verify-image build/arm-fun60pro-clang-release/firmware/fun60pro_cfw_fun60pro.bin
+
+# 或使用 arm-none-eabi-gcc 建置
 cmake --preset arm-fun60pro-release
 cmake --build --preset arm-fun60pro-release
 uv run fun60pro verify-image build/arm-fun60pro-release/firmware/fun60pro_cfw_fun60pro.bin
+```
+
+### 4. 實機探測、純唯讀備份與還原
+
+```bash
+uv run fun60pro probe                                  # 純唯讀探測鍵盤 dev_id 與韌體版本
+uv run fun60pro backup-config                          # 純唯讀備份所有板載配置至 backups/
+uv run fun60pro restore-config backups/<file>.json --arm  # 還原配置並自動比對 0 差異
 ```
 
 ## 技術文件

@@ -17,14 +17,14 @@
 - **Vendor ID**：`0x31E3`（Wooting）
 - **Product ID**：模擬 60HE+ 對應產品族（`0x1320` / `0x1321` / `0x1322`，依類比手把模式決定）
 
-## 2. 軟體分層實作規劃
+## 2. 軟體分層實作現況
 
-所有 Wootility 封包解析皆置於 `firmware/src/core/wootility.c`，完全不依賴 USB 硬體暫存器：
+所有 Wootility 封包解析與五介面複合 USB 描述子皆置於硬體無關核心層（`firmware/src/core/wootility.c`、`firmware/src/core/usb_desc.c`），已透過主機端 `test_wootility` 完整驗證：
 
-1. **階段一（骨架已就緒）**：基礎魔術字檢核、指令分派框架與主機端單元測試。
-2. **階段二（裝置辨識與握手）**：實作裝置版本、序號、板型資訊、Active Profile 與設定檔讀取指令，讓 Wootility 成功進入設定畫面而不強制要求重刷原廠韌體。
-3. **階段三（核心設定項目同步）**：實作觸發點、Rapid Trigger、連續 RT、鍵位映射、RGB 燈效與 Flash 寫入指令。
-4. **階段四（即時監控與進階功能）**：實作感測器即時數值回報、DKS、Mod-Tap、SOCD 與類比輸出曲線。
+1. **已完成 — USB 五介面複合外觀（`0x31E3:0x1322`）**：Placeholder (`0xFF00`)、NKRO/Boot Keyboard、Wootility Config Channel (`0xFF55`，Report ID 1–6 多尺寸報表 + 7B Feature Report)、Controls、Analog SDK Key States (`0xFF53`)。
+2. **已完成 — 基礎握手與主機控制（Magic `0xD1 0xDA`）**：`Ping (0)`、`GetVersion (1)`、`EnterUpdateMode (2)`（安全退回原廠 `3151:502A` Bootloader，不擦除設定區）、`GetSerial (3)`（4 種 Selector）、`GetDeviceSettings (19)`、`Disable/EnableKeyReports (21/22)`、`Set/ResetKeyColor (30/31)`、`Enter/LeaveHostControl (32/33)`、`GamepadDetection (45/46)`。
+3. **已完成 — 核心調參與類比串流**：Profile 切換、每鍵磁軸觸發點／RT／連續 RT／死區讀寫、鍵位與 Mod-Tap/Toggle 綁定、SOCD (Snap Tap / Neutral / First Input) 配對、RGB 燈效設定、Flash 持久化觸發與 64-byte Analog SDK 即時深度報表。
+4. **後續實機對接調校**：於實機 USB High-Speed 列舉後實際連接 [wootility.io](https://wootility.io/)，依實機 WebHID 封包記錄補齊特定版本 Wootility 的進階二進位 Profile 區塊讀寫指令。
 
 ## 3. 注意事項
 
