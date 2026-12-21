@@ -7,9 +7,16 @@ from pathlib import Path
 
 import pytest
 
+from fun60pro_tools.backup import collect_readonly_backup, format_backup_summary
 from fun60pro_tools.gen_board import generate_board_files, load_board_config
 from fun60pro_tools.image_check import APP_MAX_SIZE, APP_ORIGIN, SRAM_END, verify_firmware_image
-from fun60pro_tools.probe import build_vendor_cmd_bit7, parse_get_infor, read_only_query
+from fun60pro_tools.probe import (
+    DetectedDevice,
+    build_vendor_cmd_bit7,
+    build_vendor_cmd_bit8,
+    parse_get_infor,
+    read_only_query,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -110,4 +117,44 @@ def test_probe_protocol_helpers(tmp_path: Path) -> None:
     # 寫入類指令（bit7=0，例如 0x7F ENTER_BOOTLOADER）必須被唯讀介面直接拒絕
     with pytest.raises(ValueError, match="僅允許 GET 唯讀指令"):
         read_only_query(tmp_path / "fake_hidraw", 0x7F, b"\x55\xaa\x55\xaa")
+
+    cmd8 = build_vendor_cmd_bit8(0x87)
+    assert len(cmd8) == 64
+    assert (sum(cmd8[:9]) & 0xFF) == 0xFF
+
+
+def test_collect_readonly_backup_uses_only_get_opcodes() -> None:
+    """確認備份流程全程只發送 GET_* 唯讀指令並正確解碼摘要。"""
+    seen_opcodes: list[int] = []
+
+    def fake_query(opcode: int, args: bytes, _bit8: bool) -> bytes:
+        assert (opcode & 0x80) != 0, f"不允許發送非 GET 指令: 0x{opcode:02X}"
+        seen_opcodes.append(opcode)
+        buf = bytearray(64)
+        buf[0] = opcode
+        if opcode == 0x8F:
+            buf[1:3] = (2304).to_bytes(2, "little")
+            buf[7], buf[8] = 0x09, 0x03
+        elif opcode == 0x87:
+            buf[1], buf[3], buf[5], buf[6], buf[7] = 1, 4, 255, 128, 0
+        elif opcode == 0xE5:
+            buf[0] = 0  # 0xE5 回應不含 opcode echo
+            if args[0] == 0x00 and args[2] == 0:
+                struct.pack_into("<H", buf, 0, 120)
+            elif args[0] == 0x07 and args[2] == 0:
+                buf[0] = 0x80  # Rapid Trigger
+        return bytes(buf)
+
+    dev = DetectedDevice(Path("/dev/hidraw4"), 0x3151, 0x502D, "normal", "MonsGeek Keyboard")
+    data = collect_readonly_backup(dev, fake_query)
+    assert data["readonly_capture"] is True
+    assert data["device"]["dev_id"] == 2304
+    assert data["device"]["fw_version"] == "v309"
+    assert 0xE5 in seen_opcodes
+    assert 0x8A in seen_opcodes
+
+    summary_text = format_backup_summary(data)
+    assert "dev_id=2304" in summary_text
+    assert "啟用 Rapid Trigger (0x80) 鍵位數" in summary_text
+
 

@@ -16,6 +16,9 @@
 /vendor/*
 !/vendor/README.md
 
+# 個人裝置配置備份與原廠韌體快取（嚴禁提交至 Git）
+/backups/
+
 # Python / uv 環境與快取
 /.venv/
 __pycache__/

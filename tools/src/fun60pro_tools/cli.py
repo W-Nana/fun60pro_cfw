@@ -6,8 +6,10 @@ import argparse
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
+from .backup import backup_device_to_file, format_backup_summary
 from .gen_board import generate_board_files
 from .image_check import verify_firmware_image
 from .probe import find_ry5088_devices, parse_get_infor, read_only_query
@@ -117,6 +119,28 @@ def _cmd_probe(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_backup_config(args: argparse.Namespace) -> int:
+    devices = [d for d in find_ry5088_devices() if d.mode == "normal"]
+    if not devices:
+        print(
+            "未偵測到處於正常模式的 RY5088 裝置（3151:502D / 5030）。",
+            file=sys.stderr,
+        )
+        return 1
+
+    device = devices[0]
+    output_path: Path | None = args.output
+    if output_path is None:
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
+        output_path = Path("backups") / f"fun60pro_backup_{stamp}.json"
+
+    print(f"正在對 {device.hidraw_path} ({device.vid:04X}:{device.pid:04X}) 執行純唯讀配置備份...")
+    data = backup_device_to_file(device, output_path)
+    print(format_backup_summary(data))
+    print(f"\n完整備份已儲存至：{output_path}（已由 .gitignore 排除，不會進入 Git 版控）")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """建立命令列參數解析器。"""
     parser = argparse.ArgumentParser(
@@ -149,6 +173,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_probe = sub.add_parser("probe", help="以純唯讀模式探測本機連接的 RY5088 鍵盤資訊")
     p_probe.set_defaults(func=_cmd_probe)
+
+    p_backup = sub.add_parser(
+        "backup-config",
+        help="以純唯讀 GET_* 指令完整備份目前鍵盤板載配置至 JSON 檔案",
+    )
+    p_backup.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="輸出 JSON 備份路徑（預設寫入 backups/fun60pro_backup_<timestamp>.json）",
+    )
+    p_backup.set_defaults(func=_cmd_backup_config)
 
     return parser
 

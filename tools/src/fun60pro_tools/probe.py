@@ -38,6 +38,16 @@ def build_vendor_cmd_bit7(opcode: int, args: bytes = b"") -> bytes:
     return bytes(payload)
 
 
+def build_vendor_cmd_bit8(opcode: int, args: bytes = b"") -> bytes:
+    """組裝 64-byte RY5088 LED 指令（Bit8 校驗和位於 byte 8）。"""
+    payload = bytearray(64)
+    payload[0] = opcode & 0xFF
+    for idx, val in enumerate(args[:7]):
+        payload[1 + idx] = val
+    payload[8] = (0xFF - (sum(payload[:8]) & 0xFF)) & 0xFF
+    return bytes(payload)
+
+
 def parse_get_infor(payload: bytes) -> tuple[int, str] | None:
     """解析 GET_INFOR (0x8F) 回應，回傳 (dev_id, version_str)。"""
     if len(payload) < 9 or payload[0] != 0x8F:
@@ -102,14 +112,24 @@ def find_ry5088_devices(sysfs_root: Path = Path("/sys/class/hidraw")) -> list[De
     return results
 
 
-def read_only_query(hidraw_path: Path, opcode: int, args: bytes = b"") -> bytes:
+def read_only_query(
+    hidraw_path: Path,
+    opcode: int,
+    args: bytes = b"",
+    *,
+    checksum_bit8: bool = False,
+    delay_s: float = 0.025,
+) -> bytes:
     """透過 HIDIOCSFEATURE + HIDIOCGFEATURE 執行單次唯讀指令查詢。"""
     if (opcode & 0x80) == 0:
         raise ValueError(
             f"安全防護：read_only_query 僅允許 GET 唯讀指令（bit7=1），收到 0x{opcode:02X}"
         )
 
-    frame = build_vendor_cmd_bit7(opcode, args)
+    if checksum_bit8:
+        frame = build_vendor_cmd_bit8(opcode, args)
+    else:
+        frame = build_vendor_cmd_bit7(opcode, args)
     tx = bytearray(65)
     tx[0] = 0x00
     tx[1:] = frame
@@ -117,7 +137,7 @@ def read_only_query(hidraw_path: Path, opcode: int, args: bytes = b"") -> bytes:
     fd = os.open(str(hidraw_path), os.O_RDWR)
     try:
         fcntl.ioctl(fd, _hidiocsfeature(len(tx)), tx)
-        time.sleep(0.03)
+        time.sleep(delay_s)
         rx = bytearray(65)
         rx[0] = 0x00
         fcntl.ioctl(fd, _hidiocgfeature(len(rx)), rx)
