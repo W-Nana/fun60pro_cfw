@@ -393,18 +393,24 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         }
     }
 
-    /* 步驟 4：計算 4 層活躍遮罩（Hold 層 + Toggle 層） */
+    /* 步驟 4：計算 4 層活躍遮罩（Hold 層 + Toggle 層 + Mod-Tap Hold Fn 層） */
     uint8_t active_layer_mask = rt->toggled_layer_mask;
     for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         bool curr = effective[i];
         bool rising = raw_pressed[i] && !rt->prev_raw[i];
         uint8_t base_kc = profile->keys[i].base_keycode;
+        uint8_t hold_kc = profile->keys[i].hold_keycode;
+        bool mt_holding = (profile->keys[i].mode == CFW_KEY_MODE_MOD_TAP &&
+                           rt->modtap_state[i] == MODTAP_HOLDING && curr);
         if (curr) {
-            if (base_kc == CFW_KEYCODE_FN1_HOLD) {
+            if (base_kc == CFW_KEYCODE_FN1_HOLD ||
+                (mt_holding && hold_kc == CFW_KEYCODE_FN1_HOLD)) {
                 active_layer_mask |= (1U << 1);
-            } else if (base_kc == CFW_KEYCODE_FN2_HOLD) {
+            } else if (base_kc == CFW_KEYCODE_FN2_HOLD ||
+                       (mt_holding && hold_kc == CFW_KEYCODE_FN2_HOLD)) {
                 active_layer_mask |= (1U << 2);
-            } else if (base_kc == CFW_KEYCODE_FN3_HOLD) {
+            } else if (base_kc == CFW_KEYCODE_FN3_HOLD ||
+                       (mt_holding && hold_kc == CFW_KEYCODE_FN3_HOLD)) {
                 active_layer_mask |= (1U << 3);
             }
         }

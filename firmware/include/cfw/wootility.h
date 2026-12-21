@@ -168,6 +168,13 @@ typedef struct {
     cfw_woot_cmd_log_entry_t cmd_log[CFW_WOOT_CMD_LOG_CAP];
     uint8_t cmd_log_count;
     uint32_t save_tracker; /* Profile 存檔版本計數器（初始 1，避免誤觸首次開箱導覽） */
+    /* 每組 Profile 的全域基準與每鍵覆寫遮罩（避免 OUT 0x11 洗掉 OUT 0x15/0x1D 的每鍵設定） */
+    uint16_t global_act_cmm[CFW_MAX_PROFILES];
+    uint16_t global_rt_press_cmm[CFW_MAX_PROFILES];
+    uint16_t global_rt_release_cmm[CFW_MAX_PROFILES];
+    bool global_rt_enable[CFW_MAX_PROFILES];
+    uint64_t per_key_act_mask[CFW_MAX_PROFILES];
+    uint64_t per_key_rt_mask[CFW_MAX_PROFILES];
     bool config_dirty;
     bool save_requested;
     bool enter_bootloader_requested;

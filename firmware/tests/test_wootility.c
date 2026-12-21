@@ -34,7 +34,7 @@ static void test_woot_handshake_serial_and_update_mode(void) {
     CFW_ASSERT_EQ_UINT(1U, resp[5]);
     CFW_ASSERT_EQ_UINT(0xA5U, resp[7]);
 
-    /* Version (cmd=1) -> 60HE v2 相容 v2.13.0 */
+    /* Version (cmd=1) -> 現行 v2.14.2（屏蔽官方更新提示） */
     const uint8_t ver_req[7] = {
         CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_VERSION, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, ver_req, sizeof(ver_req), resp,
@@ -42,7 +42,8 @@ static void test_woot_handshake_serial_and_update_mode(void) {
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
     CFW_ASSERT_EQ_UINT(3U, resp[5]);
     CFW_ASSERT_EQ_UINT(2U, resp[7]);
-    CFW_ASSERT_EQ_UINT(13U, resp[8]);
+    CFW_ASSERT_EQ_UINT(14U, resp[8]);
+    CFW_ASSERT_EQ_UINT(2U, resp[9]);
 
     /* Serial MCU UID (cmd=3, selector=1) */
     const uint8_t ser_req[7] = {
@@ -372,7 +373,63 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(0x0AU, big_resp[7]);
     CFW_ASSERT_EQ_UINT((uint8_t)(big_resp[5] - 2U), big_resp[8]);
 
-    /* Output Report 0x11 寫入 profiles.KeyboardProfile { base = KBase }：0.30mm、RT=on、Tachyon=on */
+    /* 驗證 Fn1 鍵（key 58: row=5, col=11）透過 Keymap 讀寫仍保留 CFW_KEYCODE_FN1_HOLD */
+    CFW_ASSERT_EQ_UINT(0xE7U, out_km[10U + 5U * 18U + 4U + 11U]);
+    CFW_ASSERT_EQ_UINT(CFW_KEYCODE_FN1_HOLD, cfg.profiles[0].keymap.keys[58].base_keycode);
+
+    /* 測試 OUT 0x15 每鍵觸發點：W 鍵 (row=2, col=2 -> keyIndex=0x42) 設 0.20mm (raw=17203=0x4333)
+     * entry = (0x4333 << 16) | 0x42 = 0x43330042 */
+    const uint8_t out_act[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x15U,
+        0x01U, /* save=1, profile=0 */
+        0x08U,
+        0x00U,
+        0x22U,
+        0x06U, /* field 4 (partialEncoded), len=6 */
+        0x08U,
+        0xC2U,
+        0x80U,
+        0xCCU,
+        0x99U,
+        0x04U, /* field 1 varint = 0x43330042 */
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_act, sizeof(out_act),
+                                                                 resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(20U, cfg.profiles[0].hall[16].actuation_cmm);
+    CFW_ASSERT_EQ_UINT(5U, cfg.profiles[0].hall[16].release_cmm);
+
+    /* 測試 OUT 0x1D 每鍵 Rapid Trigger：W 鍵 (0x42) 啟用 RT press=0.15mm(16998) + continuous=1 */
+    const uint8_t out_rt[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x1DU,
+        0x01U, /* save=1, profile=0 */
+        0x0CU,
+        0x00U,
+        0x0AU,
+        0x0AU, /* groups[0] len=10 */
+        0x08U,
+        0x42U, /* keys = [0x42 (W)] */
+        0x12U,
+        0x06U, /* config len=6 */
+        0x08U,
+        0xE6U,
+        0x84U,
+        0x01U, /* primarySensitivity = 16998 (0.15mm) */
+        0x18U,
+        0x01U, /* continuousMode = true */
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_rt, sizeof(out_rt), resp,
+                                                                 sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(cfg.profiles[0].hall[16].rapid_trigger_enable);
+    CFW_ASSERT_EQ_UINT(15U, cfg.profiles[0].hall[16].rt_press_cmm);
+    CFW_ASSERT_TRUE(cfg.profiles[0].hall[16].continuous_rt);
+
+    /* 隨後 OUT 0x11 寫入全域 KBase（0.30mm、全域 RT=off）絕不可洗掉 W 鍵的每鍵觸發點與 RT！ */
     const uint8_t out_kbase[] = {
         1U,
         CFW_WOOT_MAGIC_0,
@@ -388,16 +445,87 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
         0x89U,
         0x01U, /* field 1: 17613 (0.30mm) */
         0x18U,
-        0x01U, /* field 3: rt_enable = 1 */
+        0x00U, /* field 3: global rt_enable = 0 */
         0x28U,
         0x01U, /* field 5: tachyon = 1 */
     };
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_kbase, sizeof(out_kbase),
                                                                  resp, sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(30U, cfg.profiles[0].hall[0].actuation_cmm);
-    CFW_ASSERT_TRUE(cfg.profiles[0].hall[0].rapid_trigger_enable);
+    CFW_ASSERT_EQ_UINT(20U, cfg.profiles[0].hall[16].actuation_cmm); /* W 鍵保留 0.20mm */
+    CFW_ASSERT_TRUE(cfg.profiles[0].hall[16].rapid_trigger_enable);  /* W 鍵保留 RT=on */
     CFW_ASSERT_EQ_UINT(1U, cfg.tachyon_mode);
     CFW_ASSERT_TRUE(ctx.save_requested);
+
+    /* 驗證 cmd=49 與 cmd=61 皆可讀回剛設好的每鍵觸發點與 RT */
+    const uint8_t get_act[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 49U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_act, sizeof(get_act), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_TRUE(big_resp[5] > 0U);
+
+    const uint8_t get_rt[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 61U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_rt, sizeof(get_rt), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_TRUE(big_resp[5] > 0U);
+
+    /* 測試 OUT 0x18 寫入 AKC：A(key 29, idx=0x61) 與 D(key 31, idx=0x63) 設為 SOCD LastInput(4)
+     * 以及 Caps(key 28, idx=0x60) 設為 Mod-Tap (Tap=Esc 0x26, Hold=Fn1 0xE7, 180ms) */
+    const uint8_t out_akc[] = {
+        2U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x18U,
+        0x01U, /* save=1, profile=0 */
+        0x1CU,
+        0x00U,
+        /* item 0: SOCD (field 5) keyIndex=0x61(A), secondaryKey=0x63(D), socd=4(LastInput) */
+        0x0AU,
+        0x08U,
+        0x2AU,
+        0x04U,
+        0x08U,
+        0x63U,
+        0x10U,
+        0x04U,
+        0x40U,
+        0x61U,
+        /* item 1: ModTap (field 2) keyIndex=0x60(Caps), tap=0x26(Esc), hold=0xE7(Fn1), dur=180 */
+        0x0AU,
+        0x0CU,
+        0x12U,
+        0x08U,
+        0x08U,
+        0x26U,
+        0x10U,
+        0xE7U,
+        0x01U,
+        0x18U,
+        0xB4U,
+        0x01U,
+        0x40U,
+        0x60U,
+        /* startPoint=0, totalItems=2 */
+        0x10U,
+        0x00U,
+        0x18U,
+        0x02U,
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_akc, sizeof(out_akc),
+                                                                 resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, cfg.profiles[0].keymap.socd_pair_count);
+    CFW_ASSERT_EQ_UINT(29U, cfg.profiles[0].keymap.socd_pairs[0].key_a);
+    CFW_ASSERT_EQ_UINT(31U, cfg.profiles[0].keymap.socd_pairs[0].key_b);
+    CFW_ASSERT_EQ_INT(CFW_SOCD_LAST_INPUT, cfg.profiles[0].keymap.socd_pairs[0].mode);
+    CFW_ASSERT_EQ_INT(CFW_KEY_MODE_MOD_TAP, cfg.profiles[0].keymap.keys[28].mode);
+    CFW_ASSERT_EQ_UINT(0x29U, cfg.profiles[0].keymap.keys[28].base_keycode);
+    CFW_ASSERT_EQ_UINT(CFW_KEYCODE_FN1_HOLD, cfg.profiles[0].keymap.keys[28].hold_keycode);
+    CFW_ASSERT_EQ_UINT(180U, cfg.profiles[0].keymap.keys[28].hold_delay_ms);
+
+    /* 驗證 cmd=52 (getAKCProfile) 讀回 2 筆 AKC 項目 */
+    const uint8_t get_akc[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 52U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_akc, sizeof(get_akc), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_TRUE(big_resp[5] > 10U);
 
     /* GetCmdLog (0xB3) 應穩定回傳 <= 63 bytes 且不溢位 */
     const uint8_t log_req[7] = {
