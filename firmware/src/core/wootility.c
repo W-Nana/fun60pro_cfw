@@ -1528,8 +1528,8 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_KEYMAP_LAYER: {
-        /* a0=profileIdx, a1=layer(0..3)；超過 4 層回空 payload 讓 getKeymapLayers 正常終止 */
-        if (a1 >= 4U) {
+        /* Wootility optionalProfile ($t): a0=profileIdx, a1=namespace, a2=layer(0..3) */
+        if (a2 >= 4U) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
         cfw_user_profile_t *prof = select_user_profile(ctx, a0);
@@ -1541,11 +1541,11 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
                 uint8_t c = CFW_BOARD_WOOTING_COL[k];
                 if (r < 6U && c < 14U) {
                     uint8_t kc = 0U;
-                    if (a1 == 0U) {
+                    if (a2 == 0U) {
                         kc = hid_to_woot_key(prof->keymap.keys[k].base_keycode, false);
-                    } else if (a1 == 1U) {
+                    } else if (a2 == 1U) {
                         kc = hid_to_woot_key(prof->keymap.keys[k].fn_keycode, false);
-                    } else if (a1 == 2U) {
+                    } else if (a2 == 2U) {
                         kc = hid_to_woot_key(prof->keymap.keys[k].fn2_keycode, false);
                     } else {
                         kc = hid_to_woot_key(prof->keymap.keys[k].fn3_keycode, false);
@@ -1745,10 +1745,11 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_AKC_PROFILE: {
+        /* Wootility optionalProfile ($t): a0=profileIdx, a1=namespace, a2=startPoint */
         cfw_user_profile_t *prof = select_user_profile(ctx, a0);
         uint8_t pb[384];
         size_t pos =
-            pb_encode_akc_profile((prof != NULL) ? &prof->keymap : NULL, a1, pb, sizeof(pb));
+            pb_encode_akc_profile((prof != NULL) ? &prof->keymap : NULL, a2, pb, sizeof(pb));
         if (pos == 0U) {
             const uint8_t empty_akc[4] = {0x10U, 0x00U, 0x18U, 0x00U};
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, empty_akc, sizeof(empty_akc), resp,

@@ -305,7 +305,7 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(1U, big_resp[5]);
     CFW_ASSERT_EQ_UINT(0U, big_resp[7]);
 
-    /* Keymap Layer (cmd=48, layer 0) 應回傳 6x14 Protobuf (108 bytes)，Esc(HID 0x29)->Woot 0x26 */
+    /* Keymap Layer (cmd=48, a0=prof 0, a1=ns 0, a2=layer 0/1) */
     const uint8_t km_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 48U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, km_req, sizeof(km_req), big_resp,
                                                           sizeof(big_resp), &resp_len));
@@ -313,6 +313,12 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(108U, big_resp[5]);
     /* row 0 佔 18 bytes (offset 7..24)，row 1 標頭 4 bytes (0x0A 0x10 0x0A 0x0E) 後第一個值即 Esc */
     CFW_ASSERT_EQ_UINT(0x26U, big_resp[7U + 18U + 4U]);
+
+    /* Layer 1 (a2=1): W (row=2, col=2) 應為 Up Arrow (HID 0x52 -> Woot 0x4F) */
+    const uint8_t km_l1[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 48U, 0U, 0U, 1U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, km_l1, sizeof(km_l1), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0x4FU, big_resp[7U + 2U * 18U + 4U + 2U]);
 
     /* Keyboard Colors (cmd=74) 應回傳 6x14x2 = 168 bytes RGB565 */
     const uint8_t kc_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 74U, 0U, 0U, 0U, 0U};
