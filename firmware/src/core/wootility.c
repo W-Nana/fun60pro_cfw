@@ -1609,6 +1609,14 @@ static cfw_user_profile_t *select_user_profile(cfw_woot_ctx_t *ctx, uint8_t prof
     return &ctx->config->profiles[prof_idx];
 }
 
+static cfw_user_profile_t *select_user_profile_ns(cfw_woot_ctx_t *ctx, uint8_t prof_idx,
+                                                  uint8_t prof_ns) {
+    if (prof_ns != 0U) {
+        return NULL;
+    }
+    return select_user_profile(ctx, prof_idx);
+}
+
 static cfw_woot_status_t encode_reply(uint8_t cmd, cfw_woot_wire_status_t status,
                                       const uint8_t *payload, size_t payload_len, uint8_t *resp,
                                       size_t resp_cap, size_t *resp_len) {
@@ -1886,7 +1894,10 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     case CFW_WOOT_CMD_GET_RGB_COLORS_P1:
     case CFW_WOOT_CMD_GET_RGB_COLORS_P2: {
         /* profiles.PartialColors：P1 回傳 rows 0..2，P2 回傳 rows 3..5（各 3×14 RGB565） */
-        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        cfw_user_profile_t *prof = select_user_profile_ns(ctx, a0, a1);
+        if (prof == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
         uint8_t start_row = (cmd == CFW_WOOT_CMD_GET_RGB_COLORS_P1) ? 0U : 3U;
         uint8_t pb[200];
         size_t pos = pb_encode_rgb_half(pb, sizeof(pb), prof, start_row);
@@ -1894,6 +1905,9 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_KB_PROFILE_BASE: {
+        if (a1 != 0U) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
         /* profiles.KeyboardProfile { KBase base = 1; }
          * KBase: 1=actuation, 2=digital(1), 3=rt_en, 4=rt_sens, 5=tachyon_en,
          *        6=tick(1), 7=strict(0), 8=rt_rel, 9=tachyon_mode */
@@ -1928,6 +1942,9 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_PER_KEY_ACTUATION: {
+        if (a1 != 0U) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
         uint8_t pidx = normalize_prof_idx(ctx, a0);
         uint8_t pb[384];
         size_t pos = pb_encode_actuation_profile(ctx, pidx, pb, sizeof(pb));
@@ -1936,6 +1953,9 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_FULL_RT_PROFILE: {
+        if (a1 != 0U) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
         uint8_t pidx = normalize_prof_idx(ctx, a0);
         uint8_t pb[384];
         size_t pos = pb_encode_full_rt_profile(ctx, pidx, pb, sizeof(pb));
@@ -1945,7 +1965,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_GAMEPAD_MAPPING: {
         /* profiles.GamepadMapping { KeyPropertyProfile mapping = 1; bool override = 2; } */
-        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        cfw_user_profile_t *prof = select_user_profile_ns(ctx, a0, a1);
         if (prof == NULL) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
@@ -1985,7 +2005,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_GAMEPAD_PROFILE: {
         /* profiles.GamepadProfile { AnalogCurvePoints mainCurve = 1; AnalogAngles angles = 2; } */
-        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        cfw_user_profile_t *prof = select_user_profile_ns(ctx, a0, a1);
         if (prof == NULL) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
@@ -2125,7 +2145,10 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_RGB_PROFILE_CORE: {
         /* RgbProfileCore: field 1 = Base { 1=brightness, 2..5=指示燈色 RGB565 }, field 4 = effectsV2 */
-        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        cfw_user_profile_t *prof = select_user_profile_ns(ctx, a0, a1);
+        if (prof == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
         uint32_t bright = (prof != NULL) ? (uint32_t)prof->rgb.brightness : 180U;
         uint32_t caps_c = (prof != NULL) ? (uint32_t)prof->rgb.caps_color_565 : 0xFFFFU;
         uint32_t fn_c = (prof != NULL) ? (uint32_t)prof->rgb.fn_lock_color_565 : 0xFFFFU;
@@ -2161,10 +2184,12 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_AKC_PROFILE: {
         /* Wootility optionalProfile ($t): a0=profileIdx, a1=namespace, a2=startPoint */
-        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        cfw_user_profile_t *prof = select_user_profile_ns(ctx, a0, a1);
+        if (prof == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
         uint8_t pb[384];
-        size_t pos =
-            pb_encode_akc_profile((prof != NULL) ? &prof->keymap : NULL, a2, pb, sizeof(pb));
+        size_t pos = pb_encode_akc_profile(&prof->keymap, a2, pb, sizeof(pb));
         if (pos == 0U) {
             const uint8_t empty_akc[4] = {0x10U, 0x00U, 0x18U, 0x00U};
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, empty_akc, sizeof(empty_akc), resp,
@@ -2174,6 +2199,9 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_PROFILE_METADATA: {
+        if (a1 != 0U) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
         cfw_user_profile_t *prof = select_user_profile(ctx, a0);
         if (prof != NULL && prof->meta_len > 0U && prof->meta_len <= CFW_PROFILE_META_MAX) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, prof->meta_pb, prof->meta_len, resp,
