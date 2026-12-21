@@ -351,14 +351,14 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_SENSOR_CONFIG: {
-        /* SensorConfigProfile Protobuf: field 2 (base switch) = 1, field 3 (version) = 1 */
-        const uint8_t sc[4] = {0x10U, 0x01U, 0x18U, 0x01U};
+        /* 實測 Wootility 讀 byte[0] 作為 Profile Save Tracker 數量（設 4 對應 4 組板載 Profile） */
+        const uint8_t sc[4] = {CFW_MAX_PROFILES, 0x00U, 0x00U, 0x00U};
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, sc, sizeof(sc), resp, resp_cap, resp_len);
     }
 
     case CFW_WOOT_CMD_GET_V2_EXT_CONFIG: {
-        /* 60HE v2 開箱設定／佈局狀態（field 1 = 1 表示已完成標準 6.25u ANSI 配置） */
-        const uint8_t v2_cfg[2] = {0x08U, 0x01U};
+        /* 60HE v2 開箱配置狀態（1 byte：0x01 = 已完成標準 6.25u 配置；2 bytes 會報 Invalid response length） */
+        const uint8_t v2_cfg[1] = {0x01U};
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, v2_cfg, sizeof(v2_cfg), resp, resp_cap,
                             resp_len);
     }
