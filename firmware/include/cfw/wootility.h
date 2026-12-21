@@ -77,6 +77,7 @@ typedef enum {
     CFW_WOOT_CMD_GET_SENSOR_CONFIG = 62U,
     CFW_WOOT_CMD_GET_SAVE_TRACKER = 72U,
     CFW_WOOT_CMD_GET_HEARTBEAT_STATUS = 73U,
+    CFW_WOOT_CMD_INIT_STATUS_79 = 79U,
     CFW_WOOT_CMD_GET_V2_EXT_CONFIG = 81U,
 
     /* 本韌體自定義擴充指令區（0xA0..0xB3，完全避開 Wootility 官方指令區 0..88） */

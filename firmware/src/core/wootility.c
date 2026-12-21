@@ -345,8 +345,9 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     case CFW_WOOT_CMD_GET_PER_KEY_ACTUATION:
     case CFW_WOOT_CMD_GET_LEGACY_RT_PROFILE:
     case CFW_WOOT_CMD_GET_FULL_RT_PROFILE:
-    case CFW_WOOT_CMD_GET_HEARTBEAT_STATUS: {
-        /* 合法空 Protobuf3 訊息（無每鍵覆寫 / 心跳狀態） */
+    case CFW_WOOT_CMD_GET_HEARTBEAT_STATUS:
+    case CFW_WOOT_CMD_INIT_STATUS_79: {
+        /* 合法空 Protobuf3 訊息（無每鍵覆寫 / 心跳與初始化狀態） */
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
