@@ -362,27 +362,41 @@ def _cmd_flash_cfw(args: argparse.Namespace) -> int:
 
 
 def _cmd_woot_log(args: argparse.Namespace) -> int:
-    """讀取自定義韌體記錄的最近 Wootility 官方區 (0..88) 指令序列，供連線除錯。"""
+    """分頁讀取自定義韌體記錄的 Wootility 官方區 (0..88) 指令序列（最多 48 筆）。"""
     woot = find_woot_device()
     if woot is None or woot.channel_hidraw is None:
         print("錯誤：未偵測到運行中的 Wooting 60HE v2 自定義韌體。", file=sys.stderr)
         return 1
-    clear_flag = 1 if args.clear else 0
-    raw = woot_send_feature_and_read(woot.channel_hidraw, 0xB3, bytes([clear_flag]))
-    parsed = parse_woot_reply(raw)
-    if parsed is None or parsed[1] != 0x88 or not parsed[2]:
-        print(f"讀取失敗：raw={raw!r}", file=sys.stderr)
-        return 1
-    payload = parsed[2]
-    count = payload[0]
-    print(f"Wootility 指令紀錄（共 {count} 筆，clear={bool(clear_flag)}）：")
-    for i in range(count):
-        off = 1 + i * 4
-        if off + 4 > len(payload):
+    entries: list[tuple[int, int, int, int]] = []
+    offset = 0
+    total = 0
+    while True:
+        raw = woot_send_feature_and_read(woot.channel_hidraw, 0xB3, bytes([0, offset]))
+        parsed = parse_woot_reply(raw)
+        if parsed is None or parsed[1] != 0x88 or len(parsed[2]) < 2:
+            print(f"讀取失敗：raw={raw!r}", file=sys.stderr)
+            return 1
+        payload = parsed[2]
+        total = payload[0]
+        page_cnt = payload[1]
+        for i in range(page_cnt):
+            off = 2 + i * 4
+            if off + 4 <= len(payload):
+                entries.append(
+                    (payload[off], payload[off + 1], payload[off + 2], payload[off + 3])
+                )
+        offset += page_cnt
+        if page_cnt == 0 or offset >= total:
             break
-        c, a0, a1, st = payload[off : off + 4]
+    if args.clear:
+        _ = woot_send_feature_and_read(woot.channel_hidraw, 0xB3, bytes([1, 0]))
+    print(f"Wootility 指令紀錄（共 {total} 筆，clear={bool(args.clear)}）：")
+    for idx, (c, a0, a1, st) in enumerate(entries):
+        kind = "OUT" if (c & 0x80) else "FEA"
+        cid = c & 0x7F
         print(
-            f"  [{i:02d}] cmd={c:3d} (0x{c:02X}) a0=0x{a0:02X} a1=0x{a1:02X} -> status=0x{st:02X}"
+            f"  [{idx:02d}] {kind} cmd={cid:3d} (0x{cid:02X}) a0=0x{a0:02X} a1=0x{a1:02X}"
+            f" -> status=0x{st:02X}"
         )
     return 0
 

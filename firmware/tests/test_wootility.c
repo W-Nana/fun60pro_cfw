@@ -279,9 +279,9 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(2U, resp[19]);  /* scan_frames */
     CFW_ASSERT_EQ_UINT(1U, resp[29]);  /* tachyon_mode */
 
-    /* Wootility V5 ARM 初始化讀取指令（0x0B / 0x27 / 0x32 / 0x33 / 0x37 / 0x3D / 0x3E / 0x48）全數 SUCCESS */
-    const uint8_t v5_cmds[] = {0x0BU, 0x27U, 0x31U, 0x32U, 0x33U,
-                               0x34U, 0x37U, 0x3DU, 0x3EU, 0x48U};
+    /* Wootility V5 ARM 初始化讀取指令（含 Command 62 與 Command 81）全數 SUCCESS */
+    const uint8_t v5_cmds[] = {0x0BU, 0x27U, 0x31U, 0x32U, 0x33U, 0x34U,
+                               0x37U, 0x3DU, 0x3EU, 0x48U, 0x51U};
     for (size_t i = 0U; i < sizeof(v5_cmds); ++i) {
         const uint8_t q[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, v5_cmds[i], 0U, 0U, 0U, 0U};
         CFW_ASSERT_EQ_INT(

@@ -50,7 +50,7 @@ static size_t pb_write_u32_field(uint8_t *dst, size_t pos, size_t cap, uint8_t f
 
 static size_t pb_write_bytes_field(uint8_t *dst, size_t pos, size_t cap, uint8_t field_num,
                                    const uint8_t *data, size_t len) {
-    pos = pb_write_varint(dst, pos, cap, (uint32_t)((field_num << 3) | 2U));
+    pos = pb_write_varint(dst, pos, cap, (((uint32_t)field_num) << 3) | 2U);
     pos = pb_write_varint(dst, pos, cap, (uint32_t)len);
     if (data != NULL && len > 0U && (pos + len) <= cap) {
         memcpy(&dst[pos], data, len);
@@ -105,15 +105,15 @@ static bool pb_skip_field(const uint8_t *src, size_t len, size_t *pos, uint8_t w
 
 /* Wootility V5 距離編碼：raw = 16384 + round(mm * 4096) = 16384 + (cmm * 4096 + 50) / 100 */
 static uint32_t cmm_to_woot_raw(uint16_t cmm) {
-    return 16384UL + (((uint32_t)cmm * 4096UL + 50UL) / 100UL);
+    return 16384U + (((uint32_t)cmm * 4096U + 50U) / 100U);
 }
 
 static uint16_t woot_raw_to_cmm(uint32_t raw) {
-    if (raw <= 16384UL) {
+    if (raw <= 16384U) {
         return 10U;
     }
-    uint32_t delta = raw - 16384UL;
-    uint32_t cmm = (delta * 100UL + 2048UL) >> 12;
+    uint32_t delta = raw - 16384U;
+    uint32_t cmm = (delta * 100U + 2048U) >> 12;
     if (cmm < 5U) {
         cmm = 5U;
     } else if (cmm > 400U) {
@@ -346,8 +346,9 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     case CFW_WOOT_CMD_GET_LEGACY_RT_PROFILE:
     case CFW_WOOT_CMD_GET_FULL_RT_PROFILE:
     case CFW_WOOT_CMD_GET_SENSOR_CONFIG:
-    case CFW_WOOT_CMD_GET_HEARTBEAT_STATUS: {
-        /* 合法空 Protobuf3 訊息（無每鍵覆寫 / 預設磁軸開關配置） */
+    case CFW_WOOT_CMD_GET_HEARTBEAT_STATUS:
+    case CFW_WOOT_CMD_GET_V2_EXT_CONFIG: {
+        /* 合法空 Protobuf3 訊息（無每鍵覆寫 / 預設磁軸與 60HE v2 擴充配置） */
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
@@ -814,23 +815,31 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_CMD_LOG: {
-        /* 回傳最近收到的非查詢指令紀錄：[count, (cmd, a0, a1, status) * count]（最多 14 筆 = 57B） */
-        uint8_t out[1U + CFW_WOOT_CMD_LOG_CAP * 4U];
-        uint8_t cnt = ctx->cmd_log_count;
-        if (cnt > CFW_WOOT_CMD_LOG_CAP) {
-            cnt = CFW_WOOT_CMD_LOG_CAP;
+        /* 分頁讀取指令紀錄：a0=clear(0/1), a1=offset；回傳 [total_count, page_cnt, entries...] */
+        uint8_t out[2U + CFW_WOOT_CMD_LOG_PAGE_SIZE * 4U];
+        uint8_t total = ctx->cmd_log_count;
+        if (total > CFW_WOOT_CMD_LOG_CAP) {
+            total = CFW_WOOT_CMD_LOG_CAP;
         }
-        out[0] = cnt;
-        for (uint8_t i = 0U; i < cnt; ++i) {
-            out[1U + i * 4U] = ctx->cmd_log[i].cmd;
-            out[2U + i * 4U] = ctx->cmd_log[i].a0;
-            out[3U + i * 4U] = ctx->cmd_log[i].a1;
-            out[4U + i * 4U] = ctx->cmd_log[i].status;
+        uint8_t offset = a1;
+        uint8_t page_cnt = 0U;
+        if (offset < total) {
+            uint8_t rem = (uint8_t)(total - offset);
+            page_cnt = (rem > CFW_WOOT_CMD_LOG_PAGE_SIZE) ? CFW_WOOT_CMD_LOG_PAGE_SIZE : rem;
+        }
+        out[0] = total;
+        out[1] = page_cnt;
+        for (uint8_t i = 0U; i < page_cnt; ++i) {
+            const cfw_woot_cmd_log_entry_t *e = &ctx->cmd_log[offset + i];
+            out[2U + i * 4U] = e->cmd;
+            out[3U + i * 4U] = e->a0;
+            out[4U + i * 4U] = e->a1;
+            out[5U + i * 4U] = e->status;
         }
         if (a0 == 1U) {
-            ctx->cmd_log_count = 0U; /* a0=1 時順便清除紀錄 */
+            ctx->cmd_log_count = 0U;
         }
-        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, (size_t)(1U + cnt * 4U), resp,
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, (size_t)(2U + page_cnt * 4U), resp,
                             resp_cap, resp_len);
     }
 

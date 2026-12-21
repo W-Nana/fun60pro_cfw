@@ -77,6 +77,7 @@ typedef enum {
     CFW_WOOT_CMD_GET_SENSOR_CONFIG = 62U,
     CFW_WOOT_CMD_GET_SAVE_TRACKER = 72U,
     CFW_WOOT_CMD_GET_HEARTBEAT_STATUS = 73U,
+    CFW_WOOT_CMD_GET_V2_EXT_CONFIG = 81U,
 
     /* 本韌體自定義擴充指令區（0xA0..0xB3，完全避開 Wootility 官方指令區 0..88） */
     CFW_WOOT_CMD_GET_ACTIVE_PROFILE = 0xA0U,
@@ -118,7 +119,8 @@ typedef struct {
     uint32_t usb_kb_tx_cnt; /* 累計送出鍵盤報表數 */
 } cfw_perf_stats_t;
 
-#define CFW_WOOT_CMD_LOG_CAP 13U
+#define CFW_WOOT_CMD_LOG_CAP 48U
+#define CFW_WOOT_CMD_LOG_PAGE_SIZE 13U
 
 typedef struct {
     uint8_t cmd;
