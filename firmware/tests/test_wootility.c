@@ -319,6 +319,19 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
                                                           sizeof(big_resp), &resp_len));
     CFW_ASSERT_EQ_UINT(168U, big_resp[5]);
 
+    /* SensorConfig (cmd=82) 與 SupportedSwitches (cmd=83) 必須回傳非空合法 Protobuf */
+    const uint8_t sc_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 82U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, sc_req, sizeof(sc_req), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(6U, big_resp[5]);
+    CFW_ASSERT_EQ_UINT(0x12U, big_resp[7]);
+
+    const uint8_t sw_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 83U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, sw_req, sizeof(sw_req), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(38U, big_resp[5]);
+    CFW_ASSERT_EQ_UINT(0x0AU, big_resp[7]);
+
     /* Output Report 0x14 寫入 Keymap Layer 0（把 Esc 改寫為 Woot 0x01='A' -> HID 0x04 寫回） */
     uint8_t out_km[1U + 8U + 108U];
     out_km[0] = 3U;

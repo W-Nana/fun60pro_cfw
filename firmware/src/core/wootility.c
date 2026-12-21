@@ -519,12 +519,47 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     case CFW_WOOT_CMD_GET_GLOBAL_LEDBAR_META:
     case CFW_WOOT_CMD_GET_HEARTBEAT_STATUS:
     case CFW_WOOT_CMD_INIT_STATUS_79:
-    case CFW_WOOT_CMD_GET_SENSOR_CONFIG_PROFILE:
-    case CFW_WOOT_CMD_GET_SUPPORTED_SWITCHES:
     case CFW_WOOT_CMD_GET_LINKED_PROFILE_ID:
     case CFW_WOOT_CMD_GET_LINKED_APP_PROFILES: {
         /* 合法空回傳（Protobuf3 預設或無客製化項目 / 無連結設定檔） */
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_SENSOR_CONFIG_PROFILE: {
+        /* profiles.SensorConfigProfile:
+         *   field 2 (base = profiles.Switch { oneof generic(1) = 0 (WootingLekkerV1V2) })
+         *   field 3 (switchPropertiesVersion = 1) */
+        const uint8_t sc_pb[6] = {0x12U, 0x02U, 0x08U, 0x00U, 0x18U, 0x01U};
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, sc_pb, sizeof(sc_pb), resp, resp_cap,
+                            resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_SUPPORTED_SWITCHES: {
+        /* profiles.SupportedSwitches:
+         *   field 1 (repeated SwitchProperties):
+         *     - WootingLekkerV1V2 (type=0, stepsPerMM=20, min=2[0.1mm], max=80[4.0mm], sort=0)
+         *     - GateronJade       (type=2, stepsPerMM=20, min=2[0.1mm], max=66[3.3mm], sort=1)
+         *     - GeonRawHE         (type=3, stepsPerMM=20, min=2[0.1mm], max=68[3.4mm], sort=2)
+         *   field 2 (totalItems = 3) */
+        static const uint8_t sw_table[3][5] = {
+            {0U, 20U, 2U, 80U, 0U},
+            {2U, 20U, 2U, 66U, 1U},
+            {3U, 20U, 2U, 68U, 2U},
+        };
+        uint8_t pb[48];
+        size_t pos = 0U;
+        for (uint32_t i = 0U; i < 3U; ++i) {
+            uint8_t item[12];
+            size_t ipos = 0U;
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 1U, sw_table[i][0]);
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 2U, sw_table[i][1]);
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 3U, sw_table[i][2]);
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 4U, sw_table[i][3]);
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 5U, sw_table[i][4]);
+            pos = pb_write_bytes_field(pb, pos, sizeof(pb), 1U, item, ipos);
+        }
+        pos = pb_write_u32_field(pb, pos, sizeof(pb), 2U, 3U);
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
     }
 
     case CFW_WOOT_CMD_GET_FLASH_CONNECTED: {
