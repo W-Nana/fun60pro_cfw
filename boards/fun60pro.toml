@@ -25,23 +25,23 @@ config_sector_addr = 0x08028000
 calibration_sector_addr = 0x08032000
 
 [usb]
-# 模擬 Wooting 60HE+（NoGamepad 模式）USB 識別資訊以支援 Wootility (wootility.io) 辨識與設定
+# 模擬 Wooting 60HE v2（NoGamepad 模式 0x1342）USB 識別資訊，支援真 8000 Hz HS 與 Wootility 設定
 vid = 0x31E3
-pid = 0x1322
-bcd_device = 0x0250
+pid = 0x1342
+bcd_device = 0x0260
 manufacturer = "Wooting"
-product = "Wooting 60HE+ (FUN60 Pro CFW)"
+product = "Wooting 60HE v2 (FUN60 Pro CFW)"
 serial_default = "A02B2401W001H00001"
-polling_rate_hz = 1000
+polling_rate_hz = 8000
 
 [matrix]
-# RY5088 60% 標準類比掃描矩陣：14 欄計數器 × 6 列多工器 = 84 掃描點（key = col*6 + row）
+# RY5088 60% 標準類比掃描矩陣：14 欄計數器 × 6 列多工器 = 84 掃描點（僅掃 61 有效鍵）
 cols = 14
 rows = 6
 key_count = 61
 adc_channel = 2
-settle_col_cycles = 200
-settle_mux_cycles = 40
+settle_col_cycles = 96
+settle_mux_cycles = 48
 fallback_key_site = 1       # Esc 位於 site 1（col=0, row=1），開機按住直接進 3151:502A Bootloader
 
 # 實機 dev_id=2304 驗證之 61 個有效掃描點位址（site = col*6 + row）

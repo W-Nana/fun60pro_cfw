@@ -10,7 +10,7 @@
   - Bootloader 模式 USB：`3151:502A`（Vendor HID Usage Page `0xFF01`）
   - AT32 ROM-DFU 最後防線 USB：`2E3C:DF11`（需硬體 BOOT0）
   - 實機 `dev_id`：`2304`（`0x0900`），原廠韌體版本：`v309`
-- **目標功能**：建立完全自定義開源韌體，並支援透過 **[Wootility](https://wootility.io/)** 進行設定。
+- **目標功能**：建立**低延遲、高效能**且**完全對齊 Wooting 60HE (v2)** 功能的開源韌體（真實 8000 Hz USB HS 回報率、>10 kHz 管線化磁軸掃描、Tachyon Mode、Rapid Trigger / 連續 RT、Rappy Snappy、SOCD / Snappy Tappy、4 點 DKS、Mod Tap、Toggle Key、Analog Response Curve、4 層 Fn、4 組 Profile、Per-Key RGB 與 [Wootility](https://wootility.io/) 協定相容）。
 
 ---
 

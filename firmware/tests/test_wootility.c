@@ -131,10 +131,10 @@ static void test_woot_usb_descriptors_integrity(void) {
     size_t dev_len = 0U;
     const uint8_t *dev = cfw_usb_get_device_desc(&dev_len);
     CFW_ASSERT_EQ_UINT(18U, dev_len);
-    CFW_ASSERT_EQ_UINT(0xE3U, dev[8]);  /* VID 0x31E3 LSB */
-    CFW_ASSERT_EQ_UINT(0x31U, dev[9]);  /* VID 0x31E3 MSB */
-    CFW_ASSERT_EQ_UINT(0x22U, dev[10]); /* PID 0x1322 LSB */
-    CFW_ASSERT_EQ_UINT(0x13U, dev[11]); /* PID 0x1322 MSB */
+    CFW_ASSERT_EQ_UINT((uint8_t)(CFW_USB_VID & 0xFFU), dev[8]);
+    CFW_ASSERT_EQ_UINT((uint8_t)((CFW_USB_VID >> 8) & 0xFFU), dev[9]);
+    CFW_ASSERT_EQ_UINT((uint8_t)(CFW_USB_PID & 0xFFU), dev[10]);
+    CFW_ASSERT_EQ_UINT((uint8_t)((CFW_USB_PID >> 8) & 0xFFU), dev[11]);
 
     size_t cfg_len = 0U;
     const uint8_t *cfg = cfw_usb_get_config_desc(&cfg_len);

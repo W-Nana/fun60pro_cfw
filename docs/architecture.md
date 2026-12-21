@@ -1,6 +1,16 @@
 # 系統架構設計
 
-本專案採用嚴格分層架構，將**硬體無關的核心邏輯**與**Artery AT32F405 硬體相依層**完全隔離，以兼顧高效能磁軸掃描與可重複驗證的軟體品質。
+本專案採用嚴格分層架構，將**硬體無關的核心邏輯**與**Artery AT32F405 硬體相依層**完全隔離，核心設計以**極致低延遲、高效能**與**完全對齊 Wooting 60HE (v2)** 為最高準則。
+
+## 效能與延遲預算（216 MHz Cortex-M4F + USB 2.0 HS）
+
+- **USB 回報率**：真實 **8000 Hz**（USB 2.0 High-Speed `bInterval = 1` = 125 µs 微幀），支援 1k / 2k / 4k / 8k 切換與 **Tachyon Mode**。
+- **全鍵掃描目標**：**< 100 µs（> 10 kHz 真實全矩陣掃描率）**：
+  - 循序推進欄計數器（全幀僅 1 次 Reset + 14 次單步 Clock）
+  - 依 `CFW_BOARD_COL_ROW_MASK[14]` 跳過 23 個無鍵空位，僅採樣 61 顆有效磁軸
+  - ADC1 @ 27 MHz（`ADC_DIV_8`，符合 AT32F405 28 MHz 規格上限）+ `ADC_SAMPLETIME_7_5`（0.74 µs/鍵）
+  - 零除法 Q16 定點磁軸換算與查表式 WS2812 編碼
+  - DWT `CYCCNT` 1 µs 週期計數器即時追蹤每幀掃描耗時與峰值延遲
 
 ## 分層架構總覽
 
@@ -8,22 +18,23 @@
 +-------------------------------------------------------------------+
 |                   主機設定端：Wootility (WebHID)                   |
 +-------------------------------------------------------------------+
-                                 | USB HID (Boot/NKRO + Config + Analog)
+                                 | USB 2.0 HS 8000 Hz (5-IF HID)
 +--------------------------------v----------------------------------+
 |                  協定與應用層（firmware/src/core）                  |
-|  - Wootility HID 協定派發 (wootility.c)                            |
-|  - 鍵位層、巨集、DKS / Mod-Tap / SOCD 狀態機（規劃中）               |
-|  - 磁軸行程正規化與 Rapid Trigger 引擎 (hall.c)                     |
-|  - RGB 燈效運算與設定檔持久化邏輯（依賴注入 flash_ops）               |
+|  - Wootility 60HE v2 HID 協定與效能遙測 (wootility.c)              |
+|  - 60HE v2 進階按鍵引擎：4 層 Fn / DKS / Rappy Snappy /            |
+|    SOCD (4 模式) / Mod-Tap / Toggle / Consumer (keymap.c)          |
+|  - 零除法 Q16 磁軸、低延遲濾波、Rapid Trigger 與 Analog Curve (hall.c) |
+|  - RGB 燈效、Tachyon 覆寫與 Flash CRC32 持久化 (rgb.c, storage.c)   |
 +-------------------------------------------------------------------+
                                  | 抽象介面（firmware/include/cfw/*.h）
 +--------------------------------v----------------------------------+
 |               硬體抽象與 BSP 層（firmware/src/bsp）                 |
-|  - AT32F405 時脈樹（12 MHz HEXT -> 216 MHz SYSCLK / 48 MHz USB）   |
-|  - USB OTG Device（FS / HS 8kHz）                                  |
-|  - ADC1 + 欄計數器／列多工器高速掃描                                |
-|  - SPI2 + DMA1 WS2812 RGB 驅動                                     |
-|  - EFC 內部 Flash 讀寫與擦除                                       |
+|  - AT32F405 216 MHz 時脈樹 + DWT 1 µs 週期計數器 + SysTick         |
+|  - USB OTGHS 480 Mbps 8 kHz（Boot/NKRO 自動切換 + IF3 Controls）    |
+|  - ADC1 27 MHz 循序欄推進跳空極速掃描                               |
+|  - SPI2 + DMA1 WS2812 RGB 非阻塞輸出                                |
+|  - EFC 內部 Flash 讀寫與安全紅線保護                                |
 +-------------------------------------------------------------------+
 ```
 

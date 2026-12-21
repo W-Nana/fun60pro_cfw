@@ -15,16 +15,19 @@
 | Interface 4 | Analog SDK 按鍵深度串流 | 供遊戲與 Wooting Analog SDK 讀取每鍵類比深度 |
 
 - **Vendor ID**：`0x31E3`（Wooting）
-- **Product ID**：模擬 60HE+ 對應產品族（`0x1320` / `0x1321` / `0x1322`，依類比手把模式決定）
+- **Product ID**：對齊 **Wooting 60HE v2** 產品族（`0x1340` Xbox / `0x1341` Classic / `0x1342` NoGamepad；預設 `0x1342`，支援 USB 2.0 High-Speed 真實 **8000 Hz**）
 
-## 2. 軟體分層實作現況
+## 2. 軟體分層實作規劃與現況
 
-所有 Wootility 封包解析與五介面複合 USB 描述子皆置於硬體無關核心層（`firmware/src/core/wootility.c`、`firmware/src/core/usb_desc.c`），已透過主機端 `test_wootility` 完整驗證：
+所有 Wootility 封包解析與五介面複合 USB 描述子皆置於硬體無關核心層（`firmware/src/core/wootility.c`、`firmware/src/core/usb_desc.c`），並透過主機端 `test_wootility` 完整驗證：
 
-1. **已完成 — USB 五介面複合外觀（`0x31E3:0x1322`）**：Placeholder (`0xFF00`)、NKRO/Boot Keyboard、Wootility Config Channel (`0xFF55`，Report ID 1–6 多尺寸報表 + 7B Feature Report)、Controls、Analog SDK Key States (`0xFF53`)。
-2. **已完成 — 基礎握手與主機控制（Magic `0xD1 0xDA`）**：`Ping (0)`、`GetVersion (1)`、`EnterUpdateMode (2)`（安全退回原廠 `3151:502A` Bootloader，不擦除設定區）、`GetSerial (3)`（4 種 Selector）、`GetDeviceSettings (19)`、`Disable/EnableKeyReports (21/22)`、`Set/ResetKeyColor (30/31)`、`Enter/LeaveHostControl (32/33)`、`GamepadDetection (45/46)`。
-3. **已完成 — 核心調參與類比串流**：Profile 切換、每鍵磁軸觸發點／RT／連續 RT／死區讀寫、鍵位與 Mod-Tap/Toggle 綁定、SOCD (Snap Tap / Neutral / First Input) 配對、RGB 燈效設定、Flash 持久化觸發與 64-byte Analog SDK 即時深度報表。
-4. **後續實機對接調校**：於實機 USB High-Speed 列舉後實際連接 [wootility.io](https://wootility.io/)，依實機 WebHID 封包記錄補齊特定版本 Wootility 的進階二進位 Profile 區塊讀寫指令。
+1. **USB 五介面複合外觀（`0x31E3:0x1342`，8000 Hz HS）**：Placeholder (`0xFF00`)、NKRO/Boot Keyboard (`bInterval=1` 125 µs)、Wootility Config Channel (`0xFF55`，Report ID 1–6 多尺寸報表 + 7B Feature Report)、Controls (IF3 多媒體與系統鍵)、Analog SDK Key States (`0xFF53`)。
+2. **基礎握手與主機控制（Magic `0xD1 0xDA`）**：`Ping (0)`、`GetVersion (1)`、`EnterUpdateMode (2)`（安全退回原廠 `3151:502A` Bootloader，不擦除設定區）、`GetSerial (3)`（4 種 Selector）、`GetDeviceSettings (19)`、`Disable/EnableKeyReports (21/22)`、`Set/ResetKeyColor (30/31)`、`Enter/LeaveHostControl (32/33)`、`GamepadDetection (45/46)`。
+3. **Wooting 60HE (v2) 全功能調參與效能遙測**：
+   - Profile 切換（4 組）、每鍵磁軸觸發點／RT／連續 RT／死區／類比曲線讀寫
+   - Tachyon Mode 開關與 1k/2k/4k/8k 回報率設定
+   - DKS 4 點動態鍵程、Rappy Snappy 雙鍵深度優先、SOCD 4 模式（含 Absolute Priority）、Mod-Tap、Toggle Key 與 4 層 Fn 綁定
+   - RGB 燈效設定、Flash 持久化與 64-byte Analog SDK 即時深度報表、即時 DWT 掃描延遲遙測（`GetPerfStats`）
 
 ## 3. 注意事項
 

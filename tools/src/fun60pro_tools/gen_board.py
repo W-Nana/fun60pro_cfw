@@ -168,8 +168,12 @@ def render_board_tables_header(config: dict[str, Any], source_name: str) -> str:
 
     # 反向索引：site (0..sites-1) -> key_index (0..key_count-1)，無鍵處填 0xFF
     site_to_key = [0xFF] * sites
+    cols = int(matrix["cols"])
+    rows = int(matrix["rows"])
+    col_row_mask = [0] * cols
     for key_idx, site in enumerate(active_sites):
         site_to_key[site] = key_idx
+        col_row_mask[site // rows] |= 1 << (site % rows)
 
     # 反向索引：key_index (0..key_count-1) -> chain_index (0..led_count-1)
     key_to_chain = [0xFF] * key_count
@@ -187,6 +191,11 @@ def render_board_tables_header(config: dict[str, Any], source_name: str) -> str:
         "#include <stdint.h>",
         "",
         "#define CFW_INVALID_INDEX 0xFFU",
+        "",
+        "/* 每欄有效列位元遮罩（bit r = 1 表示該欄第 r 列存在實體按鍵，供極速跳空掃描） */",
+        f"static const uint8_t CFW_BOARD_COL_ROW_MASK[{cols}] = {{",
+        _format_u8_array(col_row_mask),
+        "};",
         "",
         "/* 邏輯鍵索引 (0..CFW_MATRIX_KEY_COUNT-1) -> ADC 掃描點索引 (0..CFW_MATRIX_SITES-1) */",
         f"static const uint8_t CFW_BOARD_KEY_TO_SITE[{key_count}] = {{",

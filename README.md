@@ -1,15 +1,19 @@
 # fun60pro_cfw
 
-**MonsGeek FUN60 Pro（RongYuan RY5088 / Artery AT32F405）完全自定義開源韌體**，目標是完整支援透過 **[Wootility](https://wootility.io/)** 進行鍵位、觸發點、Rapid Trigger、進階按鍵與 RGB 燈效設定。
+**MonsGeek FUN60 Pro（RongYuan RY5088 / Artery AT32F405）低延遲高效能自定義開源韌體**，核心目標為**壓榨極致低延遲與效能**，並**完全對齊 Wooting 60HE (v2)** 的完整功能與 **[Wootility](https://wootility.io/)** 生態設定體驗。
 
-> **開發狀態**：已完成核心磁軸/鍵位/RGB/持久化引擎、Wooting 60HE+ 五介面 USB 描述子與 Wootility 協定相容層，並於實機（`dev_id=2304`, `v309`）通過 **USB 2.0 High-Speed 480 Mbps 列舉（`31E3:1322`）**、**Wootility 7 項協定握手**與 **原廠零差異安全回退** 閉環驗證。請勿在未確認手邊板子 `dev_id` 與備份原廠韌體及板載配置前任意刷寫實機。
+> **開發狀態**：已完成核心磁軸/鍵位/RGB/持久化引擎、Wooting 60HE v2 五介面 USB 2.0 HS 描述子（`31E3:1342`，8000 Hz）與 Wootility 協定相容層，並於實機（`dev_id=2304`, `v309`）通過 **USB 2.0 High-Speed 480 Mbps 列舉**、**Wootility 協定握手**與 **原廠零差異安全回退** 閉環驗證。請勿在未確認手邊板子 `dev_id` 與備份原廠韌體及板載配置前任意刷寫實機。
 
 ## 核心設計目標
 
+- **極致低延遲、高效能**：
+  - USB 2.0 High-Speed **真實 8000 Hz（125 µs 微幀）**回報率，搭配 **Tachyon Mode**（極速競技模式，關閉高開銷燈效刷幀鎖定最低延遲）。
+  - 循序欄推進 + `CFW_BOARD_COL_ROW_MASK` 僅掃 61 有效鍵 + 27 MHz ADC 7.5 週期採樣 + 零除法 Q16 磁軸引擎，全鍵掃描突破 **>10 kHz（< 100 µs）**並內建 DWT 1 µs 效能遙測。
+- **完全對齊 Wooting 60HE (v2) 功能**：
+  - 每鍵 0.01 mm 觸發點、Rapid Trigger / 連續 RT、4 點分段線性 **Analog Response Curve**、Wooting Analog SDK。
+  - 完整進階按鍵：**Rappy Snappy**、**SOCD / Snappy Tappy**（Last Input / Neutral / First Input / Absolute Priority）、**DKS（4 觸發點動態鍵程）**、**Mod Tap**（釋放觸發與 Permissive Hold）、**Toggle Key**、4 層 Fn、4 組板載 Profile、多媒體控制鍵（IF3）與 Per-Key RGB。
 - **安全不刷磚（App Slot 連結）**：保留原廠 `0x08000000`–`0x08004FFF` Bootloader 與 `0x08005000` Chip-ID 標頭，本韌體連結於 `0x08005200` App Slot，隨時可透過 DFU 還原原廠韌體。
-- **硬體無關核心 + 主機端高覆蓋測試**：磁軸行程換算、Rapid Trigger 狀態機、Wootility 協定解析與 Flash 持久化皆以純 C11 實作，不需 ARM 工具鏈即可在開發機上透過 `ctest` 秒級驗證。
-- **Wootility 原生設定體驗**：於 USB 裝置層實作與 Wooting 60HE+ 相容之 HID 介面與設定通道，讓 [wootility.io](https://wootility.io/) 直接識別與調校。
-- **設定檔驅動（Profile-Driven）**：透過 `boards/fun60pro.toml` 集中描述硬體參數，建置時自動產生 `cfw/board_config.h`。
+- **硬體無關核心 + 主機端高覆蓋測試**：磁軸行程換算、Rapid Trigger、DKS、Rappy Snappy、SOCD、Wootility 協定解析與 Flash 持久化皆以純 C11 實作，透過 `ctest` 秒級驗證。
 
 ## 專案目錄結構
 
