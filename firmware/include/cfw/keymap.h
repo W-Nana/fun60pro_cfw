@@ -76,6 +76,7 @@ extern "C" {
 #define CFW_DKS_FLAG_RELEASE_REL1 (1U << 2) /* 上行離開 rel1_cmm 觸發 */
 #define CFW_DKS_FLAG_RELEASE_REL2 (1U << 3) /* 上行離開 rel2_cmm 觸發 */
 #define CFW_DKS_FLAG_HOLD (1U << 4)         /* 1=區間持續按住，0=於勾選邊緣送出 Tap 脈衝 */
+#define CFW_DKS_FLAG_RAW_POINTS (1U << 5)   /* 1=使用 raw_points 4 點 2-bit 原生 Wootility 狀態機 */
 
 typedef enum {
     CFW_KEY_MODE_NORMAL = 0,
@@ -101,15 +102,17 @@ typedef struct {
 } cfw_socd_pair_t;
 
 typedef struct {
-    uint8_t key_a;          /* 邏輯鍵索引 A */
-    uint8_t key_b;          /* 邏輯鍵索引 B */
-    uint8_t hysteresis_cmm; /* 深度比較遲滯（cmm，避免抖動鬼畜切換） */
-    bool enabled;           /* 是否啟用此 Rappy Snappy 配對 */
+    uint8_t key_a;             /* 邏輯鍵索引 A */
+    uint8_t key_b;             /* 邏輯鍵索引 B */
+    uint8_t hysteresis_cmm;    /* 深度比較遲滯（cmm，避免抖動鬼畜切換） */
+    bool enabled;              /* 是否啟用此 Rappy Snappy 配對 */
+    cfw_socd_mode_t socd_mode; /* 附帶 SOCD 模式（深度相等或雙鍵壓底時仲裁） */
 } cfw_rappy_pair_t;
 
 typedef struct {
-    uint8_t keycode; /* 觸發時輸出的 USB HID 鍵碼 */
-    uint8_t flags;   /* CFW_DKS_FLAG_* 組合 */
+    uint8_t keycode;    /* 觸發時輸出的 USB HID 鍵碼 */
+    uint8_t flags;      /* CFW_DKS_FLAG_* 組合 */
+    uint8_t raw_points; /* 4×2-bit Wootility 動作點（0=HOLD, 1=DOWN, 2=UP, 3=SINGLE） */
 } cfw_dks_action_t;
 
 typedef struct {
@@ -148,7 +151,8 @@ typedef struct {
     uint32_t press_timestamp_ms[CFW_MATRIX_KEY_COUNT];
     uint8_t modtap_state[CFW_MATRIX_KEY_COUNT]; /* 0=idle, 1=pending, 2=holding, 3=tap_pulse */
     uint32_t modtap_pulse_until_ms[CFW_MATRIX_KEY_COUNT];
-    uint8_t dks_stage[CFW_MATRIX_KEY_COUNT]; /* 0=idle, 1=past_act1, 2=past_act2 */
+    uint8_t dks_stage[CFW_MATRIX_KEY_COUNT];     /* 0=idle, 1=past_act1, 2=past_act2 */
+    uint8_t dks_hold_mask[CFW_MATRIX_KEY_COUNT]; /* bit0..3: DKS 4 動作目前是否處於 DOWN 保持狀態 */
     uint32_t dks_pulse_until_ms[CFW_MATRIX_KEY_COUNT][CFW_DKS_ACTIONS_PER_SLOT];
     uint8_t socd_last_winner[CFW_MAX_SOCD_PAIRS];   /* 0=none, 1=A, 2=B */
     uint8_t rappy_last_winner[CFW_MAX_RAPPY_PAIRS]; /* 0=none, 1=A, 2=B */

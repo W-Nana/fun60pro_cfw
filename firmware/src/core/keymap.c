@@ -166,12 +166,54 @@ static void process_dks_key(cfw_keymap_runtime_t *rt, uint32_t key_idx, const cf
 
     for (uint32_t a = 0U; a < CFW_DKS_ACTIONS_PER_SLOT; ++a) {
         const cfw_dks_action_t *act = &slot->actions[a];
-        if (act->keycode == CFW_KEYCODE_TRANSPARENT || act->flags == 0U) {
+        if (act->keycode == CFW_KEYCODE_TRANSPARENT ||
+            (act->flags == 0U && act->raw_points == 0U)) {
             continue;
         }
 
         bool active = false;
-        if ((act->flags & CFW_DKS_FLAG_HOLD) != 0U) {
+        if ((act->flags & CFW_DKS_FLAG_RAW_POINTS) != 0U) {
+            /* Wootility 原生 4 點 2-bit 狀態機（0=不變, 1=DOWN, 2=UP, 3=SINGLE 脈衝） */
+            uint8_t pts[4] = {
+                (uint8_t)(act->raw_points & 0x03U),
+                (uint8_t)((act->raw_points >> 2) & 0x03U),
+                (uint8_t)((act->raw_points >> 4) & 0x03U),
+                (uint8_t)((act->raw_points >> 6) & 0x03U),
+            };
+            const uint8_t edge_bits[4] = {
+                CFW_DKS_FLAG_PRESS_ACT1,
+                CFW_DKS_FLAG_PRESS_ACT2,
+                CFW_DKS_FLAG_RELEASE_REL1,
+                CFW_DKS_FLAG_RELEASE_REL2,
+            };
+            uint8_t hbit = (uint8_t)(1U << a);
+            for (uint32_t p = 0U; p < 4U; ++p) {
+                if ((edge_mask & edge_bits[p]) == 0U) {
+                    continue;
+                }
+                if (pts[p] == 1U) {
+                    rt->dks_hold_mask[key_idx] |= hbit;
+                } else if (pts[p] == 2U) {
+                    rt->dks_hold_mask[key_idx] &= (uint8_t)(~hbit);
+                } else if (pts[p] == 3U) {
+                    rt->dks_pulse_until_ms[key_idx][a] = now_ms + pulse_ms;
+                }
+            }
+            /* 完全釋放回頂端時強制清除保持位元，避免卡鍵 */
+            if (stage == DKS_STAGE_IDLE) {
+                rt->dks_hold_mask[key_idx] &= (uint8_t)(~hbit);
+            }
+            if ((rt->dks_hold_mask[key_idx] & hbit) != 0U) {
+                active = true;
+            }
+            if (rt->dks_pulse_until_ms[key_idx][a] != 0UL) {
+                if ((int32_t)(rt->dks_pulse_until_ms[key_idx][a] - now_ms) > 0) {
+                    active = true;
+                } else {
+                    rt->dks_pulse_until_ms[key_idx][a] = 0UL;
+                }
+            }
+        } else if ((act->flags & CFW_DKS_FLAG_HOLD) != 0U) {
             /* Hold 模式：依勾選觸發點對應之區間決定持續按住 */
             bool hold_act1 = ((act->flags & CFW_DKS_FLAG_PRESS_ACT1) != 0U);
             bool hold_act2 = ((act->flags & CFW_DKS_FLAG_PRESS_ACT2) != 0U);
@@ -345,15 +387,36 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
                 uint16_t ta = travel_cmm[a];
                 uint16_t tb = travel_cmm[b];
                 uint16_t hyst = (uint16_t)rp->hysteresis_cmm;
+                bool a_edge = raw_pressed[a] && !rt->prev_raw[a];
+                bool b_edge = raw_pressed[b] && !rt->prev_raw[b];
+                bool neutral = false;
                 if (ta >= (uint16_t)(tb + hyst) && ta > tb) {
                     rt->rappy_last_winner[r] = 1U;
                 } else if (tb >= (uint16_t)(ta + hyst) && tb > ta) {
                     rt->rappy_last_winner[r] = 2U;
+                } else if (rp->socd_mode != CFW_SOCD_OFF) {
+                    /* 深度相同或雙雙壓底時，由附帶的 SOCD 模式裁決勝出者 */
+                    if (rp->socd_mode == CFW_SOCD_LAST_INPUT) {
+                        if (a_edge && !b_edge) {
+                            rt->rappy_last_winner[r] = 1U;
+                        } else if (b_edge && !a_edge) {
+                            rt->rappy_last_winner[r] = 2U;
+                        }
+                    } else if (rp->socd_mode == CFW_SOCD_NEUTRAL) {
+                        neutral = true;
+                    } else if (rp->socd_mode == CFW_SOCD_PRIORITY_A) {
+                        rt->rappy_last_winner[r] = 1U;
+                    } else if (rp->socd_mode == CFW_SOCD_PRIORITY_B) {
+                        rt->rappy_last_winner[r] = 2U;
+                    }
                 } else if (rt->rappy_last_winner[r] == 0U) {
                     rt->rappy_last_winner[r] = (ta >= tb) ? 1U : 2U;
                 }
 
-                if (rt->rappy_last_winner[r] == 1U) {
+                if (neutral) {
+                    effective[a] = false;
+                    effective[b] = false;
+                } else if (rt->rappy_last_winner[r] == 1U) {
                     effective[b] = false;
                 } else if (rt->rappy_last_winner[r] == 2U) {
                     effective[a] = false;
@@ -416,11 +479,23 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         }
     }
 
-    /* 步驟 4：計算 4 層活躍遮罩（Hold 層 + Toggle 層 + Mod-Tap Hold Fn 層） */
+    /* 步驟 4：計算 4 層活躍遮罩（先更新所有 Toggle 邊緣，再統一疊加 Hold 層與 Mod-Tap Hold 層） */
+    for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
+        bool rising = raw_pressed[i] && !rt->prev_raw[i];
+        uint8_t base_kc = profile->keys[i].base_keycode;
+        if (rising) {
+            if (base_kc == CFW_KEYCODE_FN1_TOGGLE) {
+                rt->toggled_layer_mask ^= (uint8_t)(1U << 1);
+            } else if (base_kc == CFW_KEYCODE_FN2_TOGGLE) {
+                rt->toggled_layer_mask ^= (uint8_t)(1U << 2);
+            } else if (base_kc == CFW_KEYCODE_FN3_TOGGLE) {
+                rt->toggled_layer_mask ^= (uint8_t)(1U << 3);
+            }
+        }
+    }
     uint8_t active_layer_mask = rt->toggled_layer_mask;
     for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         bool curr = effective[i];
-        bool rising = raw_pressed[i] && !rt->prev_raw[i];
         uint8_t base_kc = profile->keys[i].base_keycode;
         uint8_t hold_kc = profile->keys[i].hold_keycode;
         bool mt_holding = (profile->keys[i].mode == CFW_KEY_MODE_MOD_TAP &&
@@ -435,18 +510,6 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
             } else if (base_kc == CFW_KEYCODE_FN3_HOLD ||
                        (mt_holding && hold_kc == CFW_KEYCODE_FN3_HOLD)) {
                 active_layer_mask |= (1U << 3);
-            }
-        }
-        if (rising) {
-            if (base_kc == CFW_KEYCODE_FN1_TOGGLE) {
-                rt->toggled_layer_mask ^= (uint8_t)(1U << 1);
-                active_layer_mask = rt->toggled_layer_mask;
-            } else if (base_kc == CFW_KEYCODE_FN2_TOGGLE) {
-                rt->toggled_layer_mask ^= (uint8_t)(1U << 2);
-                active_layer_mask = rt->toggled_layer_mask;
-            } else if (base_kc == CFW_KEYCODE_FN3_TOGGLE) {
-                rt->toggled_layer_mask ^= (uint8_t)(1U << 3);
-                active_layer_mask = rt->toggled_layer_mask;
             }
         }
     }
@@ -472,17 +535,19 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
     for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         const cfw_key_binding_t *bind = &profile->keys[i];
 
-        /* DKS 4 觸發點模式（僅在 Base 層且提供實體深度時執行） */
-        if (bind->mode == CFW_KEY_MODE_DKS && travel_cmm != NULL && active_layer_mask == 0U &&
-            bind->dks_slot < CFW_MAX_DKS_SLOTS) {
+        /* DKS 4 觸發點模式（Base 層或已進行中之 DKS 必須完成釋放，避免切層卡鍵） */
+        if (bind->mode == CFW_KEY_MODE_DKS && travel_cmm != NULL &&
+            bind->dks_slot < CFW_MAX_DKS_SLOTS &&
+            (active_layer_mask == 0U || rt->dks_stage[i] != DKS_STAGE_IDLE ||
+             rt->dks_hold_mask[i] != 0U)) {
             process_dks_key(rt, i, &profile->dks_slots[bind->dks_slot], travel_cmm[i], now_ms,
                             boot_report, nkro_report, &boot_idx, &boot_overflow, &consumer);
             continue;
         }
 
-        /* Mod-Tap 完整狀態機（Permissive Hold + 超時切換 Hold + 短按釋放 Tap 脈衝） */
+        /* Mod-Tap 完整狀態機（非 IDLE 時即使處於 Fn 層仍須完成釋放，杜絕 Hold=Fn 鎖死） */
         if (bind->mode == CFW_KEY_MODE_MOD_TAP && bind->hold_keycode != CFW_KEYCODE_TRANSPARENT &&
-            active_layer_mask == 0U) {
+            (active_layer_mask == 0U || rt->modtap_state[i] != MODTAP_IDLE)) {
             uint8_t st = rt->modtap_state[i];
             any_other_rising_edge =
                 (rising_edge_count > 1U) || (rising_edge_count == 1U && first_rising_idx != i);

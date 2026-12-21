@@ -947,8 +947,26 @@ static void reset_profile_akc(cfw_keymap_profile_t *km) {
     km->rappy_pair_count = 0U;
 }
 
-static void pb_decode_akc_item(cfw_keymap_profile_t *km, uint8_t *next_dks_slot, const uint8_t *pb,
+static uint8_t dks_pack_raw_points(const uint8_t bmp[4], uint8_t action_idx) {
+    uint8_t shift = (uint8_t)(action_idx * 2U);
+    uint8_t p0 = (uint8_t)((bmp[0] >> shift) & 0x03U);
+    uint8_t p1 = (uint8_t)((bmp[1] >> shift) & 0x03U);
+    uint8_t p2 = (uint8_t)((bmp[2] >> shift) & 0x03U);
+    uint8_t p3 = (uint8_t)((bmp[3] >> shift) & 0x03U);
+    return (uint8_t)(p0 | (p1 << 2) | (p2 << 4) | (p3 << 6));
+}
+
+static void dks_unpack_raw_points(uint8_t raw_points, uint8_t action_idx, uint8_t bmp[4]) {
+    uint8_t shift = (uint8_t)(action_idx * 2U);
+    bmp[0] |= (uint8_t)((raw_points & 0x03U) << shift);
+    bmp[1] |= (uint8_t)(((raw_points >> 2) & 0x03U) << shift);
+    bmp[2] |= (uint8_t)(((raw_points >> 4) & 0x03U) << shift);
+    bmp[3] |= (uint8_t)(((raw_points >> 6) & 0x03U) << shift);
+}
+
+static void pb_decode_akc_item(cfw_user_profile_t *prof, uint8_t *next_dks_slot, const uint8_t *pb,
                                size_t pb_len) {
+    cfw_keymap_profile_t *km = &prof->keymap;
     uint32_t key_index = 0xFFU;
     uint8_t akc_kind = 0U;
     const uint8_t *sub_ptr = NULL;
@@ -990,10 +1008,14 @@ static void pb_decode_akc_item(cfw_keymap_profile_t *km, uint8_t *next_dks_slot,
         }
         uint8_t slot_idx = (*next_dks_slot)++;
         cfw_dks_slot_t *slot = &km->dks_slots[slot_idx];
-        slot->act1_cmm = 150U;
+        uint16_t key_act = prof->hall[k].actuation_cmm;
+        if (key_act < 20U || key_act > 350U) {
+            key_act = 150U;
+        }
+        slot->act1_cmm = key_act;
         slot->act2_cmm = 360U;
         slot->rel1_cmm = 320U;
-        slot->rel2_cmm = 100U;
+        slot->rel2_cmm = (key_act > 20U) ? (uint16_t)(key_act - 20U) : 5U;
         slot->tap_duration_ms = 20U;
         uint8_t keys_raw[4] = {0U, 0U, 0U, 0U};
         uint8_t bmp_raw[4] = {0U, 0U, 0U, 0U};
@@ -1025,7 +1047,9 @@ static void pb_decode_akc_item(cfw_keymap_profile_t *km, uint8_t *next_dks_slot,
         }
         for (uint8_t a = 0U; a < CFW_DKS_ACTIONS_PER_SLOT; ++a) {
             slot->actions[a].keycode = woot_key_to_hid(keys_raw[a]);
-            slot->actions[a].flags = dks_points_to_flags(bmp_raw, a);
+            slot->actions[a].raw_points = dks_pack_raw_points(bmp_raw, a);
+            slot->actions[a].flags =
+                (uint8_t)(dks_points_to_flags(bmp_raw, a) | CFW_DKS_FLAG_RAW_POINTS);
         }
         km->keys[k].mode = CFW_KEY_MODE_DKS;
         km->keys[k].dks_slot = slot_idx;
@@ -1103,17 +1127,16 @@ static void pb_decode_akc_item(cfw_keymap_profile_t *km, uint8_t *next_dks_slot,
         }
         uint8_t k2 = woot_key_index_to_key(sec_ki);
         if (k2 < CFW_MATRIX_KEY_COUNT && k2 != k) {
+            cfw_socd_mode_t sm = woot_socd_to_cfw(socd_type);
             if (akc_kind == 4U && km->rappy_pair_count < CFW_MAX_RAPPY_PAIRS) {
                 cfw_rappy_pair_t *rp = &km->rappy_pairs[km->rappy_pair_count++];
                 rp->key_a = k;
                 rp->key_b = k2;
                 rp->hysteresis_cmm = 5U;
                 rp->enabled = true;
-            }
-            /* Rappy Snappy (4) 亦可同時附帶 SOCD (field 2 != 0)，一併註冊為 SOCD 配對 */
-            cfw_socd_mode_t sm = woot_socd_to_cfw(socd_type);
-            if ((akc_kind == 5U || akc_kind == 4U) && sm != CFW_SOCD_OFF &&
-                km->socd_pair_count < CFW_MAX_SOCD_PAIRS) {
+                rp->socd_mode = sm; /* 附帶 SOCD 直接由 Rappy Snappy 內建仲裁，不拆成兩筆重複項目 */
+            } else if (akc_kind == 5U && sm != CFW_SOCD_OFF &&
+                       km->socd_pair_count < CFW_MAX_SOCD_PAIRS) {
                 cfw_socd_pair_t *spair = &km->socd_pairs[km->socd_pair_count++];
                 spair->key_a = k;
                 spair->key_b = k2;
@@ -1123,10 +1146,11 @@ static void pb_decode_akc_item(cfw_keymap_profile_t *km, uint8_t *next_dks_slot,
     }
 }
 
-static void pb_decode_akc_profile(cfw_keymap_profile_t *km, const uint8_t *pb, size_t pb_len) {
-    if (km == NULL) {
+static void pb_decode_akc_profile(cfw_user_profile_t *prof, const uint8_t *pb, size_t pb_len) {
+    if (prof == NULL) {
         return;
     }
+    cfw_keymap_profile_t *km = &prof->keymap;
     if (pb == NULL || pb_len == 0U) {
         reset_profile_akc(km);
         return;
@@ -1167,7 +1191,7 @@ static void pb_decode_akc_profile(cfw_keymap_profile_t *km, const uint8_t *pb, s
             if (!pb_read_varint(pb, pb_len, &pos, &ilen) || pos + ilen > pb_len) {
                 break;
             }
-            pb_decode_akc_item(km, &next_dks_slot, &pb[pos], (size_t)ilen);
+            pb_decode_akc_item(prof, &next_dks_slot, &pb[pos], (size_t)ilen);
             pos += ilen;
         } else if (!pb_skip_field(pb, pb_len, &pos, (uint8_t)(tag & 0x07U))) {
             break;
@@ -1218,7 +1242,11 @@ static size_t pb_encode_akc_profile(const cfw_keymap_profile_t *km, uint8_t star
                 uint8_t bmp_raw[4] = {0U, 0U, 0U, 0U};
                 for (uint8_t a = 0U; a < 4U; ++a) {
                     keys_raw[a] = hid_to_woot_key(sl->actions[a].keycode, false);
-                    dks_flags_to_points(sl->actions[a].flags, a, bmp_raw);
+                    if ((sl->actions[a].flags & CFW_DKS_FLAG_RAW_POINTS) != 0U) {
+                        dks_unpack_raw_points(sl->actions[a].raw_points, a, bmp_raw);
+                    } else {
+                        dks_flags_to_points(sl->actions[a].flags, a, bmp_raw);
+                    }
                 }
                 uint8_t dks_pb[24];
                 size_t dpos = 0U;
@@ -1260,7 +1288,8 @@ static size_t pb_encode_akc_profile(const cfw_keymap_profile_t *km, uint8_t star
             size_t rpos = 0U;
             rpos = pb_write_u32_field(rp_pb, rpos, sizeof(rp_pb), 1U,
                                       key_to_woot_key_index(km->rappy_pairs[r].key_b));
-            rpos = pb_write_u32_field(rp_pb, rpos, sizeof(rp_pb), 2U, 0U);
+            rpos = pb_write_u32_field(rp_pb, rpos, sizeof(rp_pb), 2U,
+                                      cfw_socd_to_woot(km->rappy_pairs[r].socd_mode));
             uint8_t item_pb[24];
             size_t ipos = 0U;
             ipos = pb_write_bytes_field(item_pb, ipos, sizeof(item_pb), 4U, rp_pb, rpos);
@@ -2363,6 +2392,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         prof->keymap.rappy_pairs[a0].key_b = a2;
         prof->keymap.rappy_pairs[a0].enabled = ((a3 & 0x80U) != 0U);
         prof->keymap.rappy_pairs[a0].hysteresis_cmm = (uint8_t)(a3 & 0x7FU);
+        prof->keymap.rappy_pairs[a0].socd_mode = CFW_SOCD_OFF;
         if (a0 >= prof->keymap.rappy_pair_count) {
             prof->keymap.rappy_pair_count = (uint8_t)(a0 + 1U);
         }
@@ -2386,6 +2416,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         for (uint32_t i = 0U; i < CFW_DKS_ACTIONS_PER_SLOT; ++i) {
             slot->actions[i].keycode = ext[6U + i * 2U];
             slot->actions[i].flags = ext[7U + i * 2U];
+            slot->actions[i].raw_points = 0U;
         }
         ctx->config_dirty = true;
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &a0, 1U, resp, resp_cap, resp_len);
@@ -3027,7 +3058,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
 
     case 0x18U: { /* Output 0x18: setAKCProfile (profiles.PartialAKCProfile / AKCProfile) */
         if (prof != NULL) {
-            pb_decode_akc_profile(&prof->keymap, body, body_len);
+            pb_decode_akc_profile(prof, body, body_len);
             ctx->config_dirty = true;
             if (save_bit) {
                 ctx->save_requested = true;

@@ -190,11 +190,11 @@ static void test_keymap_dks_four_point_actions(void) {
     slot->rel1_cmm = 300U;
     slot->rel2_cmm = 100U;
     slot->tap_duration_ms = 20U;
-    slot->actions[0] = (cfw_dks_action_t){0xE1U, CFW_DKS_FLAG_PRESS_ACT1 | CFW_DKS_FLAG_HOLD};
-    slot->actions[1] = (cfw_dks_action_t){0x1AU, CFW_DKS_FLAG_PRESS_ACT1 | CFW_DKS_FLAG_PRESS_ACT2 |
-                                                     CFW_DKS_FLAG_HOLD};
-    slot->actions[2] = (cfw_dks_action_t){0x2CU, CFW_DKS_FLAG_PRESS_ACT2};
-    slot->actions[3] = (cfw_dks_action_t){0x06U, CFW_DKS_FLAG_RELEASE_REL2};
+    slot->actions[0] = (cfw_dks_action_t){0xE1U, CFW_DKS_FLAG_PRESS_ACT1 | CFW_DKS_FLAG_HOLD, 0U};
+    slot->actions[1] = (cfw_dks_action_t){
+        0x1AU, CFW_DKS_FLAG_PRESS_ACT1 | CFW_DKS_FLAG_PRESS_ACT2 | CFW_DKS_FLAG_HOLD, 0U};
+    slot->actions[2] = (cfw_dks_action_t){0x2CU, CFW_DKS_FLAG_PRESS_ACT2, 0U};
+    slot->actions[3] = (cfw_dks_action_t){0x06U, CFW_DKS_FLAG_RELEASE_REL2, 0U};
 
     bool pressed[CFW_MATRIX_KEY_COUNT];
     uint16_t travel[CFW_MATRIX_KEY_COUNT];
