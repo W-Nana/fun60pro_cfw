@@ -41,6 +41,7 @@ static cfw_woot_ctx_t g_woot_ctx;
 
 static uint16_t g_raw_adc[CFW_MATRIX_SITES];
 static uint16_t g_travel_cmm[CFW_MATRIX_KEY_COUNT];
+static uint8_t g_analog_u8[CFW_MATRIX_KEY_COUNT];
 static bool g_pressed[CFW_MATRIX_KEY_COUNT];
 static uint8_t g_boot_report[CFW_HID_BOOT_REPORT_SIZE];
 static uint8_t g_prev_boot_report[CFW_HID_BOOT_REPORT_SIZE];
@@ -77,6 +78,7 @@ static void process_column_hall_cb(uint8_t col, void *ctx) {
             cfw_hall_process_sample_ex(&g_hall_state[k], &g_cal[k], g_raw_adc[site], hcfg, curve,
                                        CFW_HALL_ASSUMED_SPAN, CFW_HALL_NOISE_BAND, filter_shift);
         g_travel_cmm[k] = g_hall_state[k].travel_cmm;
+        g_analog_u8[k] = g_hall_state[k].analog_u8;
     }
 }
 
@@ -271,7 +273,8 @@ int main(void) {
         bool need_rgb = !tachyon || !tachyon_rgb_synced || g_rgb_state.host_control_active;
         if (need_rgb && (now_ms - last_rgb_ms) >= rgb_interval && !bsp_rgb_is_busy()) {
             last_rgb_ms = now_ms;
-            cfw_rgb_render_ex(&g_rgb_state, &active_prof->rgb, g_pressed, now_ms, tachyon);
+            cfw_rgb_render_analog(&g_rgb_state, &active_prof->rgb, g_pressed, g_analog_u8, now_ms,
+                                  tachyon);
             cfw_rgb_encode_ws2812(g_rgb_state.frame_keys, g_ws2812_buf);
             bsp_rgb_send_frame(g_ws2812_buf);
             if (tachyon) {

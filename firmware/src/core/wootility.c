@@ -1762,7 +1762,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_RGB_PROFILE_CORE: {
-        /* RgbProfileCore: field 1 = Base { 1=brightness, 2..5=0xFFFF }, field 4 = RgbEffects {} */
+        /* RgbProfileCore: field 1 = Base { 1=brightness, 2..5=0xFFFF }, field 4 = effectsV2 */
         cfw_user_profile_t *prof = select_user_profile(ctx, a0);
         uint32_t bright = (prof != NULL) ? (uint32_t)prof->rgb.brightness : 180U;
         uint8_t base_pb[24];
@@ -1772,9 +1772,14 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 3U, 0xFFFFU);
         bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 4U, 0xFFFFU);
         bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 5U, 0xFFFFU);
-        uint8_t pb[40];
+        uint8_t pb[128];
         size_t pos = 0U;
         pos = pb_write_bytes_field(pb, pos, sizeof(pb), 1U, base_pb, bpos);
+        if (prof != NULL && prof->rgb.woot_effects_len > 0U &&
+            prof->rgb.woot_effects_len <= CFW_RGB_WOOT_EFFECTS_MAX) {
+            pos = pb_write_bytes_field(pb, pos, sizeof(pb), 4U, prof->rgb.woot_effects_pb,
+                                       prof->rgb.woot_effects_len);
+        }
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
     }
 
@@ -2557,8 +2562,9 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
         return CFW_WOOT_OK;
     }
 
-    case 0x16U: { /* Output 0x16: RgbProfileCore 寫入 */
+    case 0x16U: { /* Output 0x16: RgbProfileCore 寫入（Base 亮度 + effectsV2 15 種動態燈效） */
         if (prof != NULL) {
+            bool got_effects = false;
             size_t pos = 0U;
             while (pos < (size_t)body_len) {
                 uint32_t tag = 0U;
@@ -2590,9 +2596,198 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                         }
                     }
                     pos = send;
+                } else if (fnum == 4U && wtype == 2U) {
+                    /* field 4: effectsV2 (profiles.RgbEffects { repeated RgbEffectLayer layers = 1 }) */
+                    uint32_t elen = 0U;
+                    if (!pb_read_varint(body, body_len, &pos, &elen) || pos + elen > body_len) {
+                        break;
+                    }
+                    if (elen > 0U && elen <= CFW_RGB_WOOT_EFFECTS_MAX) {
+                        memcpy(prof->rgb.woot_effects_pb, &body[pos], elen);
+                        prof->rgb.woot_effects_len = (uint8_t)elen;
+                    } else {
+                        prof->rgb.woot_effects_len = 0U;
+                    }
+                    size_t epos = pos;
+                    size_t eend = pos + elen;
+                    while (epos < eend) {
+                        uint32_t ltag = 0U;
+                        if (!pb_read_varint(body, eend, &epos, &ltag)) {
+                            break;
+                        }
+                        if ((ltag >> 3) == 1U && (ltag & 0x07U) == 2U) {
+                            uint32_t llen = 0U;
+                            if (!pb_read_varint(body, eend, &epos, &llen) || epos + llen > eend) {
+                                break;
+                            }
+                            size_t lp = epos;
+                            size_t lend = epos + llen;
+                            while (lp < lend) {
+                                uint32_t etag = 0U;
+                                if (!pb_read_varint(body, lend, &lp, &etag)) {
+                                    break;
+                                }
+                                uint8_t ef = (uint8_t)(etag >> 3);
+                                uint8_t ew = (uint8_t)(etag & 0x07U);
+                                if (ew == 2U && ef >= 1U && ef <= 15U) {
+                                    uint32_t plen = 0U;
+                                    if (!pb_read_varint(body, lend, &lp, &plen) ||
+                                        lp + plen > lend) {
+                                        break;
+                                    }
+                                    got_effects = true;
+                                    /* 將 Wootility RgbEffectLayer oneof (1..15) 映射至核心燈效引擎 */
+                                    switch (ef) {
+                                    case 1U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_WAVE;
+                                        break;
+                                    case 2U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_SCAN;
+                                        break;
+                                    case 3U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_BREATHING;
+                                        break;
+                                    case 4U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_RAINBOW;
+                                        break;
+                                    case 5U:
+                                    case 8U:
+                                    case 9U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_RIPPLE;
+                                        break;
+                                    case 6U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_REACTIVE;
+                                        break;
+                                    case 7U:
+                                    case 10U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_ANALOG_TOUCH;
+                                        break;
+                                    case 11U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_RAPID_TRIGGER;
+                                        break;
+                                    case 12U:
+                                    case 15U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_SPIRAL;
+                                        break;
+                                    case 13U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_HEATMAP;
+                                        break;
+                                    case 14U:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_NOISE;
+                                        break;
+                                    default:
+                                        prof->rgb.effect = CFW_RGB_EFFECT_STATIC;
+                                        break;
+                                    }
+                                    /* 解析各特效常用參數（色盤、速度、方向、底色亮度） */
+                                    size_t pp = lp;
+                                    size_t pend = lp + plen;
+                                    while (pp < pend) {
+                                        uint32_t ptag = 0U;
+                                        if (!pb_read_varint(body, pend, &pp, &ptag)) {
+                                            break;
+                                        }
+                                        uint8_t pf = (uint8_t)(ptag >> 3);
+                                        uint8_t pw = (uint8_t)(ptag & 0x07U);
+                                        uint32_t pv = 0U;
+                                        if (pw == 0U && pb_read_varint(body, pend, &pp, &pv)) {
+                                            if (ef == 1U) { /* wave: 1=color, 2=speed, 3=dir */
+                                                if (pf == 1U) {
+                                                    prof->rgb.palette = (uint8_t)(pv & 0x07U);
+                                                } else if (pf == 2U) {
+                                                    uint32_t sp = (pv + 9U) / 10U;
+                                                    prof->rgb.speed =
+                                                        (uint8_t)((sp < 1U)
+                                                                      ? 1U
+                                                                      : ((sp > 20U) ? 20U : sp));
+                                                } else if (pf == 3U) {
+                                                    prof->rgb.direction = (uint8_t)(pv & 0x03U);
+                                                }
+                                            } else if (ef ==
+                                                       2U) { /* scan: 2=speed, 3=base, 4=dir */
+                                                if (pf == 2U) {
+                                                    uint32_t sp = (pv + 9U) / 10U;
+                                                    prof->rgb.speed =
+                                                        (uint8_t)((sp < 1U)
+                                                                      ? 1U
+                                                                      : ((sp > 20U) ? 20U : sp));
+                                                } else if (pf == 3U && pv <= 100U) {
+                                                    prof->rgb.base_brightness = (uint8_t)pv;
+                                                } else if (pf == 4U) {
+                                                    prof->rgb.direction = (uint8_t)(pv & 0x03U);
+                                                }
+                                            } else if (ef == 3U) { /* breath: 1=speed, 3=sec */
+                                                if (pf == 1U) {
+                                                    uint32_t sp = (pv + 9U) / 10U;
+                                                    prof->rgb.speed =
+                                                        (uint8_t)((sp < 1U)
+                                                                      ? 1U
+                                                                      : ((sp > 20U) ? 20U : sp));
+                                                } else if (pf == 3U && pv <= 100U) {
+                                                    prof->rgb.base_brightness = (uint8_t)pv;
+                                                }
+                                            } else if (ef == 4U) { /* cycle: 1=color, 2=speed */
+                                                if (pf == 1U) {
+                                                    prof->rgb.palette = (uint8_t)(pv & 0x07U);
+                                                } else if (pf == 2U) {
+                                                    uint32_t sp = (pv + 9U) / 10U;
+                                                    prof->rgb.speed =
+                                                        (uint8_t)((sp < 1U)
+                                                                      ? 1U
+                                                                      : ((sp > 20U) ? 20U : sp));
+                                                }
+                                            } else if (ef == 5U) { /* key_ripple: 2=speed, 4=base */
+                                                if (pf == 2U) {
+                                                    uint32_t sp = (pv + 9U) / 10U;
+                                                    prof->rgb.speed =
+                                                        (uint8_t)((sp < 1U)
+                                                                      ? 1U
+                                                                      : ((sp > 20U) ? 20U : sp));
+                                                } else if (pf == 4U && pv <= 100U) {
+                                                    prof->rgb.base_brightness = (uint8_t)pv;
+                                                }
+                                            } else if (ef == 6U) { /* key_trail: 1=base, 2=speed */
+                                                if (pf == 1U && pv <= 100U) {
+                                                    prof->rgb.base_brightness = (uint8_t)pv;
+                                                } else if (pf == 2U) {
+                                                    uint32_t sp = (pv + 9U) / 10U;
+                                                    prof->rgb.speed =
+                                                        (uint8_t)((sp < 1U)
+                                                                      ? 1U
+                                                                      : ((sp > 20U) ? 20U : sp));
+                                                }
+                                            } else if ((ef == 7U || ef == 11U) && pf == 1U &&
+                                                       pv <= 100U) {
+                                                prof->rgb.base_brightness = (uint8_t)pv;
+                                            }
+                                        } else if (!pb_skip_field(body, pend, &pp, pw)) {
+                                            break;
+                                        }
+                                    }
+                                    lp = pend;
+                                    break; /* 套用第一個生效特效層 */
+                                } else if (!pb_skip_field(body, lend, &lp, ew)) {
+                                    break;
+                                }
+                            }
+                            epos = lend;
+                            if (got_effects) {
+                                break;
+                            }
+                        } else if (!pb_skip_field(body, eend, &epos, (uint8_t)(ltag & 0x07U))) {
+                            break;
+                        }
+                    }
+                    pos = eend;
                 } else if (!pb_skip_field(body, body_len, &pos, wtype)) {
                     break;
                 }
+            }
+            /* 若 Wootility 關閉所有動態特效（無 effectsV2 layer），立即切回靜態 Per-Key 配色 */
+            if (!got_effects) {
+                prof->rgb.effect = CFW_RGB_EFFECT_STATIC;
+                prof->rgb.use_per_key = true;
+                prof->rgb.woot_effects_len = 0U;
             }
             ctx->config_dirty = true;
             if (save_bit) {

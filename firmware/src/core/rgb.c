@@ -53,6 +53,86 @@ static cfw_rgb_color_t color_wheel(uint8_t pos) {
     return c;
 }
 
+static cfw_rgb_color_t lerp_color(cfw_rgb_color_t a, cfw_rgb_color_t b, uint8_t t) {
+    uint8_t inv = (uint8_t)(255U - t);
+    cfw_rgb_color_t out;
+    out.r = (uint8_t)(scale_u8(a.r, inv) + scale_u8(b.r, t));
+    out.g = (uint8_t)(scale_u8(a.g, inv) + scale_u8(b.g, t));
+    out.b = (uint8_t)(scale_u8(a.b, inv) + scale_u8(b.b, t));
+    return out;
+}
+
+static cfw_rgb_color_t palette_color(uint8_t palette, uint8_t pos) {
+    switch (palette) {
+    case 1U: { /* Navy: 深藍 -> 靛紫 -> 青藍 */
+        const cfw_rgb_color_t c0 = {10U, 25U, 140U};
+        const cfw_rgb_color_t c1 = {75U, 0U, 180U};
+        const cfw_rgb_color_t c2 = {0U, 175U, 255U};
+        if (pos < 85U) {
+            return lerp_color(c0, c1, (uint8_t)(pos * 3U));
+        }
+        if (pos < 170U) {
+            return lerp_color(c1, c2, (uint8_t)((pos - 85U) * 3U));
+        }
+        return lerp_color(c2, c0, (uint8_t)((pos - 170U) * 3U));
+    }
+    case 2U: { /* Fire: 深紅 -> 橘 -> 金黃 */
+        const cfw_rgb_color_t c0 = {200U, 10U, 0U};
+        const cfw_rgb_color_t c1 = {255U, 95U, 0U};
+        const cfw_rgb_color_t c2 = {255U, 235U, 40U};
+        if (pos < 85U) {
+            return lerp_color(c0, c1, (uint8_t)(pos * 3U));
+        }
+        if (pos < 170U) {
+            return lerp_color(c1, c2, (uint8_t)((pos - 85U) * 3U));
+        }
+        return lerp_color(c2, c0, (uint8_t)((pos - 170U) * 3U));
+    }
+    case 3U: { /* Summer: 青綠 -> 暖黃 -> 珊瑚粉 */
+        const cfw_rgb_color_t c0 = {0U, 220U, 160U};
+        const cfw_rgb_color_t c1 = {255U, 220U, 40U};
+        const cfw_rgb_color_t c2 = {255U, 90U, 110U};
+        if (pos < 85U) {
+            return lerp_color(c0, c1, (uint8_t)(pos * 3U));
+        }
+        if (pos < 170U) {
+            return lerp_color(c1, c2, (uint8_t)((pos - 85U) * 3U));
+        }
+        return lerp_color(c2, c0, (uint8_t)((pos - 170U) * 3U));
+    }
+    case 4U: { /* Hot: 桃紅 -> 紫紅 -> 橘紅 */
+        const cfw_rgb_color_t c0 = {255U, 20U, 140U};
+        const cfw_rgb_color_t c1 = {160U, 20U, 255U};
+        const cfw_rgb_color_t c2 = {255U, 120U, 20U};
+        if (pos < 85U) {
+            return lerp_color(c0, c1, (uint8_t)(pos * 3U));
+        }
+        if (pos < 170U) {
+            return lerp_color(c1, c2, (uint8_t)((pos - 85U) * 3U));
+        }
+        return lerp_color(c2, c0, (uint8_t)((pos - 170U) * 3U));
+    }
+    case 5U: { /* BlueSpectrum: 冰白 -> 天藍 -> 深海藍 */
+        const cfw_rgb_color_t c0 = {140U, 230U, 255U};
+        const cfw_rgb_color_t c1 = {0U, 140U, 255U};
+        const cfw_rgb_color_t c2 = {20U, 40U, 200U};
+        if (pos < 85U) {
+            return lerp_color(c0, c1, (uint8_t)(pos * 3U));
+        }
+        if (pos < 170U) {
+            return lerp_color(c1, c2, (uint8_t)((pos - 85U) * 3U));
+        }
+        return lerp_color(c2, c0, (uint8_t)((pos - 170U) * 3U));
+    }
+    default: /* 0: Rainbow */
+        return color_wheel(pos);
+    }
+}
+
+static uint8_t abs_diff_u8(uint8_t a, uint8_t b) {
+    return (a > b) ? (uint8_t)(a - b) : (uint8_t)(b - a);
+}
+
 static void encode_byte_ws2812(uint8_t *dst, uint8_t val) {
     memcpy(&dst[0], k_ws2812_nibble_lut[val >> 4], 4U);
     memcpy(&dst[4], k_ws2812_nibble_lut[val & 0x0FU], 4U);
@@ -66,6 +146,9 @@ void cfw_rgb_profile_default(cfw_rgb_profile_t *profile) {
     profile->effect = CFW_RGB_EFFECT_WAVE;
     profile->brightness = 180U;
     profile->speed = 5U;
+    profile->direction = 0U;
+    profile->palette = 0U;
+    profile->base_brightness = 20U;
     profile->primary_color.r = 74U;
     profile->primary_color.g = 144U;
     profile->primary_color.b = 226U;
@@ -73,6 +156,12 @@ void cfw_rgb_profile_default(cfw_rgb_profile_t *profile) {
     for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
         profile->per_key_colors[i] = profile->primary_color;
     }
+    /* 預填 Wootility RgbEffects Wave(Rainbow, speed=50, Left) 確保首次連線同步 */
+    static const uint8_t k_default_wave_pb[8] = {
+        0x0AU, 0x06U, 0x0AU, 0x04U, 0x08U, 0x00U, 0x10U, 0x32U,
+    };
+    memcpy(profile->woot_effects_pb, k_default_wave_pb, sizeof(k_default_wave_pb));
+    profile->woot_effects_len = (uint8_t)sizeof(k_default_wave_pb);
 }
 
 void cfw_rgb_state_init(cfw_rgb_state_t *state) {
@@ -123,8 +212,9 @@ void cfw_rgb_host_reset_key(cfw_rgb_state_t *state, uint8_t key_idx) {
     state->host_override[key_idx] = false;
 }
 
-void cfw_rgb_render_ex(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
-                       const bool *key_pressed, uint32_t now_ms, bool tachyon_mode) {
+void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
+                           const bool *key_pressed, const uint8_t *key_analog_u8, uint32_t now_ms,
+                           bool tachyon_mode) {
     if (state == NULL || profile == NULL) {
         return;
     }
@@ -148,15 +238,33 @@ void cfw_rgb_render_ex(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
 
     uint32_t speed = (profile->speed == 0U) ? 1U : (uint32_t)profile->speed;
     uint8_t phase = (uint8_t)((now_ms * speed) >> 5);
-
-    /* 計算三角波呼吸亮度係數（0..255） */
     uint8_t breath = (phase < 128U) ? (uint8_t)(phase * 2U) : (uint8_t)((255U - phase) * 2U);
+    uint8_t base_dim = (uint8_t)(((uint32_t)profile->base_brightness * 255U) / 100U);
+    uint8_t decay = (uint8_t)(4U + speed);
+
+    /* 偵測新按下邊緣，為漣漪特效註冊波源 */
+    if (key_pressed != NULL) {
+        for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
+            if (key_pressed[i] && !state->prev_pressed[i]) {
+                uint8_t slot = state->next_ripple % CFW_RGB_MAX_RIPPLES;
+                state->next_ripple = (uint8_t)((slot + 1U) % CFW_RGB_MAX_RIPPLES);
+                state->ripples[slot].row = CFW_BOARD_WOOTING_ROW[i];
+                state->ripples[slot].col = CFW_BOARD_WOOTING_COL[i];
+                state->ripples[slot].start_ms = now_ms;
+                state->ripples[slot].active = true;
+            }
+            state->prev_pressed[i] = key_pressed[i];
+        }
+    }
 
     for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
-        if (key_pressed != NULL && key_pressed[i]) {
+        bool pressed = (key_pressed != NULL && key_pressed[i]);
+        uint8_t analog = (key_analog_u8 != NULL) ? key_analog_u8[i] : (pressed ? 255U : 0U);
+
+        if (pressed) {
             state->reactive_heat[i] = 255U;
-        } else if (state->reactive_heat[i] > 12U) {
-            state->reactive_heat[i] = (uint8_t)(state->reactive_heat[i] - 12U);
+        } else if (state->reactive_heat[i] > decay) {
+            state->reactive_heat[i] = (uint8_t)(state->reactive_heat[i] - decay);
         } else {
             state->reactive_heat[i] = 0U;
         }
@@ -166,46 +274,146 @@ void cfw_rgb_render_ex(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
             continue;
         }
 
+        uint8_t r_pos = CFW_BOARD_WOOTING_ROW[i];
+        uint8_t c_pos = CFW_BOARD_WOOTING_COL[i];
+        cfw_rgb_color_t base =
+            profile->use_per_key ? profile->per_key_colors[i] : profile->primary_color;
         cfw_rgb_color_t c = {0U, 0U, 0U};
+
         switch (profile->effect) {
         case CFW_RGB_EFFECT_OFF:
             break;
 
         case CFW_RGB_EFFECT_STATIC:
-            c = profile->use_per_key ? profile->per_key_colors[i] : profile->primary_color;
+            c = base;
             break;
 
         case CFW_RGB_EFFECT_BREATHING: {
-            cfw_rgb_color_t base =
-                profile->use_per_key ? profile->per_key_colors[i] : profile->primary_color;
-            c.r = scale_u8(base.r, breath);
-            c.g = scale_u8(base.g, breath);
-            c.b = scale_u8(base.b, breath);
+            uint8_t factor =
+                (uint8_t)(base_dim + (((uint32_t)(255U - base_dim) * (uint32_t)breath) >> 8));
+            c.r = scale_u8(base.r, factor);
+            c.g = scale_u8(base.g, factor);
+            c.b = scale_u8(base.b, factor);
             break;
         }
 
         case CFW_RGB_EFFECT_WAVE: {
-            uint8_t col_offset = (uint8_t)(CFW_BOARD_WOOTING_COL[i] * 14U);
-            c = color_wheel((uint8_t)(phase + col_offset));
+            uint8_t wave_pos = 0U;
+            if (profile->direction == 1U) { /* Right */
+                wave_pos = (uint8_t)(phase - (uint8_t)(c_pos * 16U));
+            } else if (profile->direction == 2U) { /* Up */
+                wave_pos = (uint8_t)(phase + (uint8_t)(r_pos * 44U));
+            } else if (profile->direction == 3U) { /* Down */
+                wave_pos = (uint8_t)(phase - (uint8_t)(r_pos * 44U));
+            } else { /* 0: Left */
+                wave_pos = (uint8_t)(phase + (uint8_t)(c_pos * 16U));
+            }
+            c = palette_color(profile->palette, wave_pos);
             break;
         }
 
         case CFW_RGB_EFFECT_RAINBOW:
-            c = color_wheel(phase);
+            c = palette_color(profile->palette, phase);
             break;
 
         case CFW_RGB_EFFECT_REACTIVE: {
-            cfw_rgb_color_t base =
-                profile->use_per_key ? profile->per_key_colors[i] : profile->primary_color;
-            uint8_t heat = state->reactive_heat[i];
-            c.r = scale_u8(base.r, heat);
-            c.g = scale_u8(base.g, heat);
-            c.b = scale_u8(base.b, heat);
+            uint8_t h = state->reactive_heat[i];
+            uint8_t factor = (h > base_dim) ? h : base_dim;
+            c.r = scale_u8(base.r, factor);
+            c.g = scale_u8(base.g, factor);
+            c.b = scale_u8(base.b, factor);
+            break;
+        }
+
+        case CFW_RGB_EFFECT_SCAN: {
+            uint8_t scan_idx = (uint8_t)((phase * 14U) >> 8);
+            uint8_t target = (profile->direction == 1U) ? (uint8_t)(13U - scan_idx) : scan_idx;
+            uint8_t dist = abs_diff_u8(c_pos, target);
+            uint8_t level = (dist == 0U) ? 255U : ((dist == 1U) ? 140U : base_dim);
+            c.r = scale_u8(base.r, level);
+            c.g = scale_u8(base.g, level);
+            c.b = scale_u8(base.b, level);
+            break;
+        }
+
+        case CFW_RGB_EFFECT_RIPPLE: {
+            uint8_t best = base_dim;
+            for (uint8_t s = 0U; s < CFW_RGB_MAX_RIPPLES; ++s) {
+                if (!state->ripples[s].active) {
+                    continue;
+                }
+                uint32_t age = now_ms - state->ripples[s].start_ms;
+                uint32_t radius = (age * (speed + 2U)) >> 7;
+                if (radius > 18U) {
+                    continue;
+                }
+                uint8_t d = (uint8_t)(abs_diff_u8(r_pos, state->ripples[s].row) * 2U +
+                                      abs_diff_u8(c_pos, state->ripples[s].col));
+                uint8_t ring = abs_diff_u8(d, (uint8_t)radius);
+                if (ring <= 2U) {
+                    uint8_t val = (uint8_t)(255U - ring * 90U);
+                    if (val > best) {
+                        best = val;
+                    }
+                }
+            }
+            c.r = scale_u8(base.r, best);
+            c.g = scale_u8(base.g, best);
+            c.b = scale_u8(base.b, best);
+            break;
+        }
+
+        case CFW_RGB_EFFECT_ANALOG_TOUCH: {
+            uint8_t level =
+                (uint8_t)(base_dim + (((uint32_t)(255U - base_dim) * (uint32_t)analog) >> 8));
+            c.r = scale_u8(base.r, level);
+            c.g = scale_u8(base.g, level);
+            c.b = scale_u8(base.b, level);
+            break;
+        }
+
+        case CFW_RGB_EFFECT_RAPID_TRIGGER: {
+            const cfw_rgb_color_t active_col = {255U, 255U, 255U};
+            if (pressed) {
+                c = active_col;
+            } else {
+                uint8_t h = state->reactive_heat[i];
+                uint8_t level = (h > base_dim) ? h : base_dim;
+                c.r = scale_u8(base.r, level);
+                c.g = scale_u8(base.g, level);
+                c.b = scale_u8(base.b, level);
+            }
+            break;
+        }
+
+        case CFW_RGB_EFFECT_SPIRAL: {
+            uint8_t dr = abs_diff_u8(r_pos, 2U);
+            uint8_t dc = abs_diff_u8(c_pos, 6U);
+            uint8_t angle_approx = (uint8_t)((c_pos * 18U) + (r_pos * 28U) + (dr + dc) * 12U);
+            c = palette_color(profile->palette, (uint8_t)(phase + angle_approx));
+            break;
+        }
+
+        case CFW_RGB_EFFECT_NOISE: {
+            uint8_t n = (uint8_t)(phase + (uint8_t)(i * 37U));
+            uint8_t tri = (n < 128U) ? (uint8_t)(n * 2U) : (uint8_t)((255U - n) * 2U);
+            c = palette_color(profile->palette, (uint8_t)(tri + (uint8_t)(i * 11U)));
+            c.r = scale_u8(c.r, tri);
+            c.g = scale_u8(c.g, tri);
+            c.b = scale_u8(c.b, tri);
+            break;
+        }
+
+        case CFW_RGB_EFFECT_HEATMAP: {
+            uint8_t h = state->reactive_heat[i];
+            const cfw_rgb_color_t cold = {0U, 45U, 180U};
+            const cfw_rgb_color_t warm = {255U, 60U, 0U};
+            c = lerp_color(cold, warm, h);
             break;
         }
 
         default:
-            c = profile->primary_color;
+            c = base;
             break;
         }
 
@@ -215,9 +423,14 @@ void cfw_rgb_render_ex(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
     }
 }
 
+void cfw_rgb_render_ex(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
+                       const bool *key_pressed, uint32_t now_ms, bool tachyon_mode) {
+    cfw_rgb_render_analog(state, profile, key_pressed, NULL, now_ms, tachyon_mode);
+}
+
 void cfw_rgb_render(cfw_rgb_state_t *state, const cfw_rgb_profile_t *profile,
                     const bool *key_pressed, uint32_t now_ms) {
-    cfw_rgb_render_ex(state, profile, key_pressed, now_ms, false);
+    cfw_rgb_render_analog(state, profile, key_pressed, NULL, now_ms, false);
 }
 
 void cfw_rgb_encode_ws2812(const cfw_rgb_color_t key_colors[CFW_RGB_LED_COUNT],

@@ -76,9 +76,47 @@ static void test_ws2812_serpentine_encoding(void) {
     }
 }
 
+static void test_rgb_wootility_effects_and_analog_touch(void) {
+    cfw_rgb_profile_t prof;
+    cfw_rgb_state_t state;
+    cfw_rgb_profile_default(&prof);
+    cfw_rgb_state_init(&state);
+
+    /* Analog Touch：未按壓為底色亮度，按到底為滿亮度 */
+    prof.effect = CFW_RGB_EFFECT_ANALOG_TOUCH;
+    prof.brightness = 255U;
+    prof.base_brightness = 0U;
+    prof.primary_color = (cfw_rgb_color_t){0U, 200U, 255U};
+    uint8_t analog[CFW_RGB_LED_COUNT];
+    bool pressed[CFW_RGB_LED_COUNT];
+    memset(analog, 0, sizeof(analog));
+    memset(pressed, 0, sizeof(pressed));
+    analog[16] = 255U;
+    pressed[16] = true;
+    cfw_rgb_render_analog(&state, &prof, pressed, analog, 100U, false);
+    CFW_ASSERT_EQ_UINT(0U, state.frame_keys[0].b);
+    CFW_ASSERT_TRUE(state.frame_keys[16].b >= 250U);
+
+    /* Ripple：按鍵觸發後隨時間向外擴散 */
+    prof.effect = CFW_RGB_EFFECT_RIPPLE;
+    prof.speed = 10U;
+    cfw_rgb_render_analog(&state, &prof, pressed, analog, 120U, false);
+    pressed[16] = false;
+    cfw_rgb_render_analog(&state, &prof, pressed, analog, 160U, false);
+    CFW_ASSERT_TRUE(state.ripples[0].active);
+
+    /* Wave 不同色盤（Fire）應輸出暖色系（R > B） */
+    prof.effect = CFW_RGB_EFFECT_WAVE;
+    prof.palette = 2U; /* Fire */
+    prof.direction = 1U;
+    cfw_rgb_render_analog(&state, &prof, pressed, analog, 200U, false);
+    CFW_ASSERT_TRUE(state.frame_keys[0].r > state.frame_keys[0].b);
+}
+
 int main(void) {
     printf("執行 RGB 燈效與 WS2812 編碼單元測試...\n");
     CFW_RUN_TEST(test_rgb565_conversion_and_host_control);
     CFW_RUN_TEST(test_ws2812_serpentine_encoding);
+    CFW_RUN_TEST(test_rgb_wootility_effects_and_analog_touch);
     CFW_TEST_SUMMARY();
 }
