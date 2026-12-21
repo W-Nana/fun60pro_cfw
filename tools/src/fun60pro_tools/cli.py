@@ -25,6 +25,7 @@ from .image_check import verify_firmware_image
 from .probe import find_ry5088_devices, parse_get_infor, read_only_query
 from .restore import restore_and_verify
 from .woot_test import (
+    find_woot_device,
     parse_perf_stats,
     parse_woot_reply,
     wait_for_woot_device,
@@ -189,7 +190,22 @@ def _cmd_flash_stock(args: argparse.Namespace) -> int:
 
     boot_devs = [d for d in find_ry5088_devices() if d.mode == "bootloader"]
     if not boot_devs:
-        print("錯誤：未偵測到處於 Bootloader (3151:502A) 的裝置。", file=sys.stderr)
+        woot = find_woot_device()
+        if woot is not None and woot.channel_hidraw is not None:
+            print(
+                f"[0/3] 偵測到自定義韌體 ({woot.vid:04X}:{woot.pid:04X})，"
+                "正在發送 EnterUpdateMode (cmd=2) 安全切回 Bootloader (3151:502A)..."
+            )
+            try:
+                _ = woot_send_feature_and_read(woot.channel_hidraw, 0x02, b"", read_timeout_s=0.4)
+            except OSError:
+                pass
+            boot_dev = wait_for_mode("bootloader", timeout_s=12.0, poll_interval_s=0.2)
+            if boot_dev is not None:
+                time.sleep(0.35)
+                boot_devs = [boot_dev]
+    if not boot_devs:
+        print("錯誤：未偵測到處於 Bootloader (3151:502A) 或自定義韌體模式的裝置。", file=sys.stderr)
         return 1
 
     print(
@@ -228,6 +244,119 @@ def _cmd_flash_stock(args: argparse.Namespace) -> int:
                 print(f"  - {d}", file=sys.stderr)
             return 1
         print("還原驗證 100% 通過：所有主設定、LED、磁軸參數、Keymatrix 與 Fn 層皆與備份一致！")
+    return 0
+
+
+def _cmd_flash_cfw(args: argparse.Namespace) -> int:
+    """刷入自定義韌體至 App Slot 並停留在自定義模式供實機體驗測試（不自動刷回原廠）。"""
+    img_check = verify_firmware_image(args.firmware_bin)
+    if not img_check.ok:
+        print(f"錯誤：自定義韌體未通過 verify-image 安全檢查：{img_check.errors}", file=sys.stderr)
+        return 1
+
+    stock_slice = extract_stock_slice(args.stock_image.read_bytes())
+    app_bin = args.firmware_bin.read_bytes()
+    cfw_slice = build_app_slice(stock_slice[:0x200], app_bin)
+    cfw_cks = compute_transfer_checksum(cfw_slice)
+
+    print("=== 刷入自定義韌體（停留於 Wooting 60HE v2 模式供實機測試） ===")
+    print(
+        f"  自定義韌體：{args.firmware_bin}"
+        f"（App {len(app_bin)} B / 切片 {len(cfw_slice)} B, cks=0x{cfw_cks:06X}）"
+    )
+    print(f"  原廠退路  ：{args.stock_image}（已確認存在，隨時可一鍵還原）")
+    print("  安全退路  ：1) 隨時執行 fun60pro flash-stock --arm 一鍵軟體退回並還原設定")
+    print("              2) 開機插線時按住 Esc 鍵直接硬體退回 3151:502A Bootloader")
+
+    if not args.arm:
+        print("Dry-run 驗證通過。請加上 --arm 執行實際刷入。")
+        return 0
+
+    boot_devs = [d for d in find_ry5088_devices() if d.mode == "bootloader"]
+    if boot_devs:
+        boot_dev = boot_devs[0]
+        print(f"[1/3] 裝置已在 Bootloader：{boot_dev.hidraw_path}")
+    else:
+        woot_existing = find_woot_device()
+        if woot_existing is not None and woot_existing.channel_hidraw is not None:
+            print(
+                f"[1/3] 偵測到現有自定義韌體 ({woot_existing.vid:04X}:{woot_existing.pid:04X})，"
+                "正在透過 EnterUpdateMode 安全進入 Bootloader (3151:502A)..."
+            )
+            try:
+                _ = woot_send_feature_and_read(
+                    woot_existing.channel_hidraw, 0x02, b"", read_timeout_s=0.4
+                )
+            except OSError:
+                pass
+            boot_dev = wait_for_mode("bootloader", timeout_s=12.0, poll_interval_s=0.2)
+            if boot_dev is None:
+                print("錯誤：等待進入 3151:502A Bootloader 超時。", file=sys.stderr)
+                return 1
+            time.sleep(0.35)
+        else:
+            normal_devs = [d for d in find_ry5088_devices() if d.mode == "normal"]
+            if not normal_devs:
+                print("錯誤：未偵測到 RY5088 或 Wooting 60HE v2 裝置。", file=sys.stderr)
+                return 1
+            print(f"[1/3] 正在引導 {normal_devs[0].hidraw_path} 進入原廠 Bootloader (3151:502A)...")
+            boot_dev = enter_bootloader_from_normal(normal_devs[0])
+        print(f"      已進入 Bootloader：{boot_dev.hidraw_path}")
+
+    print("[2/3] 正在刷入自定義韌體至 App Slot (0x08005200)...")
+    ack = flash_slice_over_bootloader(boot_dev, cfw_slice, chunk_delay_s=args.delay_ms / 1000.0)
+    print(f"      刷寫完成：ACK ok={ack.ok}, cks={ack.device_checksum}, raw={ack.raw_hex}")
+    if ack.ok is False:
+        print("錯誤：自定義韌體校驗失敗，裝置安全停留在 3151:502A。", file=sys.stderr)
+        return 1
+
+    print("[3/3] 正在等待鍵盤列舉為 Wooting 60HE (v2) (31E3:1342) 並驗證就緒狀態...")
+    woot = wait_for_woot_device(timeout_s=12.0)
+    if woot is None or woot.channel_hidraw is None:
+        print(
+            "警告：12 秒內未見 31E3:1342 完整列舉，可按住 Esc 重插 USB 退回 502A。",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        f"      列舉成功！VID:PID={woot.vid:04X}:{woot.pid:04X} | "
+        f"USB 速度={woot.speed_mbps} Mbps | 介面數={woot.num_interfaces} | 產品={woot.product!r}"
+    )
+    print(f"      hidraw={list(woot.all_hidraws)} | Wootility 通道={woot.channel_hidraw}")
+    time.sleep(0.35)
+
+    for label, cmd, cmd_args in (
+        ("GetVersion", 0x01, b""),
+        ("GetDeviceSettings", 0x13, b""),
+        ("GetKeyRawAdc(W=16)", 0x42, bytes([16])),
+        ("GetPerfStats", 0x3F, b""),
+    ):
+        raw = woot_send_feature_and_read(woot.channel_hidraw, cmd, cmd_args)
+        parsed = parse_woot_reply(raw)
+        if parsed is None:
+            print(f"      [WARN] {label}: 無回應")
+            continue
+        rcmd, rsts, rpay = parsed
+        print(f"      [OK] {label}: status=0x{rsts:02X} payload={rpay.hex(' ')}")
+        if rcmd == 0x42 and rsts == 0x88 and len(rpay) >= 10:
+            raw_v = rpay[1] | (rpay[2] << 8)
+            base_v = rpay[3] | (rpay[4] << 8)
+            trv_v = rpay[7] | (rpay[8] << 8)
+            print(
+                f"           -> W 鍵：raw={raw_v} base={base_v} "
+                f"travel={trv_v / 100:.2f}mm pressed={bool(rpay[9])}"
+            )
+        if rcmd == 0x3F and rsts == 0x88:
+            perf = parse_perf_stats(rpay)
+            if perf is not None:
+                print(
+                    f"           -> 實機效能：avg={perf.avg_scan_us} µs "
+                    f"(~{perf.approx_scan_hz:.0f} Hz) | last={perf.last_scan_us} µs | "
+                    f"kb_tx={perf.usb_kb_tx_cnt} | polling={perf.polling_hz} Hz"
+                )
+
+    print("=== 自定義韌體已就緒並停留於運行狀態，請直接開始實機測試！ ===")
     return 0
 
 
@@ -566,6 +695,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_stock.add_argument("--delay-ms", type=float, default=5.0, help="每個 64B chunk 間隔毫秒數")
     p_stock.add_argument("--arm", action="store_true", help="確認實際執行刷寫")
     p_stock.set_defaults(func=_cmd_flash_stock)
+
+    p_cfw = sub.add_parser(
+        "flash-cfw",
+        help="刷入自定義韌體至 App Slot 並停留於自定義模式供實機測試（須加 --arm）",
+    )
+    p_cfw.add_argument(
+        "--stock-image",
+        type=Path,
+        required=True,
+        help="同型號原廠完整韌體路徑（取 Chip-ID 標頭與確認退路）",
+    )
+    p_cfw.add_argument("--firmware-bin", type=Path, required=True, help="完整自定義韌體 .bin 路徑")
+    p_cfw.add_argument("--delay-ms", type=float, default=5.0, help="每個 64B chunk 間隔毫秒數")
+    p_cfw.add_argument("--arm", action="store_true", help="確認實際執行刷入")
+    p_cfw.set_defaults(func=_cmd_flash_cfw)
 
     p_rt = sub.add_parser(
         "test-roundtrip",
