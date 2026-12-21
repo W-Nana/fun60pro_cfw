@@ -1350,6 +1350,38 @@ static size_t pb_encode_rgb_half(uint8_t *dst, size_t cap, const cfw_user_profil
     return pos;
 }
 
+static size_t pb_encode_rgb_layer_half(uint8_t *dst, size_t cap, const cfw_user_profile_t *prof,
+                                       uint8_t layer_idx, uint8_t start_row) {
+    uint16_t mat[6][14];
+    for (uint8_t r = 0U; r < 6U; ++r) {
+        for (uint8_t c = 0U; c < 14U; ++c) {
+            mat[r][c] = 0xFFFFU;
+        }
+    }
+    if (prof != NULL && layer_idx < 3U) {
+        for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+            uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+            uint8_t c = CFW_BOARD_WOOTING_COL[k];
+            if (r < 6U && c < 14U) {
+                mat[r][c] = prof->rgb.layer_colors_565[layer_idx][k];
+            }
+        }
+    }
+
+    size_t pos = 0U;
+    for (uint8_t r = start_row; r < (uint8_t)(start_row + 3U) && r < 6U; ++r) {
+        uint8_t packed[48];
+        size_t ppos = 0U;
+        for (uint8_t c = 0U; c < 14U; ++c) {
+            ppos = pb_write_varint(packed, ppos, sizeof(packed), (uint32_t)mat[r][c]);
+        }
+        uint8_t row_msg[56];
+        size_t rpos = pb_write_bytes_field(row_msg, 0U, sizeof(row_msg), 1U, packed, ppos);
+        pos = pb_write_bytes_field(dst, pos, cap, 1U, row_msg, rpos);
+    }
+    return pos;
+}
+
 static void pb_decode_rgb_half(cfw_user_profile_t *prof, uint8_t start_row, const uint8_t *pb,
                                size_t pb_len) {
     if (prof == NULL || pb == NULL || pb_len == 0U) {
@@ -1835,8 +1867,19 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
     }
 
+    case CFW_WOOT_CMD_GET_RGB_LAYER: {
+        /* Wootility getRgbLayer: a0=profileIdx, a1=layer(1..3), a2=part(0=rows0..2, 1=rows3..5) */
+        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        if (prof == NULL || a1 < 1U || a1 > 3U || !prof->rgb.layer_enabled[a1 - 1U]) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        uint8_t start_row = (a2 == 0U) ? 0U : 3U;
+        uint8_t pb[200];
+        size_t pos = pb_encode_rgb_layer_half(pb, sizeof(pb), prof, (uint8_t)(a1 - 1U), start_row);
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
+    }
+
     case CFW_WOOT_CMD_GET_LEGACY_RT_PROFILE:
-    case CFW_WOOT_CMD_GET_RGB_LAYER:
     case CFW_WOOT_CMD_GET_RGB_BINS:
     case CFW_WOOT_CMD_GET_LEDBAR_PROFILE:
     case CFW_WOOT_CMD_GET_GLOBAL_LEDBAR:
@@ -2496,6 +2539,23 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
         return CFW_WOOT_OK;
     }
 
+    case 0x0BU: { /* Output 0x0B: wootDevRawReport (Live RGB / RGB SDK 6×14 RGB565 整幀覆寫) */
+        if (ctx->rgb_state != NULL && pkt_len >= (3U + 6U * 14U * 2U)) {
+            const uint8_t *raw565 = &pkt[3];
+            cfw_rgb_host_enter(ctx->rgb_state);
+            for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+                uint8_t c = CFW_BOARD_WOOTING_COL[k];
+                if (r < 6U && c < 14U) {
+                    size_t off = ((size_t)r * 14U + (size_t)c) * 2U;
+                    uint16_t v565 = read_u16_le(&raw565[off]);
+                    cfw_rgb_host_set_key(ctx->rgb_state, k, cfw_rgb_from_rgb565(v565));
+                }
+            }
+        }
+        return CFW_WOOT_OK;
+    }
+
     case 0x0EU:
     case 0x0FU: { /* Output 0x0E/0x0F: saveRgbColors P1(rows 0..2) / P2(rows 3..5) */
         if (prof != NULL && body_len > 0U) {
@@ -3142,7 +3202,9 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                                 } else if (pf == 4U && pv <= 100U) {
                                                     prof->rgb.base_brightness = (uint8_t)pv;
                                                 }
-                                            } else if (ef == 6U) { /* key_trail: 1=base, 2=speed */
+                                            } else if (
+                                                ef ==
+                                                6U) { /* key_trail: 1=base, 2=speed, 4=color */
                                                 if (pf == 1U && pv <= 100U) {
                                                     prof->rgb.base_brightness = (uint8_t)pv;
                                                 } else if (pf == 2U) {
@@ -3151,7 +3213,13 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                                         (uint8_t)((sp < 1U)
                                                                       ? 1U
                                                                       : ((sp > 20U) ? 20U : sp));
+                                                } else if (pf == 4U && pv != 0xFFFFU) {
+                                                    prof->rgb.primary_color =
+                                                        cfw_rgb_from_rgb565((uint16_t)pv);
                                                 }
+                                            } else if (ef == 15U && pf == 1U && pv != 0xFFFFU) {
+                                                prof->rgb.primary_color =
+                                                    cfw_rgb_from_rgb565((uint16_t)pv);
                                             } else if ((ef == 7U || ef == 11U) && pf == 1U &&
                                                        pv <= 100U) {
                                                 prof->rgb.base_brightness = (uint8_t)pv;
@@ -3304,6 +3372,37 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             if (save_bit) {
                 ctx->save_requested = true;
                 ctx->save_tracker++;
+            }
+        }
+        return CFW_WOOT_OK;
+    }
+
+    case 0x1BU: { /* Output 0x1B: setRgbLayer (raw G6: pkt[3]=hdr, pkt[4..171]=6×14 RGB565) */
+        if (pkt_len >= 4U) {
+            uint8_t hdr = pkt[3];
+            bool enabled = ((hdr & 0x01U) != 0U);
+            uint8_t p_idx = (uint8_t)((hdr >> 1) & 0x0FU);
+            uint8_t layer = (uint8_t)((hdr >> 5) & 0x07U);
+            cfw_user_profile_t *lprof = select_user_profile(ctx, p_idx);
+            if (lprof != NULL && layer >= 1U && layer <= 3U) {
+                uint8_t lidx = (uint8_t)(layer - 1U);
+                lprof->rgb.layer_enabled[lidx] = enabled;
+                if (enabled && pkt_len >= (4U + 6U * 14U * 2U)) {
+                    const uint8_t *raw565 = &pkt[4];
+                    for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                        uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+                        uint8_t c = CFW_BOARD_WOOTING_COL[k];
+                        if (r < 6U && c < 14U) {
+                            size_t off = ((size_t)r * 14U + (size_t)c) * 2U;
+                            lprof->rgb.layer_colors_565[lidx][k] = read_u16_le(&raw565[off]);
+                        }
+                    }
+                } else {
+                    for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                        lprof->rgb.layer_colors_565[lidx][k] = 0xFFFFU;
+                    }
+                }
+                ctx->config_dirty = true;
             }
         }
         return CFW_WOOT_OK;

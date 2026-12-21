@@ -60,6 +60,8 @@ typedef struct {
     bool use_per_key;
     uint8_t woot_effects_len;
     uint8_t woot_effects_pb[CFW_RGB_WOOT_EFFECTS_MAX];
+    bool layer_enabled[3];                           /* Fn1..Fn3 層專屬每鍵 RGB 覆寫開關 */
+    uint16_t layer_colors_565[3][CFW_RGB_LED_COUNT]; /* 0xFFFF = 透明不覆寫 */
 } cfw_rgb_profile_t;
 
 typedef struct {
@@ -77,8 +79,9 @@ typedef struct {
     bool prev_pressed[CFW_RGB_LED_COUNT];
     cfw_rgb_ripple_t ripples[CFW_RGB_MAX_RIPPLES];
     uint8_t next_ripple;
-    uint8_t kb_leds; /* 主機 HID Keyboard LED 狀態（bit0=Num, bit1=Caps, bit2=Scroll） */
-    bool fn_locked;  /* Fn1 Lock 狀態 */
+    uint8_t kb_leds;           /* 主機 HID Keyboard LED 狀態（bit0=Num, bit1=Caps, bit2=Scroll） */
+    bool fn_locked;            /* Fn1 Lock 狀態 */
+    uint8_t active_layer_mask; /* 當前活躍 Fn 層（bit1=Fn1, bit2=Fn2, bit3=Fn3） */
     cfw_rgb_color_t frame_keys[CFW_RGB_LED_COUNT];
 } cfw_rgb_state_t;
 

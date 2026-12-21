@@ -160,6 +160,12 @@ void cfw_rgb_profile_default(cfw_rgb_profile_t *profile) {
     for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
         profile->per_key_colors[i] = profile->primary_color;
     }
+    for (uint32_t l = 0U; l < 3U; ++l) {
+        profile->layer_enabled[l] = false;
+        for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
+            profile->layer_colors_565[l][i] = 0xFFFFU;
+        }
+    }
     /* 預填 Wootility RgbEffects Wave(Rainbow, speed=50, Left) 確保首次連線同步 */
     static const uint8_t k_default_wave_pb[8] = {
         0x0AU, 0x06U, 0x0AU, 0x04U, 0x08U, 0x00U, 0x10U, 0x32U,
@@ -424,6 +430,29 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
         state->frame_keys[i].r = scale_u8(c.r, profile->brightness);
         state->frame_keys[i].g = scale_u8(c.g, profile->brightness);
         state->frame_keys[i].b = scale_u8(c.b, profile->brightness);
+    }
+
+    /* 套用活躍 Fn 層專屬 RGB 燈效覆寫（Fn3 > Fn2 > Fn1，0xFFFF 為透明不覆寫） */
+    if (!state->host_control_active && profile->brightness > 0U && state->active_layer_mask != 0U) {
+        int8_t layer_idx = -1;
+        if ((state->active_layer_mask & (1U << 3)) != 0U && profile->layer_enabled[2]) {
+            layer_idx = 2;
+        } else if ((state->active_layer_mask & (1U << 2)) != 0U && profile->layer_enabled[1]) {
+            layer_idx = 1;
+        } else if ((state->active_layer_mask & (1U << 1)) != 0U && profile->layer_enabled[0]) {
+            layer_idx = 0;
+        }
+        if (layer_idx >= 0) {
+            for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
+                uint16_t raw565 = profile->layer_colors_565[layer_idx][i];
+                if (raw565 != 0xFFFFU) {
+                    cfw_rgb_color_t lc = cfw_rgb_from_rgb565(raw565);
+                    state->frame_keys[i].r = scale_u8(lc.r, profile->brightness);
+                    state->frame_keys[i].g = scale_u8(lc.g, profile->brightness);
+                    state->frame_keys[i].b = scale_u8(lc.b, profile->brightness);
+                }
+            }
+        }
     }
 
     /* 套用 CapsLock（key 28）與 FnLock（key 58）指示燈高亮色（僅於未受主機接管且非 0xFFFF 時） */

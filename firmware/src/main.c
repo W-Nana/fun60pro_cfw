@@ -335,6 +335,7 @@ int main(void) {
             last_rgb_ms = now_ms;
             g_rgb_state.kb_leds = bsp_usb_get_kb_leds();
             g_rgb_state.fn_locked = ((g_keymap_rt.toggled_layer_mask & (1U << 1)) != 0U);
+            g_rgb_state.active_layer_mask = g_keymap_rt.active_layer_mask;
             /* 依 GlobalSettings 待機超時執行自動暗燈／自動關燈（按任意鍵立即喚醒） */
             cfw_rgb_profile_t eff_rgb = active_prof->rgb;
             uint32_t idle_ms = now_ms - last_activity_ms;
