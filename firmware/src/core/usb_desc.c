@@ -264,20 +264,119 @@ static const uint8_t g_report_desc_channel[] = {
     0xC0U, /* End Collection */
 };
 
-/* 4. IF3 Consumer Control HID Report Descriptor */
+/* 4. IF3 複合控制介面 HID Report Descriptor（ID 1: Consumer, ID 2: Mouse 5Btns, ID 3: System） */
 static const uint8_t g_report_desc_controls[] = {
-    0x05U, 0x0CU,        /* Usage Page (Consumer) */
-    0x09U, 0x01U,        /* Usage (Consumer Control) */
-    0xA1U, 0x01U,        /* Collection (Application) */
-    0x85U, 0x01U,        /*   Report ID (1) */
-    0x15U, 0x00U,        /*   Logical Minimum (0) */
-    0x26U, 0xA2U, 0x02U, /*   Logical Maximum (0x02A2) */
-    0x19U, 0x00U,        /*   Usage Minimum (0) */
-    0x2AU, 0xA2U, 0x02U, /*   Usage Maximum (0x02A2) */
-    0x75U, 0x10U,        /*   Report Size (16) */
-    0x95U, 0x01U,        /*   Report Count (1) */
-    0x81U, 0x00U,        /*   Input (Data, Array) */
-    0xC0U,               /* End Collection */
+    /* Report ID 1: Consumer Control (3 bytes) */
+    0x05U,
+    0x0CU, /* Usage Page (Consumer) */
+    0x09U,
+    0x01U, /* Usage (Consumer Control) */
+    0xA1U,
+    0x01U, /* Collection (Application) */
+    0x85U,
+    0x01U, /*   Report ID (1) */
+    0x15U,
+    0x00U, /*   Logical Minimum (0) */
+    0x26U,
+    0xA2U,
+    0x02U, /*   Logical Maximum (0x02A2) */
+    0x19U,
+    0x00U, /*   Usage Minimum (0) */
+    0x2AU,
+    0xA2U,
+    0x02U, /*   Usage Maximum (0x02A2) */
+    0x75U,
+    0x10U, /*   Report Size (16) */
+    0x95U,
+    0x01U, /*   Report Count (1) */
+    0x81U,
+    0x00U, /*   Input (Data, Array) */
+    0xC0U, /* End Collection */
+
+    /* Report ID 2: Mouse 5 Buttons (4 bytes: ID, buttons, dx, dy) */
+    0x05U,
+    0x01U, /* Usage Page (Generic Desktop) */
+    0x09U,
+    0x02U, /* Usage (Mouse) */
+    0xA1U,
+    0x01U, /* Collection (Application) */
+    0x09U,
+    0x01U, /*   Usage (Pointer) */
+    0xA1U,
+    0x00U, /*   Collection (Physical) */
+    0x85U,
+    0x02U, /*     Report ID (2) */
+    0x05U,
+    0x09U, /*     Usage Page (Button) */
+    0x19U,
+    0x01U, /*     Usage Minimum (1) */
+    0x29U,
+    0x05U, /*     Usage Maximum (5) */
+    0x15U,
+    0x00U, /*     Logical Minimum (0) */
+    0x25U,
+    0x01U, /*     Logical Maximum (1) */
+    0x95U,
+    0x05U, /*     Report Count (5) */
+    0x75U,
+    0x01U, /*     Report Size (1) */
+    0x81U,
+    0x02U, /*     Input (Data, Var, Abs) */
+    0x95U,
+    0x01U, /*     Report Count (1) */
+    0x75U,
+    0x03U, /*     Report Size (3) */
+    0x81U,
+    0x01U, /*     Input (Const) */
+    0x05U,
+    0x01U, /*     Usage Page (Generic Desktop) */
+    0x09U,
+    0x30U, /*     Usage (X) */
+    0x09U,
+    0x31U, /*     Usage (Y) */
+    0x15U,
+    0x81U, /*     Logical Minimum (-127) */
+    0x25U,
+    0x7FU, /*     Logical Maximum (127) */
+    0x75U,
+    0x08U, /*     Report Size (8) */
+    0x95U,
+    0x02U, /*     Report Count (2) */
+    0x81U,
+    0x06U, /*     Input (Data, Var, Rel) */
+    0xC0U, /*   End Collection */
+    0xC0U, /* End Collection */
+
+    /* Report ID 3: System Control Power / Sleep / Wake (2 bytes) */
+    0x05U,
+    0x01U, /* Usage Page (Generic Desktop) */
+    0x09U,
+    0x80U, /* Usage (System Control) */
+    0xA1U,
+    0x01U, /* Collection (Application) */
+    0x85U,
+    0x03U, /*   Report ID (3) */
+    0x15U,
+    0x00U, /*   Logical Minimum (0) */
+    0x25U,
+    0x01U, /*   Logical Maximum (1) */
+    0x75U,
+    0x01U, /*   Report Size (1) */
+    0x95U,
+    0x03U, /*   Report Count (3) */
+    0x09U,
+    0x81U, /*   Usage (System Power Down) */
+    0x09U,
+    0x82U, /*   Usage (System Sleep) */
+    0x09U,
+    0x83U, /*   Usage (System Wake Up) */
+    0x81U,
+    0x02U, /*   Input (Data, Var, Abs) */
+    0x95U,
+    0x05U, /*   Report Count (5) */
+    0x81U,
+    0x01U, /*   Input (Const) */
+    0xC0U, /* End Collection */
 };
 
 /* 5. IF4 Wooting Analog SDK Key States HID Report Descriptor（Usage Page 0xFF53，64B IN） */

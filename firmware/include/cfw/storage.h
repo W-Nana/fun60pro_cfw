@@ -24,7 +24,7 @@ extern "C" {
 
 #define CFW_STORAGE_MAGIC 0x43303646UL /* "F60C" */
 #define CFW_STORAGE_SCHEMA_VERSION                                                                 \
-    5U /* v5: 每組 Profile 獨立 Tachyon、無損 4 點 DKS 與 Rappy+SOCD 協同 */
+    6U /* v6: 全層 AKC、SOCD 壓底雙鍵、DKS TickRate、混軸、Debounce 與 Heartbeat */
 #define CFW_STORAGE_SECTOR_SIZE 2048U
 #define CFW_STORAGE_CAL_PROTECT_START 0x08032000UL
 #define CFW_STORAGE_CAL_PROTECT_END 0x08033800UL
@@ -36,9 +36,9 @@ typedef struct {
     void *user_ctx;
 } cfw_flash_ops_t;
 
-#define CFW_PROFILE_META_MAX 48U
-#define CFW_GLOBAL_SETTINGS_MAX 48U
-#define CFW_SENSOR_CFG_MAX 32U
+#define CFW_PROFILE_META_MAX 96U
+#define CFW_GLOBAL_SETTINGS_MAX 96U
+#define CFW_SENSOR_CFG_MAX 128U
 
 /* 單組 Profile 之手把類比映射與曲線設定 */
 typedef struct {
@@ -57,8 +57,9 @@ typedef struct {
     cfw_keymap_profile_t keymap;
     cfw_rgb_profile_t rgb;
     cfw_gamepad_profile_t gamepad;
-    bool digital_enabled; /* KBase.isDigitalOn：關閉時僅輸出類比/手把 */
-    uint8_t tachyon_mode; /* 每組 Profile 獨立 Tachyon 極速低延遲模式 (0/1) */
+    bool digital_enabled;  /* KBase.isDigitalOn：關閉時僅輸出類比/手把 */
+    uint8_t tachyon_mode;  /* 每組 Profile 獨立 Tachyon 極速低延遲模式 (0/1) */
+    uint8_t dks_tick_rate; /* KBase.dksTickRate: 0=NoTick(5ms), 1=Tick60(17ms), 2=Tick30(34ms) */
     uint8_t meta_len;
     uint8_t meta_pb[CFW_PROFILE_META_MAX]; /* ProfileMetadata Protobuf（名稱/圖示/顏色） */
 } cfw_user_profile_t;
@@ -72,6 +73,8 @@ typedef struct {
     uint8_t adc_filter_shift; /* 0=完全直通, 1..3=自適應低延遲平滑 */
     uint8_t gamepad_mode;     /* 0=NoGamepad, 1=Xbox, 2=Classic */
     uint8_t hs_mode;          /* 1=High-Speed 8kHz, 0=1kHz */
+    uint8_t usb_force_fs;     /* DeviceConfig bit3: 1=強制 USB Full-Speed 1000 Hz */
+    uint8_t debounce_filter;  /* GlobalSettings f3: 1=啟用自適應去彈跳濾波 */
     uint8_t rgb_dim_mins;     /* 待機自動變暗分鐘數（0=停用） */
     uint8_t rgb_off_mins;     /* 待機自動關燈分鐘數（0=停用） */
     uint8_t rgb_sleep_turn_off;

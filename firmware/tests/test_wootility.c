@@ -901,6 +901,85 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
                                                           resp, sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(2U, resp[5]); /* 僅含 field 2: totalItems=3 */
 
+    /* 驗證 Heartbeat (cmd=73) 回傳真實 Protobuf（含 active_profile 與 rgb_sleeping） */
+    cfg.active_profile = 2U;
+    ctx.rgb_sleeping = true;
+    const uint8_t hb_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 73U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, hb_req, sizeof(hb_req), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(8U, resp[5]);
+    CFW_ASSERT_EQ_UINT(2U, resp[8]);  /* f1: currentProfileIndex = 2 */
+    CFW_ASSERT_EQ_UINT(1U, resp[12]); /* f3: isRgbSleeping = true */
+    cfg.active_profile = 0U;
+    ctx.rgb_sleeping = false;
+
+    /* 驗證 OUT 0x17 debounceFilter=0 聯動關閉 adc_filter_shift */
+    const uint8_t out_gs_df[] = {
+        1U, CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0x17U, 0x01U, 0x02U, 0x00U, 0x18U, 0x00U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_gs_df, sizeof(out_gs_df),
+                                                                 resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, cfg.debounce_filter);
+    CFW_ASSERT_EQ_UINT(0U, cfg.adc_filter_shift);
+
+    /* 驗證 OUT 0x28 每鍵混軸：全鍵 Lekker(4.0mm) + W(idx=0x42) 換 GateronJade(3.3mm) */
+    const uint8_t out_sc_mix[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x28U,
+        0x01U,
+        0x0EU,
+        0x00U,
+        0x0AU,
+        0x08U, /* f1: sensors (len 8) */
+        0x0AU,
+        0x06U, /*   switchGroup (len 6) */
+        0x08U,
+        0x42U, /*     keys: W (row2 col2 = 0x42) */
+        0x12U,
+        0x02U,
+        0x08U,
+        0x02U, /*     _switch: generic=2 (Jade) */
+        0x12U,
+        0x02U,
+        0x08U,
+        0x00U, /* f2: base: generic=0 (Lekker) */
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_sc_mix, sizeof(out_sc_mix), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(400U, cfg.profiles[0].hall[0].full_travel_cmm);
+    CFW_ASSERT_EQ_UINT(330U, cfg.profiles[0].hall[16].full_travel_cmm);
+
+    /* 驗證 OUT 0x18 Fn1 層 SOCD + inputBothOnBottomOut=1 */
+    const uint8_t out_akc_fn1_socd[] = {1U,
+                                        CFW_WOOT_MAGIC_0,
+                                        CFW_WOOT_MAGIC_1,
+                                        0x18U,
+                                        0x01U,
+                                        0x0EU,
+                                        0x00U,
+                                        0x0AU,
+                                        0x0CU,
+                                        0x2AU,
+                                        0x06U,
+                                        0x08U,
+                                        0x63U,
+                                        0x10U,
+                                        0x04U,
+                                        0x18U,
+                                        0x01U,
+                                        0x40U,
+                                        0x61U,
+                                        0x48U,
+                                        0x01U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_akc_fn1_socd,
+                                                                 sizeof(out_akc_fn1_socd), resp,
+                                                                 sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, cfg.profiles[0].keymap.socd_pair_count);
+    CFW_ASSERT_EQ_UINT(1U, cfg.profiles[0].keymap.socd_pairs[0].layer);
+    CFW_ASSERT_TRUE(cfg.profiles[0].keymap.socd_pairs[0].input_both_bottom_out);
+
     /* 驗證 cmd=38 (RELOAD_PROFILE / Discard) 應標記 reload_requested */
     const uint8_t reload_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 38U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, reload_req, sizeof(reload_req),

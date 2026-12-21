@@ -31,7 +31,7 @@ extern "C" {
 #define CFW_DKS_ACTIONS_PER_SLOT 4U
 #define CFW_MODTAP_PULSE_MS 20U
 
-/* 特殊保留鍵碼（0xC0..0xCA 多媒體、0xE8..0xFE 系統/Profile/Fn，不與標準 HID 鍵重疊） */
+/* 特殊保留鍵碼（0xC0..0xD5 多媒體/系統/滑鼠、0xE8..0xFE Profile/Fn，不與標準 HID 鍵重疊） */
 #define CFW_KEYCODE_TRANSPARENT 0x00U
 #define CFW_KEYCODE_MEDIA_STOP 0xC0U
 #define CFW_KEYCODE_MEDIA_CALC 0xC1U
@@ -44,6 +44,17 @@ extern "C" {
 #define CFW_KEYCODE_MEDIA_REFRESH 0xC8U
 #define CFW_KEYCODE_DISP_BRIGHT_DOWN 0xC9U
 #define CFW_KEYCODE_DISP_BRIGHT_UP 0xCAU
+#define CFW_KEYCODE_MEDIA_CTRL_PANEL 0xCBU
+#define CFW_KEYCODE_MEDIA_BOOKMARKS 0xCCU
+#define CFW_KEYCODE_MEDIA_MISSION_CTRL 0xCDU
+#define CFW_KEYCODE_MEDIA_LAUNCHPAD 0xCEU
+#define CFW_KEYCODE_SYS_POWER 0xCFU
+#define CFW_KEYCODE_SYS_SLEEP 0xD0U
+#define CFW_KEYCODE_MOUSE_1 0xD1U
+#define CFW_KEYCODE_MOUSE_2 0xD2U
+#define CFW_KEYCODE_MOUSE_3 0xD3U
+#define CFW_KEYCODE_MOUSE_4 0xD4U
+#define CFW_KEYCODE_MOUSE_5 0xD5U
 #define CFW_KEYCODE_PROFILE_0 0xE8U
 #define CFW_KEYCODE_PROFILE_1 0xE9U
 #define CFW_KEYCODE_PROFILE_2 0xEAU
@@ -96,9 +107,12 @@ typedef enum {
 } cfw_socd_mode_t;
 
 typedef struct {
-    uint8_t key_a;        /* 邏輯鍵索引 A (0..KEY_COUNT-1) */
-    uint8_t key_b;        /* 邏輯鍵索引 B (0..KEY_COUNT-1) */
-    cfw_socd_mode_t mode; /* SOCD 仲裁模式 */
+    uint8_t key_a;              /* 邏輯鍵索引 A (0..KEY_COUNT-1) */
+    uint8_t key_b;              /* 邏輯鍵索引 B (0..KEY_COUNT-1) */
+    cfw_socd_mode_t mode;       /* SOCD 仲裁模式 */
+    uint8_t layer;              /* 生效 Fn 層 (0=Base, 1..3=Fn1..Fn3) */
+    bool input_both_bottom_out; /* true: 雙鍵皆壓底時解除互斥同時輸出 */
+    uint16_t bottom_out_cmm;    /* 壓底判定門檻（0 表示預設 370 cmm） */
 } cfw_socd_pair_t;
 
 typedef struct {
@@ -107,6 +121,7 @@ typedef struct {
     uint8_t hysteresis_cmm;    /* 深度比較遲滯（cmm，避免抖動鬼畜切換） */
     bool enabled;              /* 是否啟用此 Rappy Snappy 配對 */
     cfw_socd_mode_t socd_mode; /* 附帶 SOCD 模式（深度相等或雙鍵壓底時仲裁） */
+    uint8_t layer;             /* 生效 Fn 層 (0=Base, 1..3=Fn1..Fn3) */
 } cfw_rappy_pair_t;
 
 typedef struct {
@@ -132,6 +147,7 @@ typedef struct {
     uint8_t fn3_keycode;    /* Layer 3 (Fn3) 鍵碼（0x00 表示透明穿透） */
     uint8_t hold_keycode;   /* Mod-Tap 長按鍵碼（通常為修飾鍵 0xE0..0xE7） */
     uint8_t dks_slot;       /* DKS 槽位索引（0..CFW_MAX_DKS_SLOTS-1） */
+    uint8_t akc_layer;      /* AKC（DKS/Mod-Tap/Toggle）生效層（0=Base, 1..3=Fn1..Fn3） */
     uint16_t hold_delay_ms; /* Mod-Tap 長按判定時間 / Toggle 長按取消時間（毫秒） */
     cfw_key_mode_t mode;    /* 按鍵行為模式 */
 } cfw_key_binding_t;
@@ -159,10 +175,12 @@ typedef struct {
     uint8_t toggled_layer_mask;                     /* bit1=Fn1, bit2=Fn2, bit3=Fn3 */
     uint8_t active_layer_mask;                      /* 本幀實際活躍層（Hold | Toggle） */
     uint16_t consumer_usage;                        /* 本幀多媒體 Consumer Usage（0=無） */
-    int8_t profile_select_event;                    /* -1=無事件, 0..3=直接切換指定 Profile */
-    int8_t brightness_delta_event;                  /* 0=無事件, +1=亮度+, -1=亮度- */
-    bool profile_next_event;                        /* 單次邊緣事件：切換下一個 Profile */
-    bool tachyon_toggle_event;                      /* 單次邊緣事件：切換 Tachyon Mode */
+    uint8_t mouse_buttons;                          /* 本幀滑鼠按鈕位元（bit0..4 = Mouse 1..5） */
+    uint8_t system_control;        /* 本幀系統電源控制位元（bit0=Power, bit1=Sleep） */
+    int8_t profile_select_event;   /* -1=無事件, 0..3=直接切換指定 Profile */
+    int8_t brightness_delta_event; /* 0=無事件, +1=亮度+, -1=亮度- */
+    bool profile_next_event;       /* 單次邊緣事件：切換下一個 Profile */
+    bool tachyon_toggle_event;     /* 單次邊緣事件：切換 Tachyon Mode */
     bool reports_disabled;
 } cfw_keymap_runtime_t;
 

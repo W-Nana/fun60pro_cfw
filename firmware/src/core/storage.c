@@ -56,6 +56,8 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
     cfg->adc_filter_shift = 1U;
     cfg->gamepad_mode = 2U; /* 預設啟用 Classic HID Gamepad 模式（與 PID 0x1321 一致） */
     cfg->hs_mode = 1U;
+    cfg->usb_force_fs = 0U;
+    cfg->debounce_filter = 1U;
     cfg->rgb_dim_mins = 5U;
     cfg->rgb_off_mins = 10U;
     cfg->rgb_sleep_turn_off = 0U;
@@ -81,6 +83,7 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
         cfg->profiles[p].gamepad.override_keyboard = false;
         cfg->profiles[p].digital_enabled = true;
         cfg->profiles[p].tachyon_mode = 0U;
+        cfg->profiles[p].dks_tick_rate = 2U; /* Wootility 預設 Tick30 (34 ms) */
         /* 預設 ProfileMetadata：field 1 = "Profile 1".."Profile 4" */
         uint8_t meta_def[11] = {
             0x0AU, 0x09U, 'P', 'r', 'o', 'f', 'i', 'l', 'e', ' ', (uint8_t)('1' + p),

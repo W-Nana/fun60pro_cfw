@@ -181,6 +181,8 @@ int main(void) {
     uint32_t last_activity_ms = 0UL;
     uint32_t dirty_since_ms = 0UL;
     uint16_t prev_consumer_usage = 0U;
+    uint8_t prev_mouse_buttons = 0U;
+    uint8_t prev_system_control = 0U;
     uint8_t prev_kb_leds = 0U;
     uint8_t prev_layer_mask = 0U;
     uint8_t prev_idle_tier = 0U;
@@ -313,10 +315,18 @@ int main(void) {
             tachyon_rgb_synced = false;
         }
 
-        /* IF3 多媒體／系統控制鍵（僅狀態變更時送出） */
+        /* IF3 多媒體／滑鼠按鍵／系統電源控制（僅狀態變更時送出，同一端點分時送出） */
         if (g_keymap_rt.consumer_usage != prev_consumer_usage) {
             if (bsp_usb_send_controls(g_keymap_rt.consumer_usage)) {
                 prev_consumer_usage = g_keymap_rt.consumer_usage;
+            }
+        } else if (g_keymap_rt.mouse_buttons != prev_mouse_buttons) {
+            if (bsp_usb_send_mouse(g_keymap_rt.mouse_buttons)) {
+                prev_mouse_buttons = g_keymap_rt.mouse_buttons;
+            }
+        } else if (g_keymap_rt.system_control != prev_system_control) {
+            if (bsp_usb_send_system(g_keymap_rt.system_control)) {
+                prev_system_control = g_keymap_rt.system_control;
             }
         }
 
@@ -345,6 +355,7 @@ int main(void) {
                    idle_ms >= (uint32_t)g_config.rgb_dim_mins * 60000UL) {
             idle_tier = 1U;
         }
+        g_woot_ctx.rgb_sleeping = (idle_tier == 2U);
         if (cur_kb_leds != prev_kb_leds || g_keymap_rt.active_layer_mask != prev_layer_mask ||
             idle_tier != prev_idle_tier || active_prof_idx != prev_active_prof) {
             tachyon_rgb_synced = false;

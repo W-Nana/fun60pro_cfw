@@ -22,7 +22,7 @@ static volatile bool g_kb_tx_busy = false;
 static volatile bool g_ch_tx_busy = false;
 static volatile bool g_ctrl_tx_busy = false;
 static volatile bool g_analog_tx_busy = false;
-static uint8_t g_ctrl_report_buf[3];
+static uint8_t g_ctrl_report_buf[4];
 
 static uint8_t g_ep0_rx_buf[64];
 static uint8_t g_ch_out_pkt[64];
@@ -434,12 +434,35 @@ bool bsp_usb_send_controls(uint16_t consumer_usage) {
     if (!bsp_usb_is_configured() || g_ctrl_tx_busy) {
         return false;
     }
-    g_ctrl_report_buf[0] = 0x01U; /* Report ID 1 */
+    g_ctrl_report_buf[0] = 0x01U; /* Report ID 1: Consumer Control */
     g_ctrl_report_buf[1] = (uint8_t)(consumer_usage & 0xFFU);
     g_ctrl_report_buf[2] = (uint8_t)((consumer_usage >> 8) & 0xFFU);
     g_ctrl_tx_busy = true;
-    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CONTROLS_IN, g_ctrl_report_buf,
-                  sizeof(g_ctrl_report_buf));
+    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CONTROLS_IN, g_ctrl_report_buf, 3U);
+    return true;
+}
+
+bool bsp_usb_send_mouse(uint8_t buttons) {
+    if (!bsp_usb_is_configured() || g_ctrl_tx_busy) {
+        return false;
+    }
+    g_ctrl_report_buf[0] = 0x02U; /* Report ID 2: Mouse 5 Buttons */
+    g_ctrl_report_buf[1] = (uint8_t)(buttons & 0x1FU);
+    g_ctrl_report_buf[2] = 0x00U;
+    g_ctrl_report_buf[3] = 0x00U;
+    g_ctrl_tx_busy = true;
+    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CONTROLS_IN, g_ctrl_report_buf, 4U);
+    return true;
+}
+
+bool bsp_usb_send_system(uint8_t sys_bits) {
+    if (!bsp_usb_is_configured() || g_ctrl_tx_busy) {
+        return false;
+    }
+    g_ctrl_report_buf[0] = 0x03U; /* Report ID 3: System Control */
+    g_ctrl_report_buf[1] = (uint8_t)(sys_bits & 0x07U);
+    g_ctrl_tx_busy = true;
+    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CONTROLS_IN, g_ctrl_report_buf, 2U);
     return true;
 }
 

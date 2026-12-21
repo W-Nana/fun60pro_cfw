@@ -360,6 +360,37 @@ static void test_keymap_review_regressions(void) {
     cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 510U, boot, nkro);
     CFW_ASSERT_TRUE(!nkro_has_key(nkro, 0x04U));
     CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x07U));
+
+    /* 4. SOCD inputBothOnBottomOut：半壓互斥，雙鍵壓底 (>=375 cmm) 同時輸出 A+D */
+    prof.rappy_pair_count = 0U;
+    prof.socd_pair_count = 1U;
+    prof.socd_pairs[0].key_a = 29U;
+    prof.socd_pairs[0].key_b = 31U;
+    prof.socd_pairs[0].mode = CFW_SOCD_NEUTRAL;
+    prof.socd_pairs[0].layer = 0U;
+    prof.socd_pairs[0].input_both_bottom_out = true;
+    prof.socd_pairs[0].bottom_out_cmm = 375U;
+    travel[29] = 250U;
+    travel[31] = 250U;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 520U, boot, nkro);
+    CFW_ASSERT_TRUE(!nkro_has_key(nkro, 0x04U));
+    CFW_ASSERT_TRUE(!nkro_has_key(nkro, 0x07U));
+    travel[29] = 390U;
+    travel[31] = 390U;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 530U, boot, nkro);
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x04U));
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x07U));
+
+    /* 5. Mouse 1..5 與 System Power/Sleep 報表輸出 */
+    prof.socd_pair_count = 0U;
+    prof.keys[0].base_keycode = CFW_KEYCODE_MOUSE_1;
+    prof.keys[1].base_keycode = CFW_KEYCODE_SYS_SLEEP;
+    memset(pressed, 0, sizeof(pressed));
+    pressed[0] = true;
+    pressed[1] = true;
+    cfw_keymap_build_reports_ex(&rt, &prof, pressed, travel, 540U, boot, nkro);
+    CFW_ASSERT_EQ_UINT(0x01U, rt.mouse_buttons);
+    CFW_ASSERT_EQ_UINT(0x02U, rt.system_control);
 }
 
 int main(void) {

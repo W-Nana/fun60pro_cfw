@@ -23,7 +23,7 @@ static bool is_modifier_keycode(uint8_t kc) {
 }
 
 static bool is_special_keycode(uint8_t kc) {
-    return (kc >= 0xC0U && kc <= 0xCAU) || (kc >= 0xE8U && kc <= 0xFEU);
+    return (kc >= 0xC0U && kc <= 0xD5U) || (kc >= 0xE8U && kc <= 0xFEU);
 }
 
 static uint16_t special_to_consumer_usage(uint8_t kc) {
@@ -42,11 +42,14 @@ static uint16_t special_to_consumer_usage(uint8_t kc) {
         return 0x00B6U;
     case CFW_KEYCODE_MEDIA_STOP:
         return 0x00B7U;
+    case CFW_KEYCODE_MEDIA_CTRL_PANEL:
+        return 0x0183U;
     case CFW_KEYCODE_MEDIA_CALC:
         return 0x0192U;
     case CFW_KEYCODE_MEDIA_EMAIL:
         return 0x018AU;
     case CFW_KEYCODE_MEDIA_BROWSER:
+        return 0x0194U;
     case CFW_KEYCODE_MEDIA_HOME:
         return 0x0223U;
     case CFW_KEYCODE_MEDIA_SEARCH:
@@ -57,6 +60,12 @@ static uint16_t special_to_consumer_usage(uint8_t kc) {
         return 0x0225U;
     case CFW_KEYCODE_MEDIA_REFRESH:
         return 0x0227U;
+    case CFW_KEYCODE_MEDIA_BOOKMARKS:
+        return 0x022AU;
+    case CFW_KEYCODE_MEDIA_MISSION_CTRL:
+        return 0x029FU;
+    case CFW_KEYCODE_MEDIA_LAUNCHPAD:
+        return 0x02A2U;
     case CFW_KEYCODE_DISP_BRIGHT_DOWN:
         return 0x0070U;
     case CFW_KEYCODE_DISP_BRIGHT_UP:
@@ -66,14 +75,46 @@ static uint16_t special_to_consumer_usage(uint8_t kc) {
     }
 }
 
+static uint8_t highest_active_layer(uint8_t layer_mask) {
+    if ((layer_mask & (1U << 3)) != 0U) {
+        return 3U;
+    }
+    if ((layer_mask & (1U << 2)) != 0U) {
+        return 2U;
+    }
+    if ((layer_mask & (1U << 1)) != 0U) {
+        return 1U;
+    }
+    return 0U;
+}
+
 static void add_keycode_to_reports(uint8_t kc, uint8_t boot_report[CFW_HID_BOOT_REPORT_SIZE],
                                    uint8_t nkro_report[CFW_HID_NKRO_REPORT_SIZE], uint8_t *boot_idx,
-                                   bool *boot_overflow, uint16_t *consumer_usage) {
+                                   bool *boot_overflow, uint16_t *consumer_usage,
+                                   uint8_t *mouse_buttons, uint8_t *system_control) {
     if (kc == CFW_KEYCODE_TRANSPARENT) {
         return;
     }
 
     if (is_special_keycode(kc)) {
+        if (kc >= CFW_KEYCODE_MOUSE_1 && kc <= CFW_KEYCODE_MOUSE_5) {
+            if (mouse_buttons != NULL) {
+                *mouse_buttons |= (uint8_t)(1U << (kc - CFW_KEYCODE_MOUSE_1));
+            }
+            return;
+        }
+        if (kc == CFW_KEYCODE_SYS_POWER) {
+            if (system_control != NULL) {
+                *system_control |= 0x01U;
+            }
+            return;
+        }
+        if (kc == CFW_KEYCODE_SYS_SLEEP) {
+            if (system_control != NULL) {
+                *system_control |= 0x02U;
+            }
+            return;
+        }
         uint16_t cu = special_to_consumer_usage(kc);
         if (cu != 0U && consumer_usage != NULL) {
             *consumer_usage = cu;
@@ -127,7 +168,8 @@ static void process_dks_key(cfw_keymap_runtime_t *rt, uint32_t key_idx, const cf
                             uint16_t travel, uint32_t now_ms,
                             uint8_t boot_report[CFW_HID_BOOT_REPORT_SIZE],
                             uint8_t nkro_report[CFW_HID_NKRO_REPORT_SIZE], uint8_t *boot_idx,
-                            bool *boot_overflow, uint16_t *consumer_usage) {
+                            bool *boot_overflow, uint16_t *consumer_usage, uint8_t *mouse_buttons,
+                            uint8_t *system_control) {
     uint8_t stage = rt->dks_stage[key_idx];
     uint8_t edge_mask = 0U;
 
@@ -242,7 +284,7 @@ static void process_dks_key(cfw_keymap_runtime_t *rt, uint32_t key_idx, const cf
 
         if (active) {
             add_keycode_to_reports(act->keycode, boot_report, nkro_report, boot_idx, boot_overflow,
-                                   consumer_usage);
+                                   consumer_usage, mouse_buttons, system_control);
         }
     }
 }
@@ -322,21 +364,61 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
     }
 
     rt->consumer_usage = 0U;
+    rt->mouse_buttons = 0U;
+    rt->system_control = 0U;
     rt->profile_select_event = -1;
     rt->brightness_delta_event = 0;
     rt->profile_next_event = false;
     rt->tachyon_toggle_event = false;
+
+    /* 步驟 0：先計算 4 層活躍遮罩（Toggle 邊緣 + Hold 鍵 + Mod-Tap Hold 層），供各層 AKC 精確判定 */
+    for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
+        bool rising = raw_pressed[i] && !rt->prev_raw[i];
+        uint8_t base_kc = profile->keys[i].base_keycode;
+        if (rising) {
+            if (base_kc == CFW_KEYCODE_FN1_TOGGLE) {
+                rt->toggled_layer_mask ^= (uint8_t)(1U << 1);
+            } else if (base_kc == CFW_KEYCODE_FN2_TOGGLE) {
+                rt->toggled_layer_mask ^= (uint8_t)(1U << 2);
+            } else if (base_kc == CFW_KEYCODE_FN3_TOGGLE) {
+                rt->toggled_layer_mask ^= (uint8_t)(1U << 3);
+            }
+        }
+    }
+    uint8_t active_layer_mask = rt->toggled_layer_mask;
+    for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
+        bool curr = raw_pressed[i];
+        uint8_t base_kc = profile->keys[i].base_keycode;
+        uint8_t hold_kc = profile->keys[i].hold_keycode;
+        bool mt_holding = (profile->keys[i].mode == CFW_KEY_MODE_MOD_TAP &&
+                           rt->modtap_state[i] == MODTAP_HOLDING && curr);
+        if (curr) {
+            if (base_kc == CFW_KEYCODE_FN1_HOLD ||
+                (mt_holding && hold_kc == CFW_KEYCODE_FN1_HOLD)) {
+                active_layer_mask |= (1U << 1);
+            } else if (base_kc == CFW_KEYCODE_FN2_HOLD ||
+                       (mt_holding && hold_kc == CFW_KEYCODE_FN2_HOLD)) {
+                active_layer_mask |= (1U << 2);
+            } else if (base_kc == CFW_KEYCODE_FN3_HOLD ||
+                       (mt_holding && hold_kc == CFW_KEYCODE_FN3_HOLD)) {
+                active_layer_mask |= (1U << 3);
+            }
+        }
+    }
+    rt->active_layer_mask = active_layer_mask;
+    uint8_t cur_layer = highest_active_layer(active_layer_mask);
 
     bool effective[CFW_MATRIX_KEY_COUNT];
     bool any_other_rising_edge = false;
     uint32_t rising_edge_count = 0U;
     uint32_t first_rising_idx = CFW_MATRIX_KEY_COUNT;
 
-    /* 步驟 1：統計新按下邊緣、更新時間戳、Toggle 鎖存（含長按放開自動取消） */
+    /* 步驟 1：統計新按下邊緣、更新時間戳、Toggle 鎖存（依 akc_layer 生效並支援長按放開自動取消） */
     for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         bool curr = raw_pressed[i];
         bool prev = rt->prev_raw[i];
         const cfw_key_binding_t *bind = &profile->keys[i];
+        bool toggle_on_layer = (bind->mode == CFW_KEY_MODE_TOGGLE && bind->akc_layer == cur_layer);
 
         if (curr && !prev) {
             rt->press_timestamp_ms[i] = now_ms;
@@ -344,12 +426,12 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
             if (first_rising_idx == CFW_MATRIX_KEY_COUNT) {
                 first_rising_idx = i;
             }
-            if (bind->mode == CFW_KEY_MODE_TOGGLE) {
+            if (toggle_on_layer) {
                 rt->toggle_latched[i] = !rt->toggle_latched[i];
             }
         } else if (!curr && prev) {
             /* Wooting Toggle Key 行為：若按住超過 hold_delay_ms 後放開，自動解除鎖存防誤觸 */
-            if (bind->mode == CFW_KEY_MODE_TOGGLE && bind->hold_delay_ms > 0U) {
+            if (toggle_on_layer && bind->hold_delay_ms > 0U) {
                 uint32_t held_ms = now_ms - rt->press_timestamp_ms[i];
                 if (held_ms >= (uint32_t)bind->hold_delay_ms) {
                     rt->toggle_latched[i] = false;
@@ -357,10 +439,10 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
             }
         }
 
-        effective[i] = (bind->mode == CFW_KEY_MODE_TOGGLE) ? rt->toggle_latched[i] : curr;
+        effective[i] = toggle_on_layer ? rt->toggle_latched[i] : curr;
     }
 
-    /* 步驟 2：Rappy Snappy（雙鍵物理深度優先仲裁，對齊 Wooting 60HE v2） */
+    /* 步驟 2：Rappy Snappy（雙鍵物理深度優先仲裁，支援層級與附帶 SOCD 協同） */
     if (travel_cmm != NULL) {
         uint8_t rp_count = profile->rappy_pair_count;
         if (rp_count > CFW_MAX_RAPPY_PAIRS) {
@@ -368,7 +450,7 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         }
         for (uint8_t r = 0U; r < rp_count; ++r) {
             const cfw_rappy_pair_t *rp = &profile->rappy_pairs[r];
-            if (!rp->enabled || rp->key_a >= CFW_MATRIX_KEY_COUNT ||
+            if (!rp->enabled || rp->layer != cur_layer || rp->key_a >= CFW_MATRIX_KEY_COUNT ||
                 rp->key_b >= CFW_MATRIX_KEY_COUNT || rp->key_a == rp->key_b) {
                 continue;
             }
@@ -425,15 +507,16 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         }
     }
 
-    /* 步驟 3：執行 SOCD / Snappy Tappy（4 模式：Last / Neutral / First / Priority A/B） */
+    /* 步驟 3：執行 SOCD / Snappy Tappy（4 模式 + 層級 + 壓底雙鍵同時輸出） */
     uint8_t pair_count = profile->socd_pair_count;
     if (pair_count > CFW_MAX_SOCD_PAIRS) {
         pair_count = CFW_MAX_SOCD_PAIRS;
     }
     for (uint8_t p = 0U; p < pair_count; ++p) {
         const cfw_socd_pair_t *pair = &profile->socd_pairs[p];
-        if (pair->mode == CFW_SOCD_OFF || pair->key_a >= CFW_MATRIX_KEY_COUNT ||
-            pair->key_b >= CFW_MATRIX_KEY_COUNT || pair->key_a == pair->key_b) {
+        if (pair->mode == CFW_SOCD_OFF || pair->layer != cur_layer ||
+            pair->key_a >= CFW_MATRIX_KEY_COUNT || pair->key_b >= CFW_MATRIX_KEY_COUNT ||
+            pair->key_a == pair->key_b) {
             continue;
         }
         uint8_t a = pair->key_a;
@@ -450,6 +533,12 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         } else if (!a_on && !b_on) {
             rt->socd_last_winner[p] = 0U;
         } else {
+            /* 若啟用壓底雙鍵同時輸出且兩鍵均已壓至底端，直接保留雙鍵 */
+            uint16_t bo_thresh = (pair->bottom_out_cmm > 0U) ? pair->bottom_out_cmm : 370U;
+            if (pair->input_both_bottom_out && travel_cmm != NULL && travel_cmm[a] >= bo_thresh &&
+                travel_cmm[b] >= bo_thresh) {
+                continue;
+            }
             /* 雙鍵同時按下 */
             if (pair->mode == CFW_SOCD_LAST_INPUT) {
                 if (a_edge && !b_edge) {
@@ -479,43 +568,6 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         }
     }
 
-    /* 步驟 4：計算 4 層活躍遮罩（先更新所有 Toggle 邊緣，再統一疊加 Hold 層與 Mod-Tap Hold 層） */
-    for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
-        bool rising = raw_pressed[i] && !rt->prev_raw[i];
-        uint8_t base_kc = profile->keys[i].base_keycode;
-        if (rising) {
-            if (base_kc == CFW_KEYCODE_FN1_TOGGLE) {
-                rt->toggled_layer_mask ^= (uint8_t)(1U << 1);
-            } else if (base_kc == CFW_KEYCODE_FN2_TOGGLE) {
-                rt->toggled_layer_mask ^= (uint8_t)(1U << 2);
-            } else if (base_kc == CFW_KEYCODE_FN3_TOGGLE) {
-                rt->toggled_layer_mask ^= (uint8_t)(1U << 3);
-            }
-        }
-    }
-    uint8_t active_layer_mask = rt->toggled_layer_mask;
-    for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
-        bool curr = effective[i];
-        uint8_t base_kc = profile->keys[i].base_keycode;
-        uint8_t hold_kc = profile->keys[i].hold_keycode;
-        bool mt_holding = (profile->keys[i].mode == CFW_KEY_MODE_MOD_TAP &&
-                           rt->modtap_state[i] == MODTAP_HOLDING && curr);
-        if (curr) {
-            if (base_kc == CFW_KEYCODE_FN1_HOLD ||
-                (mt_holding && hold_kc == CFW_KEYCODE_FN1_HOLD)) {
-                active_layer_mask |= (1U << 1);
-            } else if (base_kc == CFW_KEYCODE_FN2_HOLD ||
-                       (mt_holding && hold_kc == CFW_KEYCODE_FN2_HOLD)) {
-                active_layer_mask |= (1U << 2);
-            } else if (base_kc == CFW_KEYCODE_FN3_HOLD ||
-                       (mt_holding && hold_kc == CFW_KEYCODE_FN3_HOLD)) {
-                active_layer_mask |= (1U << 3);
-            }
-        }
-    }
-
-    rt->active_layer_mask = active_layer_mask;
-
     /* 記錄本幀原始按壓供下一幀邊緣偵測 */
     bool prev_snapshot[CFW_MATRIX_KEY_COUNT];
     memcpy(prev_snapshot, rt->prev_raw, sizeof(prev_snapshot));
@@ -527,27 +579,30 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         return;
     }
 
-    /* 步驟 5：建構 6KRO Boot、28B NKRO 與 Consumer Control 報表（含 DKS / Mod-Tap / 快捷事件） */
+    /* 步驟 5：建構 6KRO Boot、28B NKRO、Consumer、Mouse 與 System Control 報表 */
     uint8_t boot_idx = 0U;
     bool boot_overflow = false;
     uint16_t consumer = 0U;
+    uint8_t mouse_btns = 0U;
+    uint8_t sys_ctrl = 0U;
 
     for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         const cfw_key_binding_t *bind = &profile->keys[i];
 
-        /* DKS 4 觸發點模式（Base 層或已進行中之 DKS 必須完成釋放，避免切層卡鍵） */
+        /* DKS 4 觸發點模式（對應 akc_layer 或已啟動之 DKS 必須完成釋放，避免切層卡鍵） */
         if (bind->mode == CFW_KEY_MODE_DKS && travel_cmm != NULL &&
             bind->dks_slot < CFW_MAX_DKS_SLOTS &&
-            (active_layer_mask == 0U || rt->dks_stage[i] != DKS_STAGE_IDLE ||
+            (bind->akc_layer == cur_layer || rt->dks_stage[i] != DKS_STAGE_IDLE ||
              rt->dks_hold_mask[i] != 0U)) {
             process_dks_key(rt, i, &profile->dks_slots[bind->dks_slot], travel_cmm[i], now_ms,
-                            boot_report, nkro_report, &boot_idx, &boot_overflow, &consumer);
+                            boot_report, nkro_report, &boot_idx, &boot_overflow, &consumer,
+                            &mouse_btns, &sys_ctrl);
             continue;
         }
 
-        /* Mod-Tap 完整狀態機（非 IDLE 時即使處於 Fn 層仍須完成釋放，杜絕 Hold=Fn 鎖死） */
+        /* Mod-Tap 完整狀態機（非 IDLE 時即使切層仍須完成釋放，杜絕 Hold=Fn 鎖死） */
         if (bind->mode == CFW_KEY_MODE_MOD_TAP && bind->hold_keycode != CFW_KEYCODE_TRANSPARENT &&
-            (active_layer_mask == 0U || rt->modtap_state[i] != MODTAP_IDLE)) {
+            (bind->akc_layer == cur_layer || rt->modtap_state[i] != MODTAP_IDLE)) {
             uint8_t st = rt->modtap_state[i];
             any_other_rising_edge =
                 (rising_edge_count > 1U) || (rising_edge_count == 1U && first_rising_idx != i);
@@ -565,7 +620,7 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
                 }
                 if (st == MODTAP_HOLDING) {
                     add_keycode_to_reports(bind->hold_keycode, boot_report, nkro_report, &boot_idx,
-                                           &boot_overflow, &consumer);
+                                           &boot_overflow, &consumer, &mouse_btns, &sys_ctrl);
                 }
             } else {
                 if (st == MODTAP_PENDING) {
@@ -579,7 +634,8 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
                 if (st == MODTAP_TAP_PULSE) {
                     if ((int32_t)(rt->modtap_pulse_until_ms[i] - now_ms) > 0) {
                         add_keycode_to_reports(bind->base_keycode, boot_report, nkro_report,
-                                               &boot_idx, &boot_overflow, &consumer);
+                                               &boot_idx, &boot_overflow, &consumer, &mouse_btns,
+                                               &sys_ctrl);
                     } else {
                         st = MODTAP_IDLE;
                         rt->modtap_pulse_until_ms[i] = 0UL;
@@ -622,10 +678,13 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
             }
         }
 
-        add_keycode_to_reports(kc, boot_report, nkro_report, &boot_idx, &boot_overflow, &consumer);
+        add_keycode_to_reports(kc, boot_report, nkro_report, &boot_idx, &boot_overflow, &consumer,
+                               &mouse_btns, &sys_ctrl);
     }
 
     rt->consumer_usage = consumer;
+    rt->mouse_buttons = mouse_btns;
+    rt->system_control = sys_ctrl;
 
     /* Boot 協定規範：超過 6 鍵時填入 RollOver Error (0x01) */
     if (boot_overflow) {

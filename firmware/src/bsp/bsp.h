@@ -58,6 +58,8 @@ uint8_t bsp_usb_get_kb_leds(void);
 bool bsp_usb_send_gamepad(const uint8_t report[12]);
 bool bsp_usb_send_keyboard(const uint8_t *report, size_t len);
 bool bsp_usb_send_controls(uint16_t consumer_usage);
+bool bsp_usb_send_mouse(uint8_t buttons);
+bool bsp_usb_send_system(uint8_t sys_bits);
 bool bsp_usb_send_analog(const uint8_t report[CFW_WOOT_ANALOG_REPORT_SIZE]);
 void bsp_usb_poll_channel(void);
 
