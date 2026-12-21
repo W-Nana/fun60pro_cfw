@@ -30,11 +30,17 @@
 > - **然而**，原廠 App（`v309`）在處理軟體指令 `0x7F 55AA55AA`（`ENTER_BOOTLOADER`）時，會先硬編碼擦除 `0x08028000`（主設定頁）與 `0x08033800`–`0x080377FF`（8 頁磁軸設定區），才寫入 `0x08004800 = 0x55AA55AA` 並重開進入 `3151:502A`。若需保留既有板載配置，必須先備份設定或改由硬體 BOOT0 進入 AT32 ROM-DFU（`2E3C:DF11`）。
 > - 每次連結完成後請務必使用 `uv run fun60pro verify-image <bin>` 檢查映像檔大小、Initial SP 與 Reset Vector 是否落在合法範圍內。
 
-## 3. 類比磁軸矩陣與 RGB 介面（RY5088 參考設計）
+## 3. 類比磁軸矩陣與 RGB 介面（`dev_id = 2304` 實機反組譯與實測驗證）
 
-- **掃描方式**：單一 ADC 通道（`ADC1 CH2 / PA2`）搭配外部欄計數器（`PA4`/`PA5`/`PA6`）與 3-bit 列多工器（`PC6`/`PC7`/`PC8`），使能接腳 `PF7`，共 `14 × 6 = 84` 個掃描點，對應 60% ANSI 實體 61 鍵。
-- **感測方向**：預設為按下按鍵時 ADC 數值下降（`travel = baseline - raw`）。
-- **逐鍵 RGB（WS2812）**：透過 `SPI2`（掛載於 108 MHz APB1，經除頻產生 WS2812 時序）搭配 `DMA1` 與 `PA10 (AF5)` 輸出蛇形排列之 GRB 位元串流。
+- **掃描方式**：單一 ADC 通道（`ADC1 CH2 / PA2`，27 MHz `ADC_DIV_8`）搭配外部欄移位暫存器（`PA4` Data/Reset、`PA5` Clock、`PA6` Strobe）與 3-bit 列多工器（`PC6`/`PC7`/`PC8`），共 `14 × 6 = 84` 個掃描點，對應 60% ANSI 實體 61 鍵。
+- **板級電源與使能腳位（`2304_v309` 反組譯與實機 ADC 驗證）**：
+  - `PA7`、`PC4`、`PC5`、`PC14`：推挽拉高（霍爾矩陣／類比開關與基準電源使能）。
+  - `PF7`：推挽拉低（Active-Low 多工致能；誤拉高將導致全鍵 ADC 浮空掉壓至 ~345）。
+  - `PB13`：推挽拉高（WS2812 RGB 5V MOSFET 供電開關）。
+- **實測穩壓時序與 ADC 特性**：
+  - 欄供電開啟（`PA6=LOW`）穩壓 `5.0 µs`（1080 cycles @ 216 MHz），列多工切換穩壓 `1.0 µs`（216 cycles），Clock 脈寬 ~28 ns。
+  - 實機靜止霍爾基準約 **`2155–2180 / 4095`**，雜訊僅 **`±3–4 LSB`（< 0.1% 滿量程）**；按下時 ADC 數值下降（`travel = baseline - raw`）。
+- **逐鍵 RGB（WS2812）**：透過 `SPI2`（108 MHz APB1 / 16 = 6.75 MHz）搭配 `DMA1` 與 `PA10 (AF5)` 輸出蛇形排列之 GRB 位元串流（需先拉高 `PB13` 供電）。
 
 ## 4. 實機寫入與安全回退驗證紀錄（2026-12-21）
 
@@ -64,6 +70,24 @@
 - **Bring-up 關鍵排錯紀要**：
   1. AT32F405 `OTGHS` 必須顯式啟用 `CRM_OTGHSPHY_PERIPH_CLOCK`（為 `enum` 非巨集）並設定 `crm_usb_phy12_clock_select(CRM_USB_PHY12_CLOCK_HEXT_DIV_1)`。
   2. `Reset_Handler` 進入 `main()` 前須執行 `cpsie i` 清除 Bootloader 跳轉可能殘留的 `PRIMASK` 中斷遮罩。
-  3. 拉高 `PF7` 霍爾感測器使能電源後須等待至少 `10 ms` 讓電源穩壓，避免開機瞬間 ADC 誤判按鍵按下。
+  3. 實測 `dev_id = 2304` 必須拉高 `PA7`/`PB13`/`PC4`/`PC5`/`PC14` 並將 `PF7` 設為低電位，且滿足 `5.0 µs` 欄穩壓與 `1.0 µs` 列多工穩壓。
+
+## 6. Wooting 60HE (v2) 低延遲高效能版實機驗證紀錄（2026-12-21）
+
+已使用管線化重疊掃描 + `-O2` + 零除法 Q16 磁軸 + 完整 60HE v2 引擎（`31,784 B` Bring-up 映像，cks `0x3332F6`）完成實機安全閉環實測：
+
+- **USB 2.0 HS 8000 Hz 列舉**：成功於 **480 Mbps** 列舉為 **Wooting 60HE v2 (`VID:PID = 31E3:1342`)**，5 個 HID 介面完整就緒，產品名稱 `Wooting 60HE v2 (FUN60 Pro CFW)`。
+- **13 / 13 項協定與診斷握手全數 PASS**：
+  - `GetVersion` → `v2.11.0` (`02 0b 00`)
+  - `GetDeviceSettings` → `04 00 11 40 1f 01 ff`（8000 Hz、NoGamepad、60HE v2 全功能旗標）
+  - `GetActiveProfile` → `0`、`GetTachyon` → `0`、`GetPollingRate` → `8000 Hz`（`filter_shift=1`）
+  - 實機原始 ADC 讀值驗證（零幽靈按鍵）：
+    - `Esc (key 0)`：`raw=2162`, `base=2166`, `travel=0.00 mm`, `pressed=False`
+    - `W (key 16)`：`raw=2175`, `base=2179`, `travel=0.00 mm`, `pressed=False`
+    - `Space (key 56)`：`raw=2155`, `base=2158`, `travel=0.00 mm`, `pressed=False`
+- **DWT 硬體週期實機效能遙測（`GetPerfStats 0x3F`）**：
+  - 連續掃描 **6,565 幀**：`avg = 250 µs`（`~4,000 Hz`）、`last = 244 µs`（`~4,100 Hz`）、`peak = 307 µs`、`kb_tx = 0`（零誤觸發）。
+- **安全軟體退回與原廠還原**：發送 `EnterUpdateMode (cmd=2)` 後立即重返 `3151:502A`，自動刷回原廠 `2304_v309` 並還原 575 筆板載配置，逐項比對 **100% 零差異**。
+
 
 
