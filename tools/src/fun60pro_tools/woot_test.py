@@ -259,7 +259,7 @@ def run_woot_protocol_verify(channel_hidraw: Path) -> tuple[int, list[str]]:
         ("getProfileCount(Default)", 62, b"\x00", 1),
         ("getProfileCount(Linked)", 62, b"\x01", 1),
         ("getProfileSaveTracker(p0)", 72, b"\x00", 4),
-        ("heartbeat", 73, b"", 0),
+        ("heartbeat", 73, b"", 8),
         ("getKeyboardColors(168B)", 74, b"", 168),
         ("eventSubscription", 76, b"\x01", 0),
         ("getHs", 81, b"", 1),
