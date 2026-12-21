@@ -78,3 +78,17 @@
     firmware/tests/*.c firmware/tests/*.h
   ```
 - **禁止跳過檢查**：不可使用 `--no-verify` 或弱化編譯警告（`-Wall -Wextra -Wpedantic -Wshadow -Wconversion`）來掩蓋問題。
+
+---
+
+## 6. Git Commit 紀律約束
+
+- **每步必提交（Atomic Step Commits）**：
+  - 每完成一個獨立、可驗證的開發或除錯步驟（例如：新增規範、實作一個工具子命令、完成一個韌體模組、修復一個明確問題、完成一項實機驗證記錄），**必須在驗證通過後立即建立一筆獨立的 Git Commit**，不可累積大量未提交變更。
+  - 若該步驟涉及多項不相關的修改，應拆分為多個乾淨的 Commit。
+- **Commit 訊息格式**：
+  - 一律使用**繁體中文（台灣用語）**，並採用清楚的 Conventional Commits 類型前綴（如 `feat:`、`fix:`、`docs:`、`refactor:`、`test:`、`chore:`）。
+  - 內文條列說明本步變更動機、關鍵實作與驗證結果。
+- **提交前檢查**：
+  - 每次 `git commit` 前必須先檢查 `git status`，確認不包含 `backups/`、原廠韌體二進位檔、`vendor/` BSP 或建置暫存檔，且通過第 5 節所列全部自動化檢查。
+
