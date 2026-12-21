@@ -100,7 +100,12 @@ static void warmup_and_seed_baselines(void) {
 
     for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
         uint16_t avg = (uint16_t)(accum[k] / CFW_WARMUP_SCAN_FRAMES);
-        cfw_hall_cal_seed_baseline(&g_cal[k], avg, CFW_HALL_ASSUMED_SPAN, CFW_HALL_FULL_TRAVEL_CMM);
+        uint8_t site = CFW_BOARD_KEY_TO_SITE[k];
+        uint16_t span = (site < CFW_MATRIX_SITES) ? bsp_read_factory_hall_span(site) : 0U;
+        if (span == 0U) {
+            span = CFW_HALL_ASSUMED_SPAN;
+        }
+        cfw_hall_cal_seed_baseline(&g_cal[k], avg, span, CFW_HALL_FULL_TRAVEL_CMM);
         g_hall_state[k].filtered_adc = avg;
         g_hall_state[k].filter_primed = true;
     }
@@ -170,6 +175,7 @@ int main(void) {
     uint32_t last_analog_ms = 0UL;
     uint32_t dirty_since_ms = 0UL;
     uint16_t prev_consumer_usage = 0U;
+    bool prev_analog_active = false;
     bool tachyon_rgb_synced = false;
 
     for (;;) {
@@ -248,12 +254,15 @@ int main(void) {
         /* 處理 Wootility 設定通道回應 */
         bsp_usb_poll_channel();
 
-        /* 週期性送出 Wooting Analog SDK 類比深度報表 */
+        /* 週期性送出 Wooting Analog Interface V2（0xFF53）10-bit 類比深度報表（含歸零幀） */
         if ((now_ms - last_analog_ms) >= CFW_ANALOG_INTERVAL_MS) {
             last_analog_ms = now_ms;
-            size_t used = cfw_woot_build_analog_report(g_hall_state, g_analog_report);
-            if (used > 0U) {
-                (void)bsp_usb_send_analog(g_analog_report);
+            size_t used = cfw_woot_build_analog_report_v2(g_hall_state, &active_prof->keymap,
+                                                          g_analog_report);
+            if (used > 0U || prev_analog_active) {
+                if (bsp_usb_send_analog(g_analog_report)) {
+                    prev_analog_active = (used > 0U);
+                }
             }
         }
 

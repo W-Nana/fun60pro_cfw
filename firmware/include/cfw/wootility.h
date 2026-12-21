@@ -208,7 +208,12 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                                 size_t report_len, uint8_t *resp, size_t resp_cap,
                                                 size_t *resp_len);
 
-/* 建構 Wooting Analog SDK 64-byte 按鍵類比深度報表（Interface 4） */
+/* 建構 Wooting Analog Interface V2（0xFF53，64B，每鍵 4 bytes 含 10-bit 深度與 actuated） */
+size_t cfw_woot_build_analog_report_v2(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                       const cfw_keymap_profile_t *keymap,
+                                       uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]);
+
+/* 相容包裝：建構 Analog V2 報表（使用板級預設鍵碼） */
 size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
                                     uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]);
 

@@ -133,16 +133,21 @@ static void test_woot_rgb_hall_config_and_analog_report(void) {
     CFW_ASSERT_TRUE(cfg.profiles[0].hall[16].continuous_rt);
     CFW_ASSERT_TRUE(ctx.config_dirty);
 
-    /* 驗證 Wooting Analog SDK 64-byte 深度報表建構 */
+    /* 驗證 Wooting Analog Interface V2（0xFF53，4 bytes/key，10-bit 0..1023）報表建構 */
     cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT];
     memset(states, 0, sizeof(states));
-    states[16].analog_u8 = 200U; /* W: row=1, col=2 -> 0x12 */
+    states[16].travel_cmm = 200U; /* W: rowNr=2, colNr=2 -> (2<<5)|2 = 0x42, val10=512 */
+    states[16].pressed = true;
 
     uint8_t analog_rep[CFW_WOOT_ANALOG_REPORT_SIZE];
     size_t used = cfw_woot_build_analog_report(states, analog_rep);
-    CFW_ASSERT_EQ_UINT(3U, used);
-    CFW_ASSERT_EQ_UINT(0x12U, analog_rep[1]);
-    CFW_ASSERT_EQ_UINT(200U, analog_rep[2]);
+    CFW_ASSERT_EQ_UINT(4U, used);
+    CFW_ASSERT_EQ_UINT(0x42U, analog_rep[0]);
+    CFW_ASSERT_EQ_UINT(0x1AU, analog_rep[1]); /* HID 'W' */
+    uint16_t decoded_val10 =
+        (uint16_t)(((uint16_t)analog_rep[3] << 2) | ((analog_rep[2] >> 6) & 3U));
+    CFW_ASSERT_EQ_UINT(1U, analog_rep[2] & 0x01U); /* actuated */
+    CFW_ASSERT_EQ_UINT(512U, decoded_val10);       /* 2.00 mm / 4.00 mm * 1023 = 512 */
 }
 
 static void test_woot_usb_descriptors_integrity(void) {

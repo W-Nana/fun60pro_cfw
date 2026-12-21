@@ -2614,8 +2614,9 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
     }
 }
 
-size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
-                                    uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
+size_t cfw_woot_build_analog_report_v2(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                       const cfw_keymap_profile_t *keymap,
+                                       uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
     if (out_report == NULL) {
         return 0U;
     }
@@ -2624,21 +2625,43 @@ size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX
         return 0U;
     }
 
-    /* Wooting Analog SDK 報表：每筆 3 bytes [0x00, row<<4 | col, depth_u8]，最多 21 鍵 */
+    /* Wooting Analog Interface V2（Usage Page 0xFF53，max=1023）：每筆 4 bytes，最多 16 鍵：
+     *   b0: (rowNr << 5) | colNr（60HE+ 實體排 rowNr = 1..5）
+     *   b1: 標準 USB HID 鍵碼（namespace = 0）
+     *   b2: bit0=actuated | bits2..5=ns(0) | bits6..7=(val10 & 0x03)
+     *   b3: (val10 >> 2) & 0xFF */
     size_t pos = 0U;
     for (uint8_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
-        if (states[i].analog_u8 == 0U) {
+        uint32_t val10 = 0U;
+        if (states[i].travel_cmm > 0U) {
+            val10 = ((uint32_t)states[i].travel_cmm * 1023U + 200U) / 400U;
+        } else if (states[i].analog_u8 > 0U) {
+            val10 = ((uint32_t)states[i].analog_u8 * 1023U + 127U) / 255U;
+        }
+        if (val10 == 0U) {
             continue;
         }
-        if (pos + 3U > CFW_WOOT_ANALOG_REPORT_SIZE) {
+        if (val10 > 1023U) {
+            val10 = 1023U;
+        }
+        if (pos + 4U > CFW_WOOT_ANALOG_REPORT_SIZE) {
             break;
         }
-        uint8_t row = CFW_BOARD_WOOTING_ROW[i] & 0x0FU;
-        uint8_t col = CFW_BOARD_WOOTING_COL[i] & 0x0FU;
-        out_report[pos] = 0x00U;
-        out_report[pos + 1U] = (uint8_t)((row << 4) | col);
-        out_report[pos + 2U] = states[i].analog_u8;
-        pos += 3U;
+        uint8_t row_nr = (uint8_t)((CFW_BOARD_WOOTING_ROW[i] + 1U) & 0x07U);
+        uint8_t col_nr = (uint8_t)(CFW_BOARD_WOOTING_COL[i] & 0x1FU);
+        uint8_t kc =
+            (keymap != NULL) ? keymap->keys[i].base_keycode : CFW_BOARD_DEFAULT_KEYCODES[i];
+        out_report[pos] = (uint8_t)((row_nr << 5) | col_nr);
+        out_report[pos + 1U] = kc;
+        out_report[pos + 2U] =
+            (uint8_t)((states[i].pressed ? 0x01U : 0x00U) | ((val10 & 0x03U) << 6U));
+        out_report[pos + 3U] = (uint8_t)((val10 >> 2) & 0xFFU);
+        pos += 4U;
     }
     return pos;
+}
+
+size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                    uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
+    return cfw_woot_build_analog_report_v2(states, NULL, out_report);
 }

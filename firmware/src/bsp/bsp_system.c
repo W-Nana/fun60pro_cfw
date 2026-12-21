@@ -150,6 +150,38 @@ void bsp_read_mcu_uid(uint8_t out_uid[12]) {
     }
 }
 
+uint16_t bsp_read_factory_hall_span(uint8_t site) {
+    /* 純唯讀檢視 0x08032000（靜止基準頁）與 0x08032800（滿行程底值頁），絕不擦寫 */
+    if (site >= 126U) {
+        return 0U;
+    }
+    const volatile uint8_t *base_page = (const volatile uint8_t *)CFW_STORAGE_CAL_PROTECT_START;
+    const volatile uint8_t *bot_page =
+        (const volatile uint8_t *)(CFW_STORAGE_CAL_PROTECT_START + 0x800UL);
+    if (base_page[0x7FEU] != 0x55U || base_page[0x7FFU] != 0xAAU || bot_page[0x7FEU] != 0x55U ||
+        bot_page[0x7FFU] != 0xAAU) {
+        return 0U;
+    }
+    uint32_t off = (uint32_t)site * 2U;
+    uint16_t base_val = (uint16_t)((uint16_t)base_page[off] | ((uint16_t)base_page[off + 1U] << 8));
+    uint16_t bot_val = (uint16_t)((uint16_t)bot_page[off] | ((uint16_t)bot_page[off + 1U] << 8));
+    uint16_t span = 0U;
+#if CFW_HALL_PRESS_DECREASES
+    if (base_val > bot_val) {
+        span = (uint16_t)(base_val - bot_val);
+    }
+#else
+    if (bot_val > base_val) {
+        span = (uint16_t)(bot_val - base_val);
+    }
+#endif
+    /* 過濾無效或異常校準值，僅接受合理 12-bit 霍爾行程跨度（200..2200） */
+    if (span < 200U || span > 2200U) {
+        return 0U;
+    }
+    return span;
+}
+
 static void efc_wait_idle(void) {
     uint32_t timeout = 0x00200000UL;
     while (((EFC_STS & EFC_STS_OBF) != 0UL) && (timeout > 0UL)) {

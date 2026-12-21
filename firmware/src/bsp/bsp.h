@@ -29,6 +29,9 @@ void bsp_disarm_auto_fallback(void);
 /* 讀取 AT32F405 內建 96-bit 唯一晶片 ID */
 void bsp_read_mcu_uid(uint8_t out_uid[12]);
 
+/* 唯讀讀取原廠 Flash 出廠磁軸校準區（0x08032000/0x08032800）每鍵滿行程跨度；無效時回傳 0 */
+uint16_t bsp_read_factory_hall_span(uint8_t site);
+
 /* 無條件安全退回原廠 3151:502A Bootloader（僅寫入 0x08004800=0x55AA55AA，絕不擦除使用者設定區） */
 void bsp_enter_ry_bootloader(void);
 
