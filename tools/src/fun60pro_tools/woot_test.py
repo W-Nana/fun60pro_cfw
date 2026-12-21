@@ -183,6 +183,10 @@ def woot_send_output_and_read(
     """透過 Output Report ID 1..6 發送 0xD1 0xDA 單向寫入指令（不回傳 Input 封包）。"""
     sizes = {1: 32, 2: 62, 3: 254, 4: 510, 5: 1022, 6: 2046}
     payload_sz = sizes[report_id]
+    if len(body) > payload_sz - 3:
+        raise ValueError(
+            f"Output Report ID {report_id} payload 上限為 {payload_sz - 3} B，收到 {len(body)} B"
+        )
     tx = bytearray(1 + payload_sz)
     tx[0] = report_id
     tx[1] = 0xD1
@@ -270,8 +274,8 @@ def run_woot_protocol_verify(channel_hidraw: Path) -> tuple[int, list[str]]:
         ("getProfileSaveTracker(p0)", 72, b"\x00", 4),
         ("heartbeat", 73, b"", 8),
         ("getKeyboardColors(168B)", 74, b"", 168),
-        ("eventSubscription(on)", 76, b"\x04\x01", 0),
-        ("eventSubscription(off)", 76, b"\x04\x00", 0),
+        ("eventSubscription(on)", 76, b"\x02\x01", 0),
+        ("eventSubscription(off)", 76, b"\x02\x00", 0),
         ("getHs", 81, b"", 1),
         ("getSensorConfigProfile(cur)", 82, b"\x00", None),
         ("getDefaultSensorConfig", 82, b"\x01", 6),

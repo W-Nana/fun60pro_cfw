@@ -188,6 +188,7 @@ int main(void) {
     uint8_t prev_mouse_buttons = 0U;
     uint8_t prev_system_control = 0U;
     uint8_t prev_kb_leds = 0U;
+    bool prev_fn_locked = false;
     uint8_t prev_layer_mask = 0U;
     uint8_t prev_idle_tier = 0U;
     uint8_t prev_keymap_prof =
@@ -345,6 +346,10 @@ int main(void) {
                 } else {
                     rp->brightness = (rp->brightness >= 25U) ? (uint8_t)(rp->brightness - 25U) : 0U;
                 }
+                cur_mut->save_tracker++;
+                if (cur_mut->save_tracker == 0UL) {
+                    cur_mut->save_tracker = 1UL;
+                }
                 g_woot_ctx.config_dirty = true;
                 tachyon_rgb_synced = false;
             }
@@ -353,6 +358,10 @@ int main(void) {
             cfw_user_profile_t *cur_p = cfw_woot_get_effective_profile_mut(&g_woot_ctx, NULL);
             if (cur_p != NULL) {
                 cur_p->tachyon_mode = (cur_p->tachyon_mode == 0U) ? 1U : 0U;
+                cur_p->save_tracker++;
+                if (cur_p->save_tracker == 0UL) {
+                    cur_p->save_tracker = 1UL;
+                }
                 g_woot_ctx.config_dirty = true;
                 tachyon_rgb_synced = false;
             }
@@ -388,8 +397,21 @@ int main(void) {
             }
         }
 
+        /* 偵測來自 Wootility 的寫入：更新落盤計時器、喚醒休眠並強制 Tachyon 同步新燈效 */
+        if (g_woot_ctx.write_seq != prev_write_seq) {
+            prev_write_seq = g_woot_ctx.write_seq;
+            last_write_ms = now_ms;
+            last_activity_ms = now_ms;
+            rgb_sleep_locked = false;
+            tachyon_rgb_synced = false;
+        }
+
         /* RGB 燈效：標準模式 60 Hz；Tachyon 靜止 250 ms，狀態變更或主機控制時 16 ms 即時同步 */
         uint8_t cur_kb_leds = bsp_usb_get_kb_leds();
+        bool cur_fn_locked = ((g_keymap_rt.toggled_layer_mask & (1U << 1)) != 0U);
+        if (g_config.rgb_off_mins == 0U) {
+            rgb_sleep_locked = false;
+        }
         uint32_t idle_ms = now_ms - last_activity_ms;
         uint8_t idle_tier = 0U;
         if (g_config.rgb_sleep_turn_off != 0U && bsp_usb_is_suspended()) {
@@ -403,22 +425,23 @@ int main(void) {
             idle_tier = 1U;
         }
         g_woot_ctx.rgb_sleeping = (idle_tier == 2U);
-        if (cur_kb_leds != prev_kb_leds || g_keymap_rt.active_layer_mask != prev_layer_mask ||
-            idle_tier != prev_idle_tier || active_prof_idx != prev_rgb_prof) {
+        if (cur_kb_leds != prev_kb_leds || cur_fn_locked != prev_fn_locked ||
+            g_keymap_rt.active_layer_mask != prev_layer_mask || idle_tier != prev_idle_tier ||
+            active_prof_idx != prev_rgb_prof) {
             tachyon_rgb_synced = false;
         }
-        bool need_rgb = !tachyon || !tachyon_rgb_synced || g_rgb_state.host_control_active;
         uint32_t rgb_interval = (tachyon && tachyon_rgb_synced && !g_rgb_state.host_control_active)
                                     ? CFW_RGB_TACHYON_INTERVAL_MS
                                     : CFW_RGB_FRAME_INTERVAL_MS;
-        if (need_rgb && (now_ms - last_rgb_ms) >= rgb_interval && !bsp_rgb_is_busy()) {
+        if ((now_ms - last_rgb_ms) >= rgb_interval && !bsp_rgb_is_busy()) {
             last_rgb_ms = now_ms;
             prev_kb_leds = cur_kb_leds;
+            prev_fn_locked = cur_fn_locked;
             prev_layer_mask = g_keymap_rt.active_layer_mask;
             prev_idle_tier = idle_tier;
             prev_rgb_prof = active_prof_idx;
             g_rgb_state.kb_leds = cur_kb_leds;
-            g_rgb_state.fn_locked = ((g_keymap_rt.toggled_layer_mask & (1U << 1)) != 0U);
+            g_rgb_state.fn_locked = cur_fn_locked;
             g_rgb_state.active_layer_mask = g_keymap_rt.active_layer_mask;
             /* 依 GlobalSettings 待機超時執行自動暗燈／自動關燈（按任意鍵立即喚醒） */
             cfw_rgb_profile_t eff_rgb = active_prof->rgb;
@@ -439,10 +462,6 @@ int main(void) {
 
         /* 設定檔落盤：合併 Wootility 連續 save_bit 封包（靜默 180 ms 後差分單次落盤），
          * 並於落盤完成、USB 通路完全暢通後才釋放延後的 LinkedAppChangedEvent，避免背景服務超時 */
-        if (g_woot_ctx.write_seq != prev_write_seq) {
-            prev_write_seq = g_woot_ctx.write_seq;
-            last_write_ms = now_ms;
-        }
         if (g_woot_ctx.config_dirty && !dirty_timer_active) {
             dirty_since_ms = now_ms;
             dirty_timer_active = true;

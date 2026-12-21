@@ -2116,12 +2116,14 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_EVENT_SUBSCRIPTION: {
         /* Wootility / Background Service 事件訂閱（a0=profiles.Event field id 1..7, a1=enable 0/1；
-         * a0==0 表示全事件廣播訂閱） */
-        uint8_t bit = (a0 == 0U || a0 >= 8U) ? 0xFFU : (uint8_t)(1U << a0);
-        if (a1 != 0U) {
-            ctx->event_sub_mask |= bit;
-        } else {
-            ctx->event_sub_mask &= (uint8_t)(~bit);
+         * a0==0 表示全事件廣播訂閱；未知 a0>=8 直接忽略不誤清既有訂閱） */
+        if (a0 < 8U) {
+            uint8_t bit = (a0 == 0U) ? 0xFFU : (uint8_t)(1U << a0);
+            if (a1 != 0U) {
+                ctx->event_sub_mask |= bit;
+            } else {
+                ctx->event_sub_mask &= (uint8_t)(~bit);
+            }
         }
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
@@ -2552,7 +2554,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 3U, fn_c);
         bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 4U, scr_c);
         bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 5U, num_c);
-        uint8_t pb[128];
+        uint8_t pb[256];
         size_t pos = 0U;
         pos = pb_write_bytes_field(pb, pos, sizeof(pb), 1U, base_pb, bpos);
         if (prof != NULL && prof->rgb.woot_effects_len > 0U &&
@@ -3152,15 +3154,15 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
         return CFW_WOOT_OK;
     }
 
-    case 0x0BU: { /* Output 0x0B: wootDevRawReport (Live RGB / RGB SDK 6×14 RGB565 整幀覆寫) */
-        if (ctx->rgb_state != NULL && pkt_len >= (3U + 6U * 14U * 2U)) {
+    case 0x0BU: { /* Output 0x0B: wootDevRawReport (Live RGB / RGB SDK 6×21 RGB565 整幀覆寫) */
+        if (ctx->rgb_state != NULL && pkt_len >= (3U + 6U * 21U * 2U)) {
             const uint8_t *raw565 = &pkt[3];
             cfw_rgb_host_enter(ctx->rgb_state);
             for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
                 uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
                 uint8_t c = CFW_BOARD_WOOTING_COL[k];
-                if (r < 6U && c < 14U) {
-                    size_t off = ((size_t)r * 14U + (size_t)c) * 2U;
+                if (r < 6U && c < 21U) {
+                    size_t off = ((size_t)r * 21U + (size_t)c) * 2U;
                     uint16_t v565 = read_u16_le(&raw565[off]);
                     cfw_rgb_host_set_key(ctx->rgb_state, k, cfw_rgb_from_rgb565(v565));
                 }
@@ -4145,12 +4147,10 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
     }
 
     case 0x28U: { /* Output 0x28: setSensorConfigProfile (全域預設軸體 + 每鍵混軸 SwitchGroup) */
-        if (ctx->config != NULL && body_len > 0U) {
-            /* 嚴禁截斷原始 Protobuf 造成回讀解碼崩潰；僅於長度落於合法上限內保存原檔 */
-            if (body_len <= CFW_SENSOR_CFG_MAX) {
-                memcpy(ctx->config->sensor_cfg_pb, body, body_len);
-                ctx->config->sensor_cfg_len = body_len;
-            }
+        if (ctx->config != NULL && body_len > 0U && body_len <= CFW_SENSOR_CFG_MAX) {
+            /* 嚴禁截斷或半套用；超限整包拒絕以保持 raw PB 與 hall[] 原子一致 */
+            memcpy(ctx->config->sensor_cfg_pb, body, body_len);
+            ctx->config->sensor_cfg_len = body_len;
             uint32_t base_sw = ctx->config->switch_type;
             uint32_t base_spacer = 0U;
             /* 第一遍：先找 field 2 (base Switch) 並套用至全鍵 */

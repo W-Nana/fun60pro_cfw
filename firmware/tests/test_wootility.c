@@ -776,16 +776,16 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
                                                           sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, resp[7]);
 
-    /* 驗證 OUT 0x0B (Live RGB 整幀 168B) 與 OUT 0x1B (Fn1 RGB Layer) + cmd=57 讀回 */
-    uint8_t out_live[4U + 168U];
+    /* 驗證 OUT 0x0B (Live RGB 整幀 6×21 = 252B) 與 OUT 0x1B (Fn1 RGB Layer) + cmd=57 讀回 */
+    uint8_t out_live[4U + 252U];
     memset(out_live, 0, sizeof(out_live));
-    out_live[0] = 3U;
+    out_live[0] = 4U;
     out_live[1] = CFW_WOOT_MAGIC_0;
     out_live[2] = CFW_WOOT_MAGIC_1;
     out_live[3] = 0x0BU;
-    /* Row 1 Col 0 = Esc (key 0) 設純紅 0xF800 */
-    out_live[4U + 14U * 2U] = 0x00U;
-    out_live[4U + 14U * 2U + 1U] = 0xF8U;
+    /* Row 1 Col 0 = Esc (key 0) 設純紅 0xF800（步幅 21 欄） */
+    out_live[4U + 21U * 2U] = 0x00U;
+    out_live[4U + 21U * 2U + 1U] = 0xF8U;
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_live, sizeof(out_live),
                                                                  resp, sizeof(resp), &resp_len));
     CFW_ASSERT_TRUE(rgb_st.host_control_active);
@@ -1313,6 +1313,24 @@ static void test_woot_linked_profiles_and_events(void) {
                                                           sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, cfg.linked_profile_count);
     CFW_ASSERT_TRUE(!ctx.linked_profile_active);
+
+    /* 驗證退訂未知事件 (a0=8, a1=0) 不會誤清既有事件訂閱 */
+    const uint8_t unsub_unknown[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 76U, 8U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_packet(&ctx, unsub_unknown, sizeof(unsub_unknown), resp,
+                                             sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE((ctx.event_sub_mask & (1U << 4)) != 0U);
+
+    /* 驗證 cmd=50 回讀 140B 大型 RGB effectsV2 不被舊 128B 緩衝區截斷 */
+    cfg.profiles[0].rgb.woot_effects_len = 140U;
+    memset(cfg.profiles[0].rgb.woot_effects_pb, 0x42U, 140U);
+    const uint8_t get_rgb_core[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 50U, 0U, 0U, 0U, 0U};
+    uint8_t big_rgb_resp[260];
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_packet(&ctx, get_rgb_core, sizeof(get_rgb_core), big_rgb_resp,
+                                             sizeof(big_rgb_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, big_rgb_resp[4]);
+    CFW_ASSERT_TRUE(big_rgb_resp[5] > 150U);
 
     /* 10. 驗證 OUT 0x14 空 payload 清除 Fn2 層，以及 OUT 0x28 3.00mm(60 steps) 墊片 + 快取同步 */
     cfg.profiles[0].keymap.keys[0].fn2_keycode = 0x04U;
