@@ -33,6 +33,9 @@ if(CFW_BUILD_HOST_TESTS OR CFW_BUILD_FIRMWARE)
     )
 
     target_link_libraries(cfw_core PRIVATE cfw_warnings)
+    if(CFW_BUILD_FIRMWARE AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        target_include_directories(cfw_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/bsp/freestanding")
+    endif()
 endif()
 
 # 2. 主機端單元測試
@@ -82,33 +85,71 @@ if(CFW_BUILD_FIRMWARE)
     set(CFW_ELF_TARGET "fun60pro_cfw_${CFW_BOARD}.elf")
     set(CFW_BIN_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fun60pro_cfw_${CFW_BOARD}.bin")
 
-    add_executable(${CFW_ELF_TARGET}
-        src/main.c
-        src/bsp/startup.c
+    # Artery 官方 BSP 驅動與 USB OTG 裝置堆疊（單獨編譯為靜態庫以隔離第三方警告）
+    add_library(at32_bsp STATIC
+        "${CFW_BSP_DIR}/libraries/drivers/src/at32f402_405_adc.c"
+        "${CFW_BSP_DIR}/libraries/drivers/src/at32f402_405_crm.c"
+        "${CFW_BSP_DIR}/libraries/drivers/src/at32f402_405_dma.c"
+        "${CFW_BSP_DIR}/libraries/drivers/src/at32f402_405_flash.c"
+        "${CFW_BSP_DIR}/libraries/drivers/src/at32f402_405_gpio.c"
+        "${CFW_BSP_DIR}/libraries/drivers/src/at32f402_405_misc.c"
+        "${CFW_BSP_DIR}/libraries/drivers/src/at32f402_405_pwc.c"
+        "${CFW_BSP_DIR}/libraries/drivers/src/at32f402_405_spi.c"
+        "${CFW_BSP_DIR}/libraries/drivers/src/at32f402_405_usb.c"
+        "${CFW_BSP_DIR}/middlewares/usb_drivers/src/usb_core.c"
+        "${CFW_BSP_DIR}/middlewares/usb_drivers/src/usbd_core.c"
+        "${CFW_BSP_DIR}/middlewares/usb_drivers/src/usbd_int.c"
+        "${CFW_BSP_DIR}/middlewares/usb_drivers/src/usbd_sdr.c"
     )
 
-    target_compile_definitions(${CFW_ELF_TARGET} PRIVATE
+    target_compile_definitions(at32_bsp PUBLIC
         AT32F405RCT7
         USE_STDPERIPH_DRIVER
-        CFW_TARGET_AT32F405=1
+        USB_OTG_HS
+        USE_OTG_DEVICE_MODE
     )
 
-    target_include_directories(${CFW_ELF_TARGET} PRIVATE
+    target_include_directories(at32_bsp PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/bsp"
         "${CFW_BSP_DIR}/libraries/cmsis/cm4/core_support"
         "${CFW_BSP_DIR}/libraries/cmsis/cm4/device_support"
         "${CFW_BSP_DIR}/libraries/drivers/inc"
         "${CFW_BSP_DIR}/middlewares/usb_drivers/inc"
     )
 
+    target_compile_options(at32_bsp PRIVATE -w)
+
+    add_executable(${CFW_ELF_TARGET}
+        src/main.c
+        src/bsp/startup.c
+        src/bsp/bsp_system.c
+        src/bsp/bsp_keyscan.c
+        src/bsp/bsp_rgb.c
+        src/bsp/bsp_usb.c
+    )
+
+    target_compile_definitions(${CFW_ELF_TARGET} PRIVATE
+        CFW_TARGET_AT32F405=1
+    )
+
+    target_include_directories(${CFW_ELF_TARGET} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        target_include_directories(${CFW_ELF_TARGET} PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/bsp/freestanding"
+        )
+    endif()
+
     target_link_libraries(${CFW_ELF_TARGET} PRIVATE
         cfw_core
+        at32_bsp
         cfw_warnings
     )
 
     target_link_options(${CFW_ELF_TARGET} PRIVATE
         "-T${CFW_LINKER_SCRIPT}"
         "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/fun60pro_cfw_${CFW_BOARD}.map"
-        "-Wl,--print-memory-usage"
     )
 
     set_target_properties(${CFW_ELF_TARGET} PROPERTIES

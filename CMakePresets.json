@@ -76,6 +76,20 @@
         "CFW_BUILD_SAFE_PROBE": "ON",
         "CFW_BOARD": "fun60pro"
       }
+    },
+    {
+      "name": "arm-fun60pro-clang-release",
+      "displayName": "ARM FUN60 Pro Release（AT32F405 完整韌體，Clang+LLD）",
+      "generator": "Ninja",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/clang-arm-none-eabi.cmake",
+      "binaryDir": "${sourceDir}/build/arm-fun60pro-clang-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "CFW_BUILD_HOST_TESTS": "OFF",
+        "CFW_BUILD_FIRMWARE": "ON",
+        "CFW_BUILD_SAFE_PROBE": "OFF",
+        "CFW_BOARD": "fun60pro"
+      }
     }
   ],
   "buildPresets": [
@@ -98,6 +112,10 @@
     {
       "name": "arm-safe-probe",
       "configurePreset": "arm-safe-probe"
+    },
+    {
+      "name": "arm-fun60pro-clang-release",
+      "configurePreset": "arm-fun60pro-clang-release"
     }
   ],
   "testPresets": [
