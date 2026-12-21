@@ -306,10 +306,11 @@ def run_woot_protocol_verify(channel_hidraw: Path) -> tuple[int, list[str]]:
         )
 
     # 測試 Output Report 0x11 單向寫入並透過 cmd=39 讀回確認生效後復原
-    body_set = bytes([0x00, 0x06, 0x00, 0x0A, 0x04, 0x08, 0xCD, 0x8C, 0x01])
+    # 0.40 mm = 16384 + 1638 = 18022 (varint: E6 8C 01); 2.00 mm = 24576 (varint: 80 C0 01)
+    body_set = bytes([0x00, 0x06, 0x00, 0x0A, 0x04, 0x08, 0xE6, 0x8C, 0x01])
     body_rst = bytes([0x00, 0x06, 0x00, 0x0A, 0x04, 0x08, 0x80, 0xC0, 0x01])
     for label, body, expect_bytes in (
-        ("OUT 0x11 set 0.40mm", body_set, b"\xcd\x8c\x01"),
+        ("OUT 0x11 set 0.40mm", body_set, b"\xe6\x8c\x01"),
         ("OUT 0x11 restore 2.00mm", body_rst, b"\x80\xc0\x01"),
     ):
         woot_send_output_and_read(channel_hidraw, 1, 0x11, body)

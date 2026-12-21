@@ -345,21 +345,22 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(38U, big_resp[5]);
     CFW_ASSERT_EQ_UINT(0x0AU, big_resp[7]);
 
-    /* Output Report 0x14 寫入 Keymap Layer 0（把 Esc 改寫為 Woot 0x01='A' -> HID 0x04 寫回） */
-    uint8_t out_km[1U + 8U + 108U];
+    /* Output Report 0x14 寫入 Keymap Layer 0（profileExtended 標頭：flags, layer, add_u16, len_u16） */
+    uint8_t out_km[1U + 9U + 108U];
     out_km[0] = 3U;
     out_km[1] = CFW_WOOT_MAGIC_0;
     out_km[2] = CFW_WOOT_MAGIC_1;
     out_km[3] = 0x14U;
     out_km[4] = 0x01U; /* save=1, profile=0 */
     out_km[5] = 0x00U; /* layer=0 */
-    out_km[6] = 0x00U; /* additional=0 */
-    out_km[7] = 108U;
-    out_km[8] = 0U;
+    out_km[6] = 0x00U; /* additional lo */
+    out_km[7] = 0x00U; /* additional hi */
+    out_km[8] = 108U;
+    out_km[9] = 0U;
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, km_req, sizeof(km_req), big_resp,
                                                           sizeof(big_resp), &resp_len));
-    memcpy(&out_km[9], &big_resp[7], 108U);
-    out_km[9U + 18U + 4U] = 0x01U; /* Wootility 'A' -> HID 0x04 */
+    memcpy(&out_km[10], &big_resp[7], 108U);
+    out_km[10U + 18U + 4U] = 0x01U; /* Wootility 'A' -> HID 0x04 */
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_km, sizeof(out_km), resp,
                                                                  sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0x04U, cfg.profiles[0].keymap.keys[0].base_keycode);

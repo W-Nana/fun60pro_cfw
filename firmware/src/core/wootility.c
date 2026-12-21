@@ -1332,13 +1332,14 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
         return CFW_WOOT_OK;
     }
 
-    case 0x14U: { /* Output 0x14: saveKeymapLayer (profileExtended: flags, param1=layer, add, len16, pb) */
-        if (prof != NULL && pkt_len >= 8U) {
+    case 0x14U: { /* Output 0x14: saveKeymapLayer (profileExtended: flags[3], param1=layer[4],
+                   * additional[5..6] u16, len16[7..8], pb[9..]) */
+        if (prof != NULL && pkt_len >= 9U) {
             uint8_t layer = pkt[4];
-            uint16_t km_len = read_u16_le(&pkt[6]);
-            const uint8_t *km_pb = &pkt[8];
-            if ((size_t)km_len > (pkt_len - 8U)) {
-                km_len = (uint16_t)(pkt_len - 8U);
+            uint16_t km_len = read_u16_le(&pkt[7]);
+            const uint8_t *km_pb = &pkt[9];
+            if ((size_t)km_len > (pkt_len - 9U)) {
+                km_len = (uint16_t)(pkt_len - 9U);
             }
             if (layer < 4U && km_len > 0U) {
                 uint8_t mat[6][14];
@@ -1385,23 +1386,26 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                         break;
                     }
                 }
-                for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
-                    uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
-                    uint8_t c = CFW_BOARD_WOOTING_COL[k];
-                    if (r < 6U && c < 14U) {
-                        uint8_t kc = woot_key_to_hid(mat[r][c]);
-                        if (layer == 0U) {
-                            prof->keymap.keys[k].base_keycode = kc;
-                        } else if (layer == 1U) {
-                            prof->keymap.keys[k].fn_keycode = kc;
-                        } else if (layer == 2U) {
-                            prof->keymap.keys[k].fn2_keycode = kc;
-                        } else {
-                            prof->keymap.keys[k].fn3_keycode = kc;
+                /* 安全防呆：至少完整解析出 5 列才覆寫，避免異常封包洗白鍵位 */
+                if (row_idx >= 5U) {
+                    for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                        uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+                        uint8_t c = CFW_BOARD_WOOTING_COL[k];
+                        if (r < 6U && c < 14U) {
+                            uint8_t kc = woot_key_to_hid(mat[r][c]);
+                            if (layer == 0U) {
+                                prof->keymap.keys[k].base_keycode = kc;
+                            } else if (layer == 1U) {
+                                prof->keymap.keys[k].fn_keycode = kc;
+                            } else if (layer == 2U) {
+                                prof->keymap.keys[k].fn2_keycode = kc;
+                            } else {
+                                prof->keymap.keys[k].fn3_keycode = kc;
+                            }
                         }
                     }
+                    ctx->config_dirty = true;
                 }
-                ctx->config_dirty = true;
             }
             if (save_bit) {
                 ctx->save_requested = true;
