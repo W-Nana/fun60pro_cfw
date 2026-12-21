@@ -288,6 +288,11 @@ def run_woot_protocol_verify(channel_hidraw: Path) -> tuple[int, list[str]]:
         if name == "getKeymapLayer(p0,L0)" and len(payload) >= 23 and payload[22] != 0x26:
             # Row 1 Col 0 = Esc -> Wootility HidCode 0x26
             ok = False
+        if name == "getKeyboardProfile(p0)" and (
+            len(payload) < 4 or payload[0] != 0x0A or payload[1] != len(payload) - 2
+        ):
+            # 外層必須是 profiles.KeyboardProfile { KBase base = 1; }
+            ok = False
         if not ok:
             failures += 1
         tag = "PASS" if ok else "FAIL"
@@ -296,9 +301,9 @@ def run_woot_protocol_verify(channel_hidraw: Path) -> tuple[int, list[str]]:
             f"hex={payload[:10].hex()}"
         )
 
-    # 測試 Output Report 0x11 寫入後復原（不寫 Flash）
-    body_set = bytes([0x00, 0x04, 0x00, 0x08, 0xCD, 0x8C, 0x01])
-    body_rst = bytes([0x00, 0x04, 0x00, 0x08, 0x80, 0xC0, 0x01])
+    # 測試 Output Report 0x11 寫入（外層 KeyboardProfile.base）後復原（不寫 Flash）
+    body_set = bytes([0x00, 0x06, 0x00, 0x0A, 0x04, 0x08, 0xCD, 0x8C, 0x01])
+    body_rst = bytes([0x00, 0x06, 0x00, 0x0A, 0x04, 0x08, 0x80, 0xC0, 0x01])
     for label, body in (("OUT 0x11 set 0.40mm", body_set), ("OUT 0x11 restore 2.00mm", body_rst)):
         p = parse_woot_reply(woot_send_output_and_read(channel_hidraw, 1, 0x11, body))
         ok = p is not None and p[0] == 0x11 and p[1] == 0x88

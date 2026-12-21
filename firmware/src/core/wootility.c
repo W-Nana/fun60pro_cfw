@@ -483,25 +483,28 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_KB_PROFILE_BASE: {
-        /* KeyboardProfile.KBase Protobuf：
-         * 1=actuation, 2=digital(1), 3=rt_en, 4=rt_sens, 5=tachyon_en, 6=tick(1), 7=strict(0), 8=rt_rel, 9=tachyon_mode */
+        /* profiles.KeyboardProfile { KBase base = 1; }
+         * KBase: 1=actuation, 2=digital(1), 3=rt_en, 4=rt_sens, 5=tachyon_en,
+         *        6=tick(1), 7=strict(0), 8=rt_rel, 9=tachyon_mode */
         cfw_user_profile_t *prof = select_user_profile(ctx, a0);
         uint16_t act_cmm = (prof != NULL) ? prof->hall[0].actuation_cmm : 200U;
         uint16_t rtp_cmm = (prof != NULL) ? prof->hall[0].rt_press_cmm : 30U;
         uint16_t rtl_cmm = (prof != NULL) ? prof->hall[0].rt_release_cmm : 30U;
         uint32_t rt_en = (prof != NULL && prof->hall[0].rapid_trigger_enable) ? 1U : 0U;
         uint32_t tach = (ctx->config != NULL && ctx->config->tachyon_mode != 0U) ? 1U : 0U;
-        uint8_t pb[48];
-        size_t pos = 0U;
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 1U, cmm_to_woot_raw(act_cmm));
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 2U, 1U);
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 3U, rt_en);
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 4U, cmm_to_woot_raw(rtp_cmm));
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 5U, tach);
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 6U, 1U);
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 7U, 0U);
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 8U, cmm_to_woot_raw(rtl_cmm));
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 9U, tach);
+        uint8_t kbase[48];
+        size_t kpos = 0U;
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 1U, cmm_to_woot_raw(act_cmm));
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 2U, 1U);
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 3U, rt_en);
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 4U, cmm_to_woot_raw(rtp_cmm));
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 5U, tach);
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 6U, 1U);
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 7U, 0U);
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 8U, cmm_to_woot_raw(rtl_cmm));
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 9U, tach);
+        uint8_t pb[56];
+        size_t pos = pb_write_bytes_field(pb, 0U, sizeof(pb), 1U, kbase, kpos);
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
     }
 
@@ -1145,18 +1148,30 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
         return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
-    case 0x11U: { /* Output 0x11: KeyboardProfile.KBase 寫入 */
+    case 0x11U: { /* Output 0x11: profiles.KeyboardProfile { KBase base = 1; } 寫入 */
         if (prof != NULL) {
+            const uint8_t *kbuf = body;
+            size_t klen = (size_t)body_len;
+            /* 若外層為 KeyboardProfile (tag 0x0A = field 1 length-delimited)，自動解包進入 KBase */
+            if (klen >= 2U && kbuf[0] == 0x0AU) {
+                size_t outer_pos = 1U;
+                uint32_t sub_len = 0U;
+                if (pb_read_varint(kbuf, klen, &outer_pos, &sub_len) &&
+                    outer_pos + sub_len <= klen) {
+                    kbuf = &kbuf[outer_pos];
+                    klen = (size_t)sub_len;
+                }
+            }
             size_t pos = 0U;
-            while (pos < (size_t)body_len) {
+            while (pos < klen) {
                 uint32_t tag = 0U;
-                if (!pb_read_varint(body, body_len, &pos, &tag)) {
+                if (!pb_read_varint(kbuf, klen, &pos, &tag)) {
                     break;
                 }
                 uint8_t fnum = (uint8_t)(tag >> 3);
                 uint8_t wtype = (uint8_t)(tag & 0x07U);
                 uint32_t val = 0U;
-                if (wtype == 0U && pb_read_varint(body, body_len, &pos, &val)) {
+                if (wtype == 0U && pb_read_varint(kbuf, klen, &pos, &val)) {
                     if (fnum == 1U) {
                         uint16_t cmm = woot_raw_to_cmm(val);
                         for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
@@ -1182,13 +1197,14 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                             prof->hall[k].rt_release_cmm = cmm;
                         }
                     }
-                } else if (!pb_skip_field(body, body_len, &pos, wtype)) {
+                } else if (!pb_skip_field(kbuf, klen, &pos, wtype)) {
                     break;
                 }
             }
             ctx->config_dirty = true;
             if (save_bit) {
                 ctx->save_requested = true;
+                ctx->save_tracker++;
             }
         }
         return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);

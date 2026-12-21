@@ -351,15 +351,24 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
                                                                  sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0x04U, cfg.profiles[0].keymap.keys[0].base_keycode);
 
-    /* Output Report 0x11 寫入 KeyboardProfile.KBase：設 actuation=17613(0.30mm)、RT=on、Tachyon=on */
+    /* KeyboardProfile (cmd=39) 外層必須是 field 1 (0x0A) Length-Delimited KBase */
+    const uint8_t kp_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 39U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, kp_req, sizeof(kp_req), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0x0AU, big_resp[7]);
+    CFW_ASSERT_EQ_UINT((uint8_t)(big_resp[5] - 2U), big_resp[8]);
+
+    /* Output Report 0x11 寫入 profiles.KeyboardProfile { base = KBase }：0.30mm、RT=on、Tachyon=on */
     const uint8_t out_kbase[] = {
         1U,
         CFW_WOOT_MAGIC_0,
         CFW_WOOT_MAGIC_1,
         0x11U,
         0x01U,
-        0x09U,
+        0x0AU,
         0x00U,
+        0x0AU,
+        0x08U, /* KeyboardProfile.base (field 1, len=8) */
         0x08U,
         0xCDU,
         0x89U,
