@@ -76,7 +76,18 @@ static void test_storage_save_load_and_corruption_fallback(void) {
     cfg.profiles[2].hall[9].rapid_trigger_enable = true;
     cfg.profiles[2].rgb.brightness = 123U;
     CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_save(&ops, MOCK_FLASH_BASE, &cfg));
-    CFW_ASSERT_TRUE(flash.erase_count > 0U);
+    uint32_t first_erases = flash.erase_count;
+    CFW_ASSERT_TRUE(first_erases > 0U);
+
+    /* 智慧差分檢查：完全相同內容再次存檔應為 0 次擦除；僅改動單一欄位只擦極少 Sector */
+    CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_save(&ops, MOCK_FLASH_BASE, &cfg));
+    CFW_ASSERT_EQ_UINT(first_erases, flash.erase_count);
+    cfg.profiles[2].rgb.brightness = 124U;
+    CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_save(&ops, MOCK_FLASH_BASE, &cfg));
+    uint32_t delta_erases = flash.erase_count - first_erases;
+    CFW_ASSERT_TRUE(delta_erases >= 1U && delta_erases <= 3U);
+    cfg.profiles[2].rgb.brightness = 123U;
+    CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_save(&ops, MOCK_FLASH_BASE, &cfg));
 
     /* 寫入受保護區域應被拒絕 */
     CFW_ASSERT_EQ_INT(CFW_STORAGE_ERR_PROTECTED_ADDR,

@@ -1781,6 +1781,16 @@ void cfw_woot_notify_profile_changed(cfw_woot_ctx_t *ctx) {
     ctx->pending_event_mask |= CFW_WOOT_EVT_PROFILE_CHANGED;
 }
 
+void cfw_woot_flush_deferred_events(cfw_woot_ctx_t *ctx) {
+    if (ctx == NULL) {
+        return;
+    }
+    if (ctx->deferred_event_mask != 0U) {
+        ctx->pending_event_mask |= ctx->deferred_event_mask;
+        ctx->deferred_event_mask = 0U;
+    }
+}
+
 bool cfw_woot_pop_event_packet(cfw_woot_ctx_t *ctx, uint8_t *out_report, size_t cap,
                                size_t *out_len) {
     if (ctx == NULL || out_report == NULL || out_len == NULL || cap < 33U) {
@@ -2025,8 +2035,10 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
             }
             sync_single_profile_cache(ctx, (uint8_t)(CFW_MAX_PROFILES + slot_idx));
             ctx->config_dirty = true;
+            ctx->save_requested = true;
+            ctx->write_seq++;
             ctx->save_tracker++;
-            ctx->pending_event_mask |= CFW_WOOT_EVT_LINKED_APP_CHANGED;
+            ctx->deferred_event_mask |= CFW_WOOT_EVT_LINKED_APP_CHANGED;
         }
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
@@ -2051,8 +2063,9 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
             }
             ctx->config_dirty = true;
             ctx->save_requested = true;
+            ctx->write_seq++;
             ctx->save_tracker++;
-            ctx->pending_event_mask |= CFW_WOOT_EVT_LINKED_APP_CHANGED;
+            ctx->deferred_event_mask |= CFW_WOOT_EVT_LINKED_APP_CHANGED;
         }
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
@@ -3044,6 +3057,9 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
 
     ctx->host_confirmed_alive = true;
     uint8_t out_cmd = pkt[2];
+    if (out_cmd != 0x0BU) {
+        ctx->write_seq++;
+    }
     uint8_t flags = pkt[3];
     uint16_t body_len = read_u16_le(&pkt[4]);
     const uint8_t *body = &pkt[6];
@@ -4266,9 +4282,9 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                     }
                 }
                 ctx->config_dirty = true;
-                ctx->pending_event_mask |= CFW_WOOT_EVT_LINKED_APP_CHANGED;
+                ctx->save_requested = true;
+                ctx->deferred_event_mask |= CFW_WOOT_EVT_LINKED_APP_CHANGED;
                 if (save_bit) {
-                    ctx->save_requested = true;
                     ctx->save_tracker++;
                 }
             }

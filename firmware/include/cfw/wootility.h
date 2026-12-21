@@ -184,6 +184,8 @@ typedef struct {
     /* Wootility / Background Service 非同步事件訂閱與待推送佇列（0xEE Event Report） */
     uint8_t event_sub_mask;
     uint8_t pending_event_mask;
+    uint8_t deferred_event_mask; /* 等待批次落盤完成後才推送，避免事件與 Flash 寫入撞車超時 */
+    uint32_t write_seq;          /* 寫入序號：供主迴圈合併連續 OUT 寫入為單次批次落盤 */
     bool config_dirty;
     bool save_requested;
     bool reload_requested;
@@ -208,6 +210,9 @@ cfw_user_profile_t *cfw_woot_get_effective_profile_mut(cfw_woot_ctx_t *ctx, uint
 
 /* 主迴圈透過鍵盤快捷鍵切換 Default Profile 時呼叫：清除 Linked 覆寫並排入 ProfileChanged 事件 */
 void cfw_woot_notify_profile_changed(cfw_woot_ctx_t *ctx);
+
+/* 主迴圈完成 Flash 批次落盤後呼叫：釋放延後推送的 LinkedAppChanged 等事件 */
+void cfw_woot_flush_deferred_events(cfw_woot_ctx_t *ctx);
 
 /* 若主機已訂閱事件且有待推送事件，產生 33-byte Wootility Event Input Report（0xEE） */
 bool cfw_woot_pop_event_packet(cfw_woot_ctx_t *ctx, uint8_t *out_report, size_t cap,

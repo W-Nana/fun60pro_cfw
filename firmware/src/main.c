@@ -29,6 +29,7 @@
 #define CFW_RGB_FRAME_INTERVAL_MS (1000UL / CFW_RGB_TARGET_FPS)
 #define CFW_RGB_TACHYON_INTERVAL_MS 250UL
 #define CFW_ANALOG_INTERVAL_MS 1UL
+#define CFW_SAVE_FAST_DEBOUNCE_MS 180UL
 #define CFW_SAVE_DEBOUNCE_MS 1500UL
 #define CFW_WARMUP_SCAN_FRAMES 8U
 
@@ -180,6 +181,8 @@ int main(void) {
     uint32_t last_analog_ms = 0UL;
     uint32_t last_activity_ms = 0UL;
     uint32_t dirty_since_ms = 0UL;
+    uint32_t last_write_ms = 0UL;
+    uint32_t prev_write_seq = 0UL;
     uint16_t prev_consumer_usage = 0U;
     uint8_t prev_mouse_buttons = 0U;
     uint8_t prev_system_control = 0U;
@@ -413,16 +416,25 @@ int main(void) {
             tachyon_rgb_synced = false;
         }
 
-        /* 設定檔落盤（即時存檔請求或去彈跳 1.5 秒後寫入 Flash） */
+        /* 設定檔落盤：合併 Wootility 連續 save_bit 封包（靜默 180 ms 後差分單次落盤），
+         * 並於落盤完成、USB 通路完全暢通後才釋放延後的 LinkedAppChangedEvent，避免背景服務超時 */
+        if (g_woot_ctx.write_seq != prev_write_seq) {
+            prev_write_seq = g_woot_ctx.write_seq;
+            last_write_ms = now_ms;
+        }
         if (g_woot_ctx.config_dirty && dirty_since_ms == 0UL) {
             dirty_since_ms = now_ms;
         }
-        if (g_woot_ctx.save_requested ||
-            (g_woot_ctx.config_dirty && (now_ms - dirty_since_ms) >= CFW_SAVE_DEBOUNCE_MS)) {
+        bool fast_save_ready =
+            g_woot_ctx.save_requested && ((now_ms - last_write_ms) >= CFW_SAVE_FAST_DEBOUNCE_MS);
+        bool lazy_save_ready =
+            g_woot_ctx.config_dirty && ((now_ms - dirty_since_ms) >= CFW_SAVE_DEBOUNCE_MS);
+        if (fast_save_ready || lazy_save_ready) {
             g_woot_ctx.save_requested = false;
             g_woot_ctx.config_dirty = false;
             dirty_since_ms = 0UL;
             (void)cfw_storage_save(bsp_flash_ops(), CFW_MEM_CONFIG_SECTOR_ADDR, &g_config);
+            cfw_woot_flush_deferred_events(&g_woot_ctx);
         }
     }
 }

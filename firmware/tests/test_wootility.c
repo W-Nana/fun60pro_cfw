@@ -1119,6 +1119,9 @@ static void test_woot_linked_profiles_and_events(void) {
 
     uint8_t ev_pkt[64];
     size_t ev_len = 0U;
+    /* 落盤前事件應暫緩，完成批次落盤 flush 後才推送，避免背景服務撞上 Flash 寫入超時 */
+    CFW_ASSERT_TRUE(!cfw_woot_pop_event_packet(&ctx, ev_pkt, sizeof(ev_pkt), &ev_len));
+    cfw_woot_flush_deferred_events(&ctx);
     CFW_ASSERT_TRUE(cfw_woot_pop_event_packet(&ctx, ev_pkt, sizeof(ev_pkt), &ev_len));
     CFW_ASSERT_EQ_UINT(33U, ev_len);
     CFW_ASSERT_EQ_UINT(1U, ev_pkt[0]);
@@ -1163,6 +1166,7 @@ static void test_woot_linked_profiles_and_events(void) {
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
                       cfw_woot_handle_output_packet(&ctx, out_link_app, sizeof(out_link_app), resp,
                                                     sizeof(resp), &resp_len));
+    cfw_woot_flush_deferred_events(&ctx);
     CFW_ASSERT_TRUE(cfw_woot_pop_event_packet(&ctx, ev_pkt, sizeof(ev_pkt), &ev_len));
     CFW_ASSERT_EQ_UINT(0x22U, ev_pkt[4]);
 
