@@ -1495,6 +1495,10 @@ void cfw_woot_init(cfw_woot_ctx_t *ctx, uint16_t vid, uint16_t pid, cfw_config_b
     sync_profile_global_cache(ctx);
 }
 
+void cfw_woot_sync_cache(cfw_woot_ctx_t *ctx) {
+    sync_profile_global_cache(ctx);
+}
+
 void cfw_woot_set_mcu_uid(cfw_woot_ctx_t *ctx, const uint8_t uid[12]) {
     if (ctx == NULL || uid == NULL) {
         return;
@@ -1699,6 +1703,9 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_SOFT_RESET:
     case CFW_WOOT_CMD_RELOAD_PROFILE: {
+        /* 放棄未存檔 RAM 修改，要求主迴圈從 Flash 重新載入已保存設定檔 */
+        ctx->reload_requested = true;
+        ctx->config_dirty = false;
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
@@ -1724,11 +1731,13 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
             (ctx->global_rt_release_cmm[pidx] > 0U) ? ctx->global_rt_release_cmm[pidx] : 30U;
         uint32_t rt_en = ctx->global_rt_enable[pidx] ? 1U : 0U;
         uint32_t strict_rt = ctx->global_cont_rt[pidx] ? 0U : 1U;
+        uint32_t dig_on =
+            (ctx->config != NULL && !ctx->config->profiles[pidx].digital_enabled) ? 0U : 1U;
         uint32_t tach = (ctx->config != NULL && ctx->config->tachyon_mode != 0U) ? 1U : 0U;
         uint8_t kbase[48];
         size_t kpos = 0U;
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 1U, cmm_to_woot_raw(act_cmm));
-        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 2U, 1U);
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 2U, dig_on);
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 3U, rt_en);
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 4U, cmm_to_woot_raw(rtp_cmm));
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 5U, tach);
@@ -1843,9 +1852,11 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_SENSOR_CONFIG_PROFILE: {
-        /* profiles.SensorConfigProfile:
-         *   field 2 (base = profiles.Switch { oneof generic(1) = 0 (WootingLekkerV1V2) })
-         *   field 3 (switchPropertiesVersion = 1) */
+        if (ctx->config != NULL && ctx->config->sensor_cfg_len > 0U &&
+            ctx->config->sensor_cfg_len <= CFW_SENSOR_CFG_MAX) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, ctx->config->sensor_cfg_pb,
+                                ctx->config->sensor_cfg_len, resp, resp_cap, resp_len);
+        }
         const uint8_t sc_pb[6] = {0x12U, 0x02U, 0x08U, 0x00U, 0x18U, 0x01U};
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, sc_pb, sizeof(sc_pb), resp, resp_cap,
                             resp_len);
@@ -1896,8 +1907,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_HS: {
-        /* 1 byte High-Speed / Handshake 狀態 */
-        const uint8_t hs = 0x01U;
+        uint8_t hs = (ctx->config != NULL) ? ctx->config->hs_mode : 0x01U;
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &hs, 1U, resp, resp_cap, resp_len);
     }
 
@@ -1928,7 +1938,11 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_GLOBAL_SETTINGS: {
-        /* GlobalSettings: field 1 = RgbSleepTimeout { dim=5, off=10 }, field 2 = invertNumLock(0) */
+        if (ctx->config != NULL && ctx->config->global_settings_len > 0U &&
+            ctx->config->global_settings_len <= CFW_GLOBAL_SETTINGS_MAX) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, ctx->config->global_settings_pb,
+                                ctx->config->global_settings_len, resp, resp_cap, resp_len);
+        }
         const uint8_t gs[8] = {0x0AU, 0x04U, 0x08U, 0x05U, 0x10U, 0x0AU, 0x10U, 0x00U};
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, gs, sizeof(gs), resp, resp_cap, resp_len);
     }
@@ -1948,7 +1962,11 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_PROFILE_METADATA: {
-        /* ProfileMetadata: field 1 = name ("Profile 1".."Profile 4") */
+        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        if (prof != NULL && prof->meta_len > 0U && prof->meta_len <= CFW_PROFILE_META_MAX) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, prof->meta_pb, prof->meta_len, resp,
+                                resp_cap, resp_len);
+        }
         uint8_t idx = (a0 < CFW_MAX_PROFILES) ? a0 : 0U;
         uint8_t name[9] = {'P', 'r', 'o', 'f', 'i', 'l', 'e', ' ', (uint8_t)('1' + idx)};
         uint8_t pb[16];
@@ -2525,6 +2543,8 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                     if (fnum == 1U) {
                         ctx->global_act_cmm[pidx] = woot_raw_to_cmm(val);
                         got_act = true;
+                    } else if (fnum == 2U) {
+                        prof->digital_enabled = (val != 0U);
                     } else if (fnum == 3U) {
                         ctx->global_rt_enable[pidx] = (val != 0U);
                         got_rt_en = true;
@@ -3164,6 +3184,194 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 prof->rgb.effect = CFW_RGB_EFFECT_STATIC;
                 prof->rgb.use_per_key = true;
                 prof->rgb.woot_effects_len = 0U;
+            }
+            ctx->config_dirty = true;
+            if (save_bit) {
+                ctx->save_requested = true;
+            }
+        }
+        return CFW_WOOT_OK;
+    }
+
+    case 0x17U: { /* Output 0x17: setGlobalSettings (profiles.GlobalSettings) */
+        if (ctx->config != NULL && body_len > 0U) {
+            size_t copy_n =
+                (body_len <= CFW_GLOBAL_SETTINGS_MAX) ? (size_t)body_len : CFW_GLOBAL_SETTINGS_MAX;
+            memcpy(ctx->config->global_settings_pb, body, copy_n);
+            ctx->config->global_settings_len = (uint8_t)copy_n;
+            /* 解析 field 1: RgbSleepTimeout { 1=dimMins, 2=offMins, 3=turnOff } */
+            size_t pos = 0U;
+            while (pos < (size_t)body_len) {
+                uint32_t tag = 0U;
+                if (!pb_read_varint(body, body_len, &pos, &tag)) {
+                    break;
+                }
+                if ((tag >> 3) == 1U && (tag & 0x07U) == 2U) {
+                    uint32_t slen = 0U;
+                    if (!pb_read_varint(body, body_len, &pos, &slen) || pos + slen > body_len) {
+                        break;
+                    }
+                    size_t sp = pos;
+                    size_t send = pos + slen;
+                    while (sp < send) {
+                        uint32_t stag = 0U;
+                        uint32_t sv = 0U;
+                        if (!pb_read_varint(body, send, &sp, &stag)) {
+                            break;
+                        }
+                        if ((stag & 0x07U) == 0U && pb_read_varint(body, send, &sp, &sv)) {
+                            uint8_t sf = (uint8_t)(stag >> 3);
+                            if (sf == 1U && sv <= 255U) {
+                                ctx->config->rgb_dim_mins = (uint8_t)sv;
+                            } else if (sf == 2U && sv <= 255U) {
+                                ctx->config->rgb_off_mins = (uint8_t)sv;
+                            } else if (sf == 3U) {
+                                ctx->config->rgb_sleep_turn_off = (sv != 0U) ? 1U : 0U;
+                            }
+                        } else if (!pb_skip_field(body, send, &sp, (uint8_t)(stag & 0x07U))) {
+                            break;
+                        }
+                    }
+                    pos = send;
+                } else if (!pb_skip_field(body, body_len, &pos, (uint8_t)(tag & 0x07U))) {
+                    break;
+                }
+            }
+            ctx->config_dirty = true;
+            if (save_bit) {
+                ctx->save_requested = true;
+            }
+        }
+        return CFW_WOOT_OK;
+    }
+
+    case 0x19U: { /* Output 0x19: setRapidTriggerProfile (Legacy 每鍵布林 RT 覆寫相容) */
+        if (prof != NULL) {
+            uint8_t pidx = normalize_prof_idx(ctx, prof_idx);
+            uint64_t rt_mask = 0ULL;
+            size_t pos = 0U;
+            while (pos < (size_t)body_len) {
+                uint32_t tag = 0U;
+                if (!pb_read_varint(body, body_len, &pos, &tag)) {
+                    break;
+                }
+                if ((tag >> 3) == 2U && (tag & 0x07U) == 2U) {
+                    uint32_t slen = 0U;
+                    if (!pb_read_varint(body, body_len, &pos, &slen) || pos + slen > body_len) {
+                        break;
+                    }
+                    size_t sp = pos;
+                    size_t send = pos + slen;
+                    while (sp < send) {
+                        uint32_t etag = 0U;
+                        uint32_t ev = 0U;
+                        if (!pb_read_varint(body, send, &sp, &etag)) {
+                            break;
+                        }
+                        if ((etag >> 3) == 1U && (etag & 0x07U) == 0U &&
+                            pb_read_varint(body, send, &sp, &ev)) {
+                            uint8_t k = woot_key_index_to_key(ev & 0xFFU);
+                            if (k < CFW_MATRIX_KEY_COUNT) {
+                                prof->hall[k].rapid_trigger_enable = (((ev >> 8) & 0xFFU) != 0U);
+                                rt_mask |= (1ULL << k);
+                            }
+                        } else if (!pb_skip_field(body, send, &sp, (uint8_t)(etag & 0x07U))) {
+                            break;
+                        }
+                    }
+                    pos = send;
+                } else if (!pb_skip_field(body, body_len, &pos, (uint8_t)(tag & 0x07U))) {
+                    break;
+                }
+            }
+            ctx->per_key_rt_mask[pidx] = rt_mask;
+            ctx->config_dirty = true;
+            if (save_bit) {
+                ctx->save_requested = true;
+                ctx->save_tracker++;
+            }
+        }
+        return CFW_WOOT_OK;
+    }
+
+    case 0x1AU: { /* Output 0x1A: setProfileMetadata (profiles.ProfileMetadata 名稱/顏色/圖示) */
+        if (prof != NULL && body_len > 0U) {
+            size_t copy_n =
+                (body_len <= CFW_PROFILE_META_MAX) ? (size_t)body_len : CFW_PROFILE_META_MAX;
+            memcpy(prof->meta_pb, body, copy_n);
+            prof->meta_len = (uint8_t)copy_n;
+            ctx->config_dirty = true;
+            if (save_bit) {
+                ctx->save_requested = true;
+                ctx->save_tracker++;
+            }
+        }
+        return CFW_WOOT_OK;
+    }
+
+    case 0x27U: { /* Output 0x27: setHs (withLength: pkt[3..4]=len16, pkt[5]=hs_byte) */
+        if (ctx->config != NULL && pkt_len >= 6U) {
+            uint8_t hs = pkt[5];
+            ctx->config->hs_mode = (hs != 0U) ? 1U : 0U;
+            ctx->config->polling_rate_hz = (hs != 0U) ? 8000U : 1000U;
+            ctx->config_dirty = true;
+            ctx->save_requested = true;
+        }
+        return CFW_WOOT_OK;
+    }
+
+    case 0x28U: { /* Output 0x28: setSensorConfigProfile (切換磁軸型號與滿行程 mm) */
+        if (ctx->config != NULL && body_len > 0U) {
+            size_t copy_n =
+                (body_len <= CFW_SENSOR_CFG_MAX) ? (size_t)body_len : CFW_SENSOR_CFG_MAX;
+            memcpy(ctx->config->sensor_cfg_pb, body, copy_n);
+            ctx->config->sensor_cfg_len = (uint8_t)copy_n;
+            uint32_t sw_type = ctx->config->switch_type;
+            size_t pos = 0U;
+            while (pos < (size_t)body_len) {
+                uint32_t tag = 0U;
+                if (!pb_read_varint(body, body_len, &pos, &tag)) {
+                    break;
+                }
+                if ((tag >> 3) == 2U && (tag & 0x07U) == 2U) {
+                    uint32_t slen = 0U;
+                    if (!pb_read_varint(body, body_len, &pos, &slen) || pos + slen > body_len) {
+                        break;
+                    }
+                    size_t sp = pos;
+                    size_t send = pos + slen;
+                    while (sp < send) {
+                        uint32_t stag = 0U;
+                        uint32_t sv = 0U;
+                        if (!pb_read_varint(body, send, &sp, &stag)) {
+                            break;
+                        }
+                        if ((stag >> 3) == 1U && (stag & 0x07U) == 0U &&
+                            pb_read_varint(body, send, &sp, &sv)) {
+                            sw_type = sv;
+                        } else if (!pb_skip_field(body, send, &sp, (uint8_t)(stag & 0x07U))) {
+                            break;
+                        }
+                    }
+                    pos = send;
+                } else if (!pb_skip_field(body, body_len, &pos, (uint8_t)(tag & 0x07U))) {
+                    break;
+                }
+            }
+            ctx->config->switch_type = (uint8_t)(sw_type & 0xFFU);
+            uint16_t travel = 400U;
+            if (sw_type == 2U) {
+                travel = 330U; /* Gateron Jade 3.3 mm */
+            } else if (sw_type == 3U) {
+                travel = 340U; /* Geon Raw HE 3.4 mm */
+            }
+            for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
+                for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                    ctx->config->profiles[p].hall[k].full_travel_cmm = travel;
+                    if (ctx->config->profiles[p].hall[k].actuation_cmm > travel) {
+                        apply_key_actuation(&ctx->config->profiles[p].hall[k], travel);
+                    }
+                }
             }
             ctx->config_dirty = true;
             if (save_bit) {

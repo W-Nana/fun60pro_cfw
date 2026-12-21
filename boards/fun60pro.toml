@@ -100,7 +100,7 @@ default_actuation_cmm = 200 # 預設觸發點 2.00 mm
 default_release_cmm = 150   # 預設釋放點 1.50 mm
 default_rt_press_cmm = 50   # 預設 Rapid Trigger 觸發靈敏度 0.50 mm
 default_rt_release_cmm = 50 # 預設 Rapid Trigger 釋放靈敏度 0.50 mm
-default_top_deadzone_cmm = 10
+default_top_deadzone_cmm = 5
 default_bottom_deadzone_cmm = 20
 
 [rgb]

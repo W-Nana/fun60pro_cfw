@@ -178,6 +178,7 @@ typedef struct {
     uint64_t per_key_rt_mask[CFW_MAX_PROFILES];
     bool config_dirty;
     bool save_requested;
+    bool reload_requested;
     bool enter_bootloader_requested;
     bool host_confirmed_alive; /* 主機發送任意有效封包即標記已連線，用於解除開機自動回退保護 */
 } cfw_woot_ctx_t;
@@ -185,6 +186,9 @@ typedef struct {
 /* 初始化 Wootility 協定上下文並綁定核心設定、鍵位與 RGB 狀態 */
 void cfw_woot_init(cfw_woot_ctx_t *ctx, uint16_t vid, uint16_t pid, cfw_config_blob_t *config,
                    cfw_keymap_runtime_t *keymap_rt, cfw_rgb_state_t *rgb_state);
+
+/* 由 Flash 重載設定檔後同步內部全域觸發點／RT 快取 */
+void cfw_woot_sync_cache(cfw_woot_ctx_t *ctx);
 
 /* 設定 12-byte MCU 唯一識別碼（由 AT32F405 UID 暫存器填入） */
 void cfw_woot_set_mcu_uid(cfw_woot_ctx_t *ctx, const uint8_t uid[12]);

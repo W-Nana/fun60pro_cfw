@@ -56,6 +56,19 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
     cfg->tachyon_mode = 0U;
     cfg->adc_filter_shift = 1U;
     cfg->gamepad_mode = 2U; /* 預設啟用 Classic HID Gamepad 模式（與 PID 0x1321 一致） */
+    cfg->hs_mode = 1U;
+    cfg->rgb_dim_mins = 5U;
+    cfg->rgb_off_mins = 10U;
+    cfg->rgb_sleep_turn_off = 0U;
+    cfg->switch_type = 0U;
+
+    static const uint8_t k_default_gs[8] = {0x0AU, 0x04U, 0x08U, 0x05U, 0x10U, 0x0AU, 0x10U, 0x00U};
+    memcpy(cfg->global_settings_pb, k_default_gs, sizeof(k_default_gs));
+    cfg->global_settings_len = (uint8_t)sizeof(k_default_gs);
+
+    static const uint8_t k_default_sc[6] = {0x12U, 0x02U, 0x08U, 0x00U, 0x18U, 0x01U};
+    memcpy(cfg->sensor_cfg_pb, k_default_sc, sizeof(k_default_sc));
+    cfg->sensor_cfg_len = (uint8_t)sizeof(k_default_sc);
 
     for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
         for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
@@ -67,6 +80,13 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
         memset(&cfg->profiles[p].gamepad, 0, sizeof(cfg->profiles[p].gamepad));
         cfg->profiles[p].gamepad.main_curve = cfg->profiles[p].curves[CFW_CURVE_LINEAR];
         cfg->profiles[p].gamepad.override_keyboard = false;
+        cfg->profiles[p].digital_enabled = true;
+        /* 預設 ProfileMetadata：field 1 = "Profile 1".."Profile 4" */
+        uint8_t meta_def[11] = {
+            0x0AU, 0x09U, 'P', 'r', 'o', 'f', 'i', 'l', 'e', ' ', (uint8_t)('1' + p),
+        };
+        memcpy(cfg->profiles[p].meta_pb, meta_def, sizeof(meta_def));
+        cfg->profiles[p].meta_len = (uint8_t)sizeof(meta_def);
         /* Profile 2（index 1）預載經典類比手把映射（WASD=左搖桿、Space=Btn1、LShift=LT） */
         if (p == 1U) {
             cfg->profiles[p].gamepad.override_keyboard = true;

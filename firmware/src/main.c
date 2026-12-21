@@ -178,6 +178,7 @@ int main(void) {
 
     uint32_t last_rgb_ms = 0UL;
     uint32_t last_analog_ms = 0UL;
+    uint32_t last_activity_ms = 0UL;
     uint32_t dirty_since_ms = 0UL;
     uint16_t prev_consumer_usage = 0U;
     bool prev_analog_active = false;
@@ -199,6 +200,16 @@ int main(void) {
             bsp_enter_ry_bootloader();
         }
 
+        /* 放棄未存檔修改：從 Flash 重新載入已保存設定並刷新快取 */
+        if (g_woot_ctx.reload_requested) {
+            g_woot_ctx.reload_requested = false;
+            g_woot_ctx.config_dirty = false;
+            dirty_since_ms = 0UL;
+            (void)cfw_storage_load(bsp_flash_ops(), CFW_MEM_CONFIG_SECTOR_ADDR, &g_config);
+            cfw_woot_sync_cache(&g_woot_ctx);
+            tachyon_rgb_synced = false;
+        }
+
         /* ===== 熱路徑第一優先：管線化 61 鍵掃描 + 零除法磁軸（藏於 5 µs 欄穩壓空檔） ===== */
         uint8_t active_prof_idx =
             (g_config.active_profile < CFW_MAX_PROFILES) ? g_config.active_profile : 0U;
@@ -211,9 +222,22 @@ int main(void) {
         };
         bsp_keyscan_scan_pipelined(g_raw_adc, process_column_hall_cb, &pctx);
 
-        /* 若啟用手把覆寫鍵盤（gamepadMappingOverride），屏蔽已綁定手把之按鍵的鍵盤字元 */
+        /* 若關閉 Digital Keystroke 或啟用手把覆寫鍵盤，遮罩對應按鍵不送出普通鍵盤字元 */
         const bool *kb_in = g_pressed;
-        if (active_prof->gamepad.override_keyboard) {
+        bool any_pressed = false;
+        for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+            if (g_pressed[k]) {
+                any_pressed = true;
+                break;
+            }
+        }
+        if (any_pressed) {
+            last_activity_ms = now_ms;
+        }
+        if (!active_prof->digital_enabled) {
+            memset(g_kb_pressed, 0, sizeof(g_kb_pressed));
+            kb_in = g_kb_pressed;
+        } else if (active_prof->gamepad.override_keyboard) {
             for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
                 g_kb_pressed[k] = (active_prof->gamepad.map[k] != 0U) ? false : g_pressed[k];
             }
@@ -311,8 +335,17 @@ int main(void) {
             last_rgb_ms = now_ms;
             g_rgb_state.kb_leds = bsp_usb_get_kb_leds();
             g_rgb_state.fn_locked = ((g_keymap_rt.toggled_layer_mask & (1U << 1)) != 0U);
-            cfw_rgb_render_analog(&g_rgb_state, &active_prof->rgb, g_pressed, g_analog_u8, now_ms,
-                                  tachyon);
+            /* 依 GlobalSettings 待機超時執行自動暗燈／自動關燈（按任意鍵立即喚醒） */
+            cfw_rgb_profile_t eff_rgb = active_prof->rgb;
+            uint32_t idle_ms = now_ms - last_activity_ms;
+            if (g_config.rgb_off_mins > 0U &&
+                idle_ms >= (uint32_t)g_config.rgb_off_mins * 60000UL) {
+                eff_rgb.brightness = 0U;
+            } else if (g_config.rgb_dim_mins > 0U &&
+                       idle_ms >= (uint32_t)g_config.rgb_dim_mins * 60000UL) {
+                eff_rgb.brightness = (uint8_t)(eff_rgb.brightness >> 2);
+            }
+            cfw_rgb_render_analog(&g_rgb_state, &eff_rgb, g_pressed, g_analog_u8, now_ms, tachyon);
             cfw_rgb_encode_ws2812(g_rgb_state.frame_keys, g_ws2812_buf);
             bsp_rgb_send_frame(g_ws2812_buf);
             if (tachyon) {
