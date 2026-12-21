@@ -169,9 +169,9 @@ def woot_send_output_and_read(
     out_cmd: int,
     body: bytes,
     *,
-    read_timeout_s: float = 1.5,
+    read_timeout_s: float = 0.0,
 ) -> bytes | None:
-    """透過 Output Report ID 1..4 發送 0xD1 0xDA 寫入指令並讀取確認回應。"""
+    """透過 Output Report ID 1..4 發送 0xD1 0xDA 單向寫入指令（不回傳 Input 封包）。"""
     sizes = {1: 32, 2: 62, 3: 254, 4: 510}
     payload_sz = sizes[report_id]
     tx = bytearray(1 + payload_sz)
@@ -184,6 +184,8 @@ def woot_send_output_and_read(
     fd = os.open(str(channel_hidraw), os.O_RDWR | os.O_NONBLOCK)
     try:
         os.write(fd, bytes(tx))
+        if read_timeout_s <= 0.0:
+            return None
         rlist, _, _ = select.select([fd], [], [], read_timeout_s)
         if not rlist:
             return None
@@ -303,15 +305,21 @@ def run_woot_protocol_verify(channel_hidraw: Path) -> tuple[int, list[str]]:
             f"hex={payload[:10].hex()}"
         )
 
-    # 測試 Output Report 0x11 寫入（外層 KeyboardProfile.base）後復原（不寫 Flash）
+    # 測試 Output Report 0x11 單向寫入並透過 cmd=39 讀回確認生效後復原
     body_set = bytes([0x00, 0x06, 0x00, 0x0A, 0x04, 0x08, 0xCD, 0x8C, 0x01])
     body_rst = bytes([0x00, 0x06, 0x00, 0x0A, 0x04, 0x08, 0x80, 0xC0, 0x01])
-    for label, body in (("OUT 0x11 set 0.40mm", body_set), ("OUT 0x11 restore 2.00mm", body_rst)):
-        p = parse_woot_reply(woot_send_output_and_read(channel_hidraw, 1, 0x11, body))
-        ok = p is not None and p[0] == 0x11 and p[1] == 0x88
+    for label, body, expect_bytes in (
+        ("OUT 0x11 set 0.40mm", body_set, b"\xcd\x8c\x01"),
+        ("OUT 0x11 restore 2.00mm", body_rst, b"\x80\xc0\x01"),
+    ):
+        woot_send_output_and_read(channel_hidraw, 1, 0x11, body)
+        time.sleep(0.05)
+        rb = parse_woot_reply(woot_send_feature_and_read(channel_hidraw, 39, b"\x00"))
+        ok = rb is not None and rb[0] == 39 and rb[1] == 0x88 and expect_bytes in rb[2]
         if not ok:
             failures += 1
-        lines.append(f"  [{'PASS' if ok else 'FAIL'}] {label:28s}: reply={p}")
+        rb_hex = rb[2][:8].hex() if rb else None
+        lines.append(f"  [{'PASS' if ok else 'FAIL'}] {label:28s}: readback={rb_hex}")
 
     # 清空指令紀錄以便後續真實 Wootility 連線除錯
     woot_send_feature_and_read(channel_hidraw, 0xB3, b"\x01\x00")

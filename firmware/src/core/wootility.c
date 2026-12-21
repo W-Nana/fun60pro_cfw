@@ -1253,7 +1253,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             ctx->config_dirty = true;
             ctx->save_requested = true;
         }
-        return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        return CFW_WOOT_OK;
     }
 
     case 0x0EU:
@@ -1267,7 +1267,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 ctx->save_tracker++;
             }
         }
-        return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        return CFW_WOOT_OK;
     }
 
     case 0x11U: { /* Output 0x11: profiles.KeyboardProfile { KBase base = 1; } 寫入 */
@@ -1329,7 +1329,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 ctx->save_tracker++;
             }
         }
-        return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        return CFW_WOOT_OK;
     }
 
     case 0x14U: { /* Output 0x14: saveKeymapLayer (profileExtended: flags, param1=layer, add, len16, pb) */
@@ -1408,7 +1408,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 ctx->save_tracker++;
             }
         }
-        return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        return CFW_WOOT_OK;
     }
 
     case 0x16U: { /* Output 0x16: RgbProfileCore 寫入 */
@@ -1453,15 +1453,18 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 ctx->save_requested = true;
             }
         }
-        return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        return CFW_WOOT_OK;
     }
 
     default:
-        /* 其餘 Wootility Output 寫入暫以 SUCCESS 確認，確保整體儲存流程不中斷 */
+        /* Wootility Output Report 為單向寫入（不送 Input 回應，避免污染後續 Feature 指令佇列） */
         if (save_bit) {
             ctx->save_requested = true;
+            ctx->save_tracker++;
         }
-        return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        (void)resp;
+        (void)resp_cap;
+        return CFW_WOOT_OK;
     }
 }
 
