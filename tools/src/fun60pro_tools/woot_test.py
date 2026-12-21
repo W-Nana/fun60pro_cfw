@@ -235,6 +235,8 @@ def run_woot_protocol_verify(channel_hidraw: Path) -> tuple[int, list[str]]:
         ("getCurrentProfile", 11, b"", 1),
         ("getDeviceConfig", 19, b"", 7),
         ("getAnalogValues", 20, b"", 108),
+        ("getRgbColorsP1(p0)", 35, b"\x00", None),
+        ("getRgbColorsP2(p0)", 36, b"\x00", None),
         ("getKeyboardProfile(p0)", 39, b"\x00", None),
         ("getGamepadMapping(p0)", 40, b"\x00", 0),
         ("getGamepadProfile(p0)", 41, b"\x00", 0),

@@ -319,6 +319,19 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
                                                           sizeof(big_resp), &resp_len));
     CFW_ASSERT_EQ_UINT(168U, big_resp[5]);
 
+    /* RGB Colors P1 (cmd=35) 與 P2 (cmd=36) 須回傳非空 3-row PartialColors Protobuf */
+    const uint8_t cp1_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 35U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, cp1_req, sizeof(cp1_req), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_TRUE(big_resp[5] > 20U);
+    CFW_ASSERT_EQ_UINT(0x0AU, big_resp[7]);
+
+    const uint8_t cp2_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 36U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, cp2_req, sizeof(cp2_req), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_TRUE(big_resp[5] > 20U);
+    CFW_ASSERT_EQ_UINT(0x0AU, big_resp[7]);
+
     /* SensorConfig (cmd=82) 與 SupportedSwitches (cmd=83) 必須回傳非空合法 Protobuf */
     const uint8_t sc_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 82U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, sc_req, sizeof(sc_req), big_resp,

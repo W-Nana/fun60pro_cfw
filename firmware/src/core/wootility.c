@@ -198,6 +198,110 @@ static uint16_t rgb_to_rgb565(cfw_rgb_color_t c) {
                       ((uint16_t)(c.b >> 3)));
 }
 
+/* 將指定 3 列（start_row..start_row+2）各 14 欄之 RGB565 編碼為 profiles.PartialColors
+ * （repeated ColorRow rows = 1; message ColorRow { repeated uint32 values = 1 [packed=true]; }） */
+static size_t pb_encode_rgb_half(uint8_t *dst, size_t cap, const cfw_user_profile_t *prof,
+                                 uint8_t start_row) {
+    uint16_t mat[6][14];
+    memset(mat, 0, sizeof(mat));
+    for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+        uint8_t c = CFW_BOARD_WOOTING_COL[k];
+        if (r < 6U && c < 14U) {
+            cfw_rgb_color_t col = {0U, 200U, 255U};
+            if (prof != NULL) {
+                col = prof->rgb.use_per_key ? prof->rgb.per_key_colors[k] : prof->rgb.primary_color;
+            }
+            mat[r][c] = rgb_to_rgb565(col);
+        }
+    }
+
+    size_t pos = 0U;
+    for (uint8_t r = start_row; r < (uint8_t)(start_row + 3U) && r < 6U; ++r) {
+        uint8_t packed[48];
+        size_t ppos = 0U;
+        for (uint8_t c = 0U; c < 14U; ++c) {
+            ppos = pb_write_varint(packed, ppos, sizeof(packed), (uint32_t)mat[r][c]);
+        }
+        uint8_t row_msg[56];
+        size_t rpos = pb_write_bytes_field(row_msg, 0U, sizeof(row_msg), 1U, packed, ppos);
+        pos = pb_write_bytes_field(dst, pos, cap, 1U, row_msg, rpos);
+    }
+    return pos;
+}
+
+static void pb_decode_rgb_half(cfw_user_profile_t *prof, uint8_t start_row, const uint8_t *pb,
+                               size_t pb_len) {
+    if (prof == NULL || pb == NULL || pb_len == 0U) {
+        return;
+    }
+    uint16_t mat[3][14];
+    memset(mat, 0, sizeof(mat));
+    size_t pos = 0U;
+    uint8_t r = 0U;
+    while (pos < pb_len && r < 3U) {
+        uint32_t tag = 0U;
+        if (!pb_read_varint(pb, pb_len, &pos, &tag)) {
+            break;
+        }
+        uint8_t fnum = (uint8_t)(tag >> 3);
+        uint8_t wtype = (uint8_t)(tag & 0x07U);
+        if (fnum == 1U && wtype == 2U) {
+            uint32_t row_len = 0U;
+            if (!pb_read_varint(pb, pb_len, &pos, &row_len) || pos + row_len > pb_len) {
+                break;
+            }
+            size_t rpos = pos;
+            size_t rend = pos + row_len;
+            uint8_t c = 0U;
+            while (rpos < rend && c < 14U) {
+                uint32_t rtag = 0U;
+                if (!pb_read_varint(pb, rend, &rpos, &rtag)) {
+                    break;
+                }
+                uint8_t rf = (uint8_t)(rtag >> 3);
+                uint8_t rw = (uint8_t)(rtag & 0x07U);
+                if (rf == 1U && rw == 2U) {
+                    uint32_t plen = 0U;
+                    if (!pb_read_varint(pb, rend, &rpos, &plen) || rpos + plen > rend) {
+                        break;
+                    }
+                    size_t pend = rpos + plen;
+                    while (rpos < pend && c < 14U) {
+                        uint32_t v = 0U;
+                        if (!pb_read_varint(pb, pend, &rpos, &v)) {
+                            break;
+                        }
+                        mat[r][c++] = (uint16_t)(v & 0xFFFFU);
+                    }
+                    rpos = pend;
+                } else if (rf == 1U && rw == 0U) {
+                    uint32_t v = 0U;
+                    if (!pb_read_varint(pb, rend, &rpos, &v)) {
+                        break;
+                    }
+                    mat[r][c++] = (uint16_t)(v & 0xFFFFU);
+                } else if (!pb_skip_field(pb, rend, &rpos, rw)) {
+                    break;
+                }
+            }
+            pos = rend;
+            r++;
+        } else if (!pb_skip_field(pb, pb_len, &pos, wtype)) {
+            break;
+        }
+    }
+
+    for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        uint8_t kr = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+        uint8_t kc = CFW_BOARD_WOOTING_COL[k];
+        if (kr >= start_row && kr < (uint8_t)(start_row + 3U) && kc < 14U) {
+            prof->rgb.per_key_colors[k] = cfw_rgb_from_rgb565(mat[kr - start_row][kc]);
+        }
+    }
+    prof->rgb.use_per_key = true;
+}
+
 static cfw_user_profile_t *select_user_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx) {
     if (ctx == NULL || ctx->config == NULL) {
         return NULL;
@@ -478,8 +582,12 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_RGB_COLORS_P1:
     case CFW_WOOT_CMD_GET_RGB_COLORS_P2: {
-        /* 回傳合法空 ColorsProfile（Protobuf3 預設），由主機以 RGB Core 渲染或後續寫入覆蓋 */
-        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        /* profiles.PartialColors：P1 回傳 rows 0..2，P2 回傳 rows 3..5（各 3×14 RGB565） */
+        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        uint8_t start_row = (cmd == CFW_WOOT_CMD_GET_RGB_COLORS_P1) ? 0U : 3U;
+        uint8_t pb[200];
+        size_t pos = pb_encode_rgb_half(pb, sizeof(pb), prof, start_row);
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
     }
 
     case CFW_WOOT_CMD_GET_KB_PROFILE_BASE: {
@@ -1144,6 +1252,20 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             ctx->config->polling_rate_hz = (gp_poll >= 2U) ? 8000U : 1000U;
             ctx->config_dirty = true;
             ctx->save_requested = true;
+        }
+        return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case 0x0EU:
+    case 0x0FU: { /* Output 0x0E/0x0F: saveRgbColors P1(rows 0..2) / P2(rows 3..5) */
+        if (prof != NULL && body_len > 0U) {
+            uint8_t start_row = (out_cmd == 0x0EU) ? 0U : 3U;
+            pb_decode_rgb_half(prof, start_row, body, body_len);
+            ctx->config_dirty = true;
+            if (save_bit) {
+                ctx->save_requested = true;
+                ctx->save_tracker++;
+            }
         }
         return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
