@@ -1110,8 +1110,10 @@ static void pb_decode_akc_item(cfw_keymap_profile_t *km, uint8_t *next_dks_slot,
                 rp->hysteresis_cmm = 5U;
                 rp->enabled = true;
             }
+            /* Rappy Snappy (4) 亦可同時附帶 SOCD (field 2 != 0)，一併註冊為 SOCD 配對 */
             cfw_socd_mode_t sm = woot_socd_to_cfw(socd_type);
-            if (akc_kind == 5U && sm != CFW_SOCD_OFF && km->socd_pair_count < CFW_MAX_SOCD_PAIRS) {
+            if ((akc_kind == 5U || akc_kind == 4U) && sm != CFW_SOCD_OFF &&
+                km->socd_pair_count < CFW_MAX_SOCD_PAIRS) {
                 cfw_socd_pair_t *spair = &km->socd_pairs[km->socd_pair_count++];
                 spair->key_a = k;
                 spair->key_b = k2;
@@ -1859,11 +1861,20 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
                                         prof->gamepad.main_curve.points[i].y_u8);
             cpos = pb_write_bytes_field(curve_pb, cpos, sizeof(curve_pb), 1U, pt_pb, pt_len);
         }
-        uint8_t pb[64];
+        uint8_t pb[80];
         size_t pos = pb_write_bytes_field(pb, 0U, sizeof(pb), 1U, curve_pb, cpos);
-        /* angles: field 1 fortniteStrafeAngle = 0 */
-        const uint8_t angles_pb[2] = {0x08U, 0x00U};
-        pos = pb_write_bytes_field(pb, pos, sizeof(pb), 2U, angles_pb, sizeof(angles_pb));
+        /* angles: 1=fortniteStrafeAngle, 2=joystickShape, 3=snappyJoystick, 4=angleAdjustment */
+        uint8_t angles_pb[16];
+        size_t apos = 0U;
+        apos = pb_write_u32_field(angles_pb, apos, sizeof(angles_pb), 1U,
+                                  prof->gamepad.fortnite_strafe_angle ? 1U : 0U);
+        apos = pb_write_u32_field(angles_pb, apos, sizeof(angles_pb), 2U,
+                                  prof->gamepad.joystick_shape);
+        apos = pb_write_u32_field(angles_pb, apos, sizeof(angles_pb), 3U,
+                                  prof->gamepad.snappy_joystick ? 1U : 0U);
+        apos = pb_write_u32_field(angles_pb, apos, sizeof(angles_pb), 4U,
+                                  prof->gamepad.angle_adjustment);
+        pos = pb_write_bytes_field(pb, pos, sizeof(pb), 2U, angles_pb, apos);
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
     }
 
@@ -2875,6 +2886,36 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                         }
                     }
                     pos = cend;
+                } else if (fnum == 2U && wtype == 2U) {
+                    /* angles (profiles.AnalogAngles): 1=fortnite, 2=shape, 3=snappy, 4=angle */
+                    uint32_t alen = 0U;
+                    if (!pb_read_varint(body, body_len, &pos, &alen) || pos + alen > body_len) {
+                        break;
+                    }
+                    size_t ap = pos;
+                    size_t aend = pos + alen;
+                    while (ap < aend) {
+                        uint32_t atag = 0U;
+                        uint32_t av = 0U;
+                        if (!pb_read_varint(body, aend, &ap, &atag)) {
+                            break;
+                        }
+                        if ((atag & 0x07U) == 0U && pb_read_varint(body, aend, &ap, &av)) {
+                            uint8_t af = (uint8_t)(atag >> 3);
+                            if (af == 1U) {
+                                prof->gamepad.fortnite_strafe_angle = (av != 0U);
+                            } else if (af == 2U) {
+                                prof->gamepad.joystick_shape = (uint8_t)(av & 0x03U);
+                            } else if (af == 3U) {
+                                prof->gamepad.snappy_joystick = (av != 0U);
+                            } else if (af == 4U && av <= 255U) {
+                                prof->gamepad.angle_adjustment = (uint8_t)av;
+                            }
+                        } else if (!pb_skip_field(body, aend, &ap, (uint8_t)(atag & 0x07U))) {
+                            break;
+                        }
+                    }
+                    pos = aend;
                 } else if (!pb_skip_field(body, body_len, &pos, wtype)) {
                     break;
                 }
@@ -3544,8 +3585,15 @@ size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX
     return cfw_woot_build_analog_report_v2(states, NULL, out_report);
 }
 
-static uint8_t combine_axis(uint8_t neg_u8, uint8_t pos_u8) {
-    int32_t v = 128 + ((int32_t)pos_u8 - (int32_t)neg_u8) / 2;
+static uint8_t combine_axis(uint8_t neg_u8, uint8_t pos_u8, bool snappy) {
+    int32_t delta = 0;
+    if (snappy && neg_u8 > 0U && pos_u8 > 0U) {
+        /* Snappy Joystick：雙向同按時取深度較大側，避免抵消歸中 */
+        delta = (pos_u8 >= neg_u8) ? ((int32_t)pos_u8 / 2) : -((int32_t)neg_u8 / 2);
+    } else {
+        delta = ((int32_t)pos_u8 - (int32_t)neg_u8) / 2;
+    }
+    int32_t v = 128 + delta;
     if (v < 0) {
         return 0U;
     }
@@ -3553,6 +3601,20 @@ static uint8_t combine_axis(uint8_t neg_u8, uint8_t pos_u8) {
         return 255U;
     }
     return (uint8_t)v;
+}
+
+static void apply_circle_clamp(uint8_t *ax, uint8_t *ay) {
+    /* 圓形搖桿形狀限幅：對角線滿壓超過半徑 127 時平滑拉回單位圓（零浮點） */
+    int32_t dx = (int32_t)(*ax) - 128;
+    int32_t dy = (int32_t)(*ay) - 128;
+    int32_t r2 = dx * dx + dy * dy;
+    if (r2 > (127 * 127)) {
+        /* 雙軸對角滿壓最壞 r2 = 32258，以定點 181/256 ≈ 0.707 近似縮放 */
+        dx = (dx * 181) / 256;
+        dy = (dy * 181) / 256;
+        *ax = (uint8_t)(128 + dx);
+        *ay = (uint8_t)(128 + dy);
+    }
 }
 
 static uint8_t max_u8(uint8_t a, uint8_t b) {
@@ -3667,13 +3729,22 @@ void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,
         hat = 6U;
     }
 
+    uint8_t lx = combine_axis(lx_neg, lx_pos, gp->snappy_joystick);
+    uint8_t ly = combine_axis(ly_neg, ly_pos, gp->snappy_joystick);
+    uint8_t rx = combine_axis(rx_neg, rx_pos, gp->snappy_joystick);
+    uint8_t ry = combine_axis(ry_neg, ry_pos, gp->snappy_joystick);
+    if (gp->joystick_shape == 0U) {
+        apply_circle_clamp(&lx, &ly);
+        apply_circle_clamp(&rx, &ry);
+    }
+
     out_report[0] = (uint8_t)(btns & 0xFFU);
     out_report[1] = (uint8_t)((btns >> 8) & 0xFFU);
     out_report[2] = hat;
-    out_report[3] = combine_axis(lx_neg, lx_pos);
-    out_report[4] = combine_axis(ly_neg, ly_pos);
+    out_report[3] = lx;
+    out_report[4] = ly;
     out_report[5] = lt_val;
-    out_report[6] = combine_axis(rx_neg, rx_pos);
-    out_report[7] = combine_axis(ry_neg, ry_pos);
+    out_report[6] = rx;
+    out_report[7] = ry;
     out_report[8] = rt_val;
 }
