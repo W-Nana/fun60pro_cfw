@@ -1,0 +1,57 @@
+# MonsGeek FUN60 Pro（RongYuan RY5088 / Artery AT32F405）板級設定檔
+#
+# 此設定檔作為程式碼產生器（tools/src/fun60pro_tools/gen_board.py）的唯一事實來源，
+# 會在建置階段自動產生 board_config.h，供 firmware/ 編譯使用。
+#
+# 參考資訊：
+#   - 已知 MonsGeek FUN60 Pro 原廠 dev_id 包含：2304, 2305, 2464, 2600, 2785
+#   - 實機刷寫前請務必先以原廠工具或安全工具確認手邊鍵盤之 dev_id 與實體接腳定義。
+
+[board]
+id = "fun60pro"
+name = "MonsGeek FUN60 Pro"
+mcu = "AT32F405RCT7"
+known_dev_ids = [2304, 2305, 2464, 2600, 2785]
+has_wireless_coprocessor = false
+
+[memory]
+# 保留原廠 RY Bootloader（0x08000000 - 0x08004FFF）與 Chip-ID 標頭（0x08005000）
+app_origin = 0x08005200
+app_max_size = 0x20600
+config_sector_addr = 0x08028000
+calibration_sector_addr = 0x08032000
+
+[usb]
+# 預設模擬 Wooting 60HE+ USB 識別資訊以支援 Wootility 辨識與設定
+# 實際產品 ID 與介面規格將於 Wootility 協定層實作時再行細化與驗證
+vid = 0x31E3
+pid = 0x1322
+bcd_device = 0x0250
+manufacturer = "Wooting"
+product = "Wooting 60HE+ (FUN60 Pro CFW)"
+polling_rate_hz = 1000
+
+[matrix]
+# RY5088 60% 標準類比掃描矩陣：14 欄計數器 × 6 列多工器 = 84 掃描點
+cols = 14
+rows = 6
+key_count = 61
+adc_channel = 2
+settle_col_cycles = 200
+settle_mux_cycles = 40
+
+[hall]
+# 按下按鍵時 ADC 數值降低（travel = baseline - raw）
+press_decreases = true
+full_travel_cmm = 400       # 滿行程 4.00 mm（單位：0.01 mm）
+assumed_span = 1600         # 未校準前預估 ADC 滿行程跨度
+noise_band = 16             # 基準值漂移雜訊容許區間
+default_actuation_cmm = 200 # 預設觸發點 2.00 mm
+default_release_cmm = 150   # 預設釋放點 1.50 mm
+default_rt_press_cmm = 50   # 預設 Rapid Trigger 觸發靈敏度 0.50 mm
+default_rt_release_cmm = 50 # 預設 Rapid Trigger 釋放靈敏度 0.50 mm
+
+[rgb]
+led_count = 61
+max_brightness = 255
+target_fps = 60

@@ -1,0 +1,101 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "host-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CFW_BUILD_HOST_TESTS": "ON",
+        "CFW_BUILD_FIRMWARE": "OFF",
+        "CFW_BOARD": "fun60pro"
+      }
+    },
+    {
+      "name": "host-debug",
+      "displayName": "Host Debug（主機原生編譯與單元測試）",
+      "inherits": "host-base",
+      "binaryDir": "${sourceDir}/build/host-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "host-release",
+      "displayName": "Host Release（主機原生最佳化建置與測試）",
+      "inherits": "host-base",
+      "binaryDir": "${sourceDir}/build/host-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "arm-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CFW_BUILD_HOST_TESTS": "OFF",
+        "CFW_BUILD_FIRMWARE": "ON",
+        "CFW_BOARD": "fun60pro"
+      }
+    },
+    {
+      "name": "arm-fun60pro-release",
+      "displayName": "ARM FUN60 Pro Release（AT32F405 韌體）",
+      "inherits": "arm-base",
+      "binaryDir": "${sourceDir}/build/arm-fun60pro-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel"
+      }
+    },
+    {
+      "name": "arm-fun60pro-debug",
+      "displayName": "ARM FUN60 Pro Debug（AT32F405 除錯韌體）",
+      "inherits": "arm-base",
+      "binaryDir": "${sourceDir}/build/arm-fun60pro-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "host-debug",
+      "configurePreset": "host-debug"
+    },
+    {
+      "name": "host-release",
+      "configurePreset": "host-release"
+    },
+    {
+      "name": "arm-fun60pro-release",
+      "configurePreset": "arm-fun60pro-release"
+    },
+    {
+      "name": "arm-fun60pro-debug",
+      "configurePreset": "arm-fun60pro-debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "host-debug",
+      "configurePreset": "host-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "host-release",
+      "configurePreset": "host-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+# 韌體核心與目標平台建置設定
+
+# 嚴格編譯警告旗標（所有 C 原始碼共用）
+add_library(cfw_warnings INTERFACE)
+target_compile_options(cfw_warnings INTERFACE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Wshadow
+    -Wconversion
+    -Wdouble-promotion
+    -Werror=implicit-function-declaration
+    -Werror=return-type
+)
+
+# 1. 硬體無關核心函式庫（可於主機原生測試，也可直接連結進 AT32F405 韌體）
+add_library(cfw_core STATIC
+    src/core/hall.c
+    src/core/wootility.c
+)
+
+add_dependencies(cfw_core cfw_generate_board)
+
+target_include_directories(cfw_core
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CFW_GENERATED_DIR}"
+)
+
+target_link_libraries(cfw_core PRIVATE cfw_warnings)
+
+# 2. 主機端單元測試
+if(CFW_BUILD_HOST_TESTS)
+    add_subdirectory(tests)
+endif()
+
+# 3. Artery AT32F405 ARM 韌體映像檔目標
+if(CFW_BUILD_FIRMWARE)
+    if(NOT EXISTS "${CFW_BSP_DIR}/libraries/cmsis/cm4")
+        message(FATAL_ERROR
+            "找不到 Artery AT32F402_405 官方 BSP：${CFW_BSP_DIR}\n"
+            "請先執行 `uv run fun60pro fetch-bsp` 下載官方 BSP，或透過 -DCFW_BSP_DIR=<路徑> 指定位置。"
+        )
+    endif()
+
+    set(CFW_LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/src/bsp/linker/at32f405_app.ld")
+    set(CFW_ELF_TARGET "fun60pro_cfw_${CFW_BOARD}.elf")
+    set(CFW_BIN_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fun60pro_cfw_${CFW_BOARD}.bin")
+
+    add_executable(${CFW_ELF_TARGET}
+        src/main.c
+        src/bsp/startup.c
+    )
+
+    target_compile_definitions(${CFW_ELF_TARGET} PRIVATE
+        AT32F405RCT7
+        USE_STDPERIPH_DRIVER
+        CFW_TARGET_AT32F405=1
+    )
+
+    target_include_directories(${CFW_ELF_TARGET} PRIVATE
+        "${CFW_BSP_DIR}/libraries/cmsis/cm4/core_support"
+        "${CFW_BSP_DIR}/libraries/cmsis/cm4/device_support"
+        "${CFW_BSP_DIR}/libraries/drivers/inc"
+        "${CFW_BSP_DIR}/middlewares/usb_drivers/inc"
+    )
+
+    target_link_libraries(${CFW_ELF_TARGET} PRIVATE
+        cfw_core
+        cfw_warnings
+    )
+
+    target_link_options(${CFW_ELF_TARGET} PRIVATE
+        "-T${CFW_LINKER_SCRIPT}"
+        "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/fun60pro_cfw_${CFW_BOARD}.map"
+        "-Wl,--print-memory-usage"
+    )
+
+    set_target_properties(${CFW_ELF_TARGET} PROPERTIES
+        LINK_DEPENDS "${CFW_LINKER_SCRIPT}"
+    )
+
+    # 建置完成後輸出 .bin 並顯示記憶體使用量
+    add_custom_command(TARGET ${CFW_ELF_TARGET} POST_BUILD
+        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CFW_ELF_TARGET}> "${CFW_BIN_OUTPUT}"
+        COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${CFW_ELF_TARGET}>
+        COMMENT "正在產生二進位韌體映像檔 ${CFW_BIN_OUTPUT}..."
+        VERBATIM
+    )
+endif()

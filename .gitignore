@@ -1,0 +1,40 @@
+# 建置產物
+/build/
+/out/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+*.su
+*.a
+*.so
+
+# 第三方 BSP 與未納管相依套件（由工具腳本另外下載）
+/vendor/*
+!/vendor/README.md
+
+# Python / uv 環境與快取
+/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# 產生的標頭檔與暫存檔
+/generated/
+compile_commands.json
+.cache/
+
+# IDE 與作業系統雜檔
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

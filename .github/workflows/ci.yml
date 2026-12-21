@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python-tools:
+    name: Python 工具鏈測試與 Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: 檢出程式碼
+        uses: actions/checkout@v4
+
+      - name: 安裝 uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: 同步虛擬環境
+        run: uv sync --dev
+
+      - name: Ruff 格式與靜態檢查
+        run: uv run ruff check
+
+      - name: 執行 Pytest 單元測試
+        run: uv run pytest
+
+  host-c-tests:
+    name: C 核心主機端建置與單元測試
+    runs-on: ubuntu-latest
+    steps:
+      - name: 檢出程式碼
+        uses: actions/checkout@v4
+
+      - name: 安裝建置工具與 clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gcc clang-format
+
+      - name: 安裝 uv 並同步環境
+        uses: astral-sh/setup-uv@v5
+      - run: uv sync --dev
+
+      - name: 檢查 C 程式碼格式
+        run: |
+          clang-format --dry-run --Werror \
+            firmware/include/cfw/*.h \
+            firmware/src/core/*.c \
+            firmware/src/main.c \
+            firmware/src/bsp/startup.c \
+            firmware/tests/*.c \
+            firmware/tests/*.h
+
+      - name: 建置並執行主機端單元測試
+        run: |
+          cmake --preset host-debug
+          cmake --build --preset host-debug
+          ctest --preset host-debug --output-on-failure
+
+  arm-firmware:
+    name: AT32F405 ARM 韌體交叉編譯與映像驗證
+    runs-on: ubuntu-latest
+    steps:
+      - name: 檢出程式碼
+        uses: actions/checkout@v4
+
+      - name: 安裝 ARM GNU Toolchain 與建置工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gcc-arm-none-eabi binutils-arm-none-eabi
+
+      - name: 安裝 uv 並同步環境
+        uses: astral-sh/setup-uv@v5
+      - run: uv sync --dev
+
+      - name: 下載 Artery AT32F402_405 官方 BSP
+        run: uv run fun60pro fetch-bsp
+
+      - name: 交叉編譯 FUN60 Pro 韌體
+        run: |
+          cmake --preset arm-fun60pro-release
+          cmake --build --preset arm-fun60pro-release
+
+      - name: 驗證 App Slot 映像檔安全性
+        run: uv run fun60pro verify-image build/arm-fun60pro-release/firmware/fun60pro_cfw_fun60pro.bin

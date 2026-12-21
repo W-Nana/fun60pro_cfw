@@ -1,0 +1,21 @@
+# 統一以 LF 作為文字檔換行符，避免跨平台建置與腳本異常
+* text=auto eol=lf
+
+*.c     text diff=c
+*.h     text diff=c
+*.s     text
+*.S     text
+*.ld    text
+*.cmake text
+CMakeLists.txt text
+*.py    text diff=python
+*.toml  text
+*.md    text
+*.yml   text
+*.yaml  text
+*.sh    text eol=lf
+
+*.bin   binary
+*.elf   binary
+*.hex   binary
+*.png   binary

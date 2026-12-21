@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fun60pro-tools"
+version = "0.1.0"
+description = "MonsGeek FUN60 Pro 自定義韌體開發、板級產生與映像檔驗證工具鏈"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+fun60pro = "fun60pro_tools.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "ruff>=0.9",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["tools/src/fun60pro_tools"]
+
+[tool.pytest.ini_options]
+testpaths = ["tools/tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["tools/src", "tools/tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]

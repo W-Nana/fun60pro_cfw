@@ -1,0 +1,73 @@
+# fun60pro_cfw
+
+**MonsGeek FUN60 Pro（RongYuan RY5088 / Artery AT32F405）完全自定義開源韌體**，目標是完整支援透過 **[Wootility](https://wootility.io/)** 進行鍵位、觸發點、Rapid Trigger、進階按鍵與 RGB 燈效設定。
+
+> **開發狀態**：專案基礎建設（Infra）已就緒，正處於硬體 Bring-up 與 Wootility 協定相容層實作初期。請勿在未確認手邊板子 `dev_id` 與備份原廠韌體前任意刷寫實機。
+
+## 核心設計目標
+
+- **安全不刷磚（App Slot 連結）**：保留原廠 `0x08000000`–`0x08004FFF` Bootloader 與 `0x08005000` Chip-ID 標頭，本韌體連結於 `0x08005200` App Slot，隨時可透過 DFU 還原原廠韌體。
+- **硬體無關核心 + 主機端高覆蓋測試**：磁軸行程換算、Rapid Trigger 狀態機、Wootility 協定解析與 Flash 持久化皆以純 C11 實作，不需 ARM 工具鏈即可在開發機上透過 `ctest` 秒級驗證。
+- **Wootility 原生設定體驗**：於 USB 裝置層實作與 Wooting 60HE+ 相容之 HID 介面與設定通道，讓 [wootility.io](https://wootility.io/) 直接識別與調校。
+- **設定檔驅動（Profile-Driven）**：透過 `boards/fun60pro.toml` 集中描述硬體參數，建置時自動產生 `cfw/board_config.h`。
+
+## 專案目錄結構
+
+```text
+fun60pro_cfw/
+├── boards/                 # 鍵盤板級設定檔（TOML）
+├── cmake/toolchains/       # ARM Cortex-M4F 交叉編譯設定
+├── docs/                   # 架構、硬體規格、Wootility 協定與參考專案文件
+├── firmware/
+│   ├── include/cfw/        # 核心模組公開標頭檔
+│   ├── src/core/           # 硬體無關核心引擎（Hall / Wootility 等）
+│   ├── src/bsp/            # Artery AT32F405 驅動、啟動碼與 Linker Script
+│   └── tests/              # 主機端原生 C 單元測試
+├── tools/                  # Python (uv) 開發與驗證工具鏈
+└── vendor/                 # 第三方官方 BSP 下載目錄（不納入 Git 版控）
+```
+
+## 快速開始
+
+### 1. 建立 Python 工具環境（使用 `uv`）
+
+```bash
+uv sync --dev
+uv run fun60pro check-env
+```
+
+### 2. 執行主機端建置與測試（不需 ARM 工具鏈）
+
+```bash
+# C 核心函式庫與單元測試
+cmake --preset host-debug
+cmake --build --preset host-debug
+ctest --preset host-debug --output-on-failure
+
+# Python 工具鏈測試與風格檢查
+uv run pytest
+uv run ruff check
+```
+
+### 3. 建置 AT32F405 ARM 韌體映像檔
+
+先確認本機已安裝 `arm-none-eabi-gcc`，並下載 Artery 官方 BSP：
+
+```bash
+uv run fun60pro fetch-bsp
+cmake --preset arm-fun60pro-release
+cmake --build --preset arm-fun60pro-release
+uv run fun60pro verify-image build/arm-fun60pro-release/firmware/fun60pro_cfw_fun60pro.bin
+```
+
+## 技術文件
+
+- [系統架構設計](docs/architecture.md)
+- [FUN60 Pro / AT32F405 硬體規格與記憶體配置](docs/hardware.md)
+- [Wootility 協定相容層設計](docs/wootility-protocol.md)
+- [參考專案與授權邊界說明](docs/references.md)
+- [貢獻指南](CONTRIBUTING.md)
+
+## 授權條款
+
+本專案採用 [MIT License](LICENSE)。第三方官方 BSP（Artery AT32F402_405 Firmware Library）由使用者另行下載至 `vendor/`，並遵循其原始授權條款。
