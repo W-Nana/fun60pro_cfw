@@ -122,6 +122,23 @@ static uint16_t woot_raw_to_cmm(uint32_t raw) {
     return (uint16_t)cmm;
 }
 
+/* 將 6×14 矩陣（平展 84 bytes）編碼為 Wootility profiles.KeyMapping / profiles.MatrixBytes（結構相同：
+ * repeated Row rows = 1; message Row { bytes values = 1; }），共 6 * 18 = 108 bytes */
+static size_t pb_encode_matrix_6x14(uint8_t *dst, size_t cap, const uint8_t *mat) {
+    size_t pos = 0U;
+    for (uint8_t r = 0U; r < 6U; ++r) {
+        uint8_t row_msg[16];
+        size_t rpos = pb_write_bytes_field(row_msg, 0U, sizeof(row_msg), 1U, &mat[r * 14U], 14U);
+        pos = pb_write_bytes_field(dst, pos, cap, 1U, row_msg, rpos);
+    }
+    return pos;
+}
+
+static uint16_t rgb_to_rgb565(cfw_rgb_color_t c) {
+    return (uint16_t)((((uint16_t)(c.r >> 3)) << 11) | (((uint16_t)(c.g >> 2)) << 5) |
+                      ((uint16_t)(c.b >> 3)));
+}
+
 static cfw_user_profile_t *select_user_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx) {
     if (ctx == NULL || ctx->config == NULL) {
         return NULL;
@@ -290,14 +307,99 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_SAVE_RGB_PROFILE:
-    case CFW_WOOT_CMD_SAVE_AKC_PROFILE: {
+    case CFW_WOOT_CMD_SAVE_AKC_PROFILE:
+    case CFW_WOOT_CMD_SAVE_KB_PROFILE: {
         ctx->save_requested = true;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_RESET_SETTINGS: {
+        if (ctx->config != NULL) {
+            cfw_config_load_defaults(ctx->config);
+            ctx->config_dirty = true;
+            ctx->save_requested = true;
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_SET_RAW_SCANNING:
+    case CFW_WOOT_CMD_DELETE_PROFILE:
+    case CFW_WOOT_CMD_CREATE_PROFILE:
+    case CFW_WOOT_CMD_EVENT_SUBSCRIPTION: {
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
     case CFW_WOOT_CMD_GET_CURRENT_PROFILE: {
         uint8_t prof = (ctx->config != NULL) ? ctx->config->active_profile : 0U;
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &prof, 1U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_ANALOG_VALUES: {
+        /* 60HE+ 矩陣為 6 rows × 14 cols（row 0 空列，row 1..5 為實體 5 排） */
+        uint8_t mat[6][14];
+        memset(mat, 0, sizeof(mat));
+        if (ctx->diag_hall != NULL) {
+            for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+                uint8_t c = CFW_BOARD_WOOTING_COL[k];
+                if (r < 6U && c < 14U) {
+                    mat[r][c] = ctx->diag_hall[k].analog_u8;
+                }
+            }
+        }
+        uint8_t pb[128];
+        size_t pos = pb_encode_matrix_6x14(pb, sizeof(pb), &mat[0][0]);
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_KEYMAP_LAYER: {
+        /* a0=profileIdx, a1=layer(0..3)；超過 4 層回空 payload 讓 getKeymapLayers 正常終止 */
+        if (a1 >= 4U) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
+        uint8_t mat[6][14];
+        memset(mat, 0, sizeof(mat));
+        if (prof != NULL) {
+            for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+                uint8_t c = CFW_BOARD_WOOTING_COL[k];
+                if (r < 6U && c < 14U) {
+                    uint8_t kc = 0U;
+                    if (a1 == 0U) {
+                        kc = prof->keymap.keys[k].base_keycode;
+                    } else if (a1 == 1U) {
+                        kc = prof->keymap.keys[k].fn_keycode;
+                    } else if (a1 == 2U) {
+                        kc = prof->keymap.keys[k].fn2_keycode;
+                    } else {
+                        kc = prof->keymap.keys[k].fn3_keycode;
+                    }
+                    mat[r][c] = kc;
+                }
+            }
+        }
+        uint8_t pb[128];
+        size_t pos = pb_encode_matrix_6x14(pb, sizeof(pb), &mat[0][0]);
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_KEYBOARD_COLORS: {
+        /* 6 rows × 14 cols = 84 組 uint16 RGB565 LE = 168 bytes（由 Report ID 3 送出） */
+        uint8_t colors[6U * 14U * 2U];
+        memset(colors, 0, sizeof(colors));
+        if (ctx->rgb_state != NULL) {
+            for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+                uint8_t c = CFW_BOARD_WOOTING_COL[k];
+                if (r < 6U && c < 14U) {
+                    size_t idx = ((size_t)r * 14U + (size_t)c) * 2U;
+                    write_u16_le(&colors[idx], rgb_to_rgb565(ctx->rgb_state->frame_keys[k]));
+                }
+            }
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, colors, sizeof(colors), resp, resp_cap,
+                            resp_len);
     }
 
     case CFW_WOOT_CMD_ACTIVATE_PROFILE_WOOT: {
@@ -342,26 +444,48 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
     }
 
+    case CFW_WOOT_CMD_GET_GAMEPAD_MAPPING:
+    case CFW_WOOT_CMD_GET_GAMEPAD_PROFILE:
     case CFW_WOOT_CMD_GET_PER_KEY_ACTUATION:
     case CFW_WOOT_CMD_GET_LEGACY_RT_PROFILE:
+    case CFW_WOOT_CMD_GET_RGB_LAYER:
+    case CFW_WOOT_CMD_GET_RGB_BINS:
     case CFW_WOOT_CMD_GET_FULL_RT_PROFILE:
+    case CFW_WOOT_CMD_GET_LEDBAR_PROFILE:
+    case CFW_WOOT_CMD_GET_GLOBAL_LEDBAR:
+    case CFW_WOOT_CMD_GET_LEDBAR_COLORS:
+    case CFW_WOOT_CMD_GET_LEDBAR_META:
+    case CFW_WOOT_CMD_GET_GLOBAL_LEDBAR_META:
     case CFW_WOOT_CMD_GET_HEARTBEAT_STATUS:
-    case CFW_WOOT_CMD_INIT_STATUS_79: {
-        /* 合法空 Protobuf3 訊息（無每鍵覆寫 / 心跳與初始化狀態） */
+    case CFW_WOOT_CMD_INIT_STATUS_79:
+    case CFW_WOOT_CMD_GET_SENSOR_CONFIG_PROFILE:
+    case CFW_WOOT_CMD_GET_SUPPORTED_SWITCHES:
+    case CFW_WOOT_CMD_GET_LINKED_PROFILE_ID:
+    case CFW_WOOT_CMD_GET_LINKED_APP_PROFILES: {
+        /* 合法空回傳（Protobuf3 預設或無客製化項目 / 無連結設定檔） */
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
-    case CFW_WOOT_CMD_GET_SENSOR_CONFIG: {
-        /* 實測 Wootility 讀 byte[0] 作為 Profile Save Tracker 數量（設 4 對應 4 組板載 Profile） */
-        const uint8_t sc[4] = {CFW_MAX_PROFILES, 0x00U, 0x00U, 0x00U};
-        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, sc, sizeof(sc), resp, resp_cap, resp_len);
+    case CFW_WOOT_CMD_GET_FLASH_CONNECTED: {
+        const uint8_t connected = 1U;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &connected, 1U, resp, resp_cap, resp_len);
     }
 
-    case CFW_WOOT_CMD_GET_V2_EXT_CONFIG: {
-        /* 60HE v2 開箱配置狀態（1 byte：0x01 = 已完成標準 6.25u 配置；2 bytes 會報 Invalid response length） */
-        const uint8_t v2_cfg[1] = {0x01U};
-        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, v2_cfg, sizeof(v2_cfg), resp, resp_cap,
-                            resp_len);
+    case CFW_WOOT_CMD_GET_PROFILE_COUNT: {
+        /* a0=namespace：Default(0) 回 4 組 Profile；Linked(1) 回 0 組 */
+        uint8_t cnt = (a0 == 0U) ? CFW_MAX_PROFILES : 0U;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &cnt, 1U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_LINKED_APP_COUNT: {
+        const uint8_t zero = 0U;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &zero, 1U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_HS: {
+        /* 1 byte High-Speed / Handshake 狀態 */
+        const uint8_t hs = 0x01U;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &hs, 1U, resp, resp_cap, resp_len);
     }
 
     case CFW_WOOT_CMD_GET_RGB_PROFILE_CORE: {
@@ -910,6 +1034,20 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
     }
 
     switch (out_cmd) {
+    case 0x07U: { /* Output 0x07: saveDeviceConfig (raw 7 bytes: pkt[3..9]) */
+        if (ctx->config != NULL && pkt_len >= 10U) {
+            const uint8_t *cfg_bytes = &pkt[3];
+            ctx->config->usb_nkro_enable = ((cfg_bytes[0] & (1U << 4)) == 0U) ? 1U : 0U;
+            uint8_t usb_mode = (uint8_t)((cfg_bytes[6] >> 1) & 0x03U);
+            ctx->config->gamepad_mode = (usb_mode == 2U) ? 0U : (uint8_t)(usb_mode + 1U);
+            uint8_t gp_poll = (uint8_t)((cfg_bytes[6] >> 3) & 0x03U);
+            ctx->config->polling_rate_hz = (gp_poll >= 2U) ? 8000U : 1000U;
+            ctx->config_dirty = true;
+            ctx->save_requested = true;
+        }
+        return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
     case 0x11U: { /* Output 0x11: KeyboardProfile.KBase 寫入 */
         if (prof != NULL) {
             size_t pos = 0U;
@@ -952,6 +1090,84 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                 }
             }
             ctx->config_dirty = true;
+            if (save_bit) {
+                ctx->save_requested = true;
+            }
+        }
+        return encode_reply(out_cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case 0x14U: { /* Output 0x14: saveKeymapLayer (profileExtended: flags, param1=layer, add, len16, pb) */
+        if (prof != NULL && pkt_len >= 8U) {
+            uint8_t layer = pkt[4];
+            uint16_t km_len = read_u16_le(&pkt[6]);
+            const uint8_t *km_pb = &pkt[8];
+            if ((size_t)km_len > (pkt_len - 8U)) {
+                km_len = (uint16_t)(pkt_len - 8U);
+            }
+            if (layer < 4U && km_len > 0U) {
+                uint8_t mat[6][14];
+                memset(mat, 0, sizeof(mat));
+                size_t pos = 0U;
+                uint8_t row_idx = 0U;
+                while (pos < (size_t)km_len && row_idx < 6U) {
+                    uint32_t tag = 0U;
+                    if (!pb_read_varint(km_pb, km_len, &pos, &tag)) {
+                        break;
+                    }
+                    uint8_t fnum = (uint8_t)(tag >> 3);
+                    uint8_t wtype = (uint8_t)(tag & 0x07U);
+                    if (fnum == 1U && wtype == 2U) {
+                        uint32_t row_len = 0U;
+                        if (!pb_read_varint(km_pb, km_len, &pos, &row_len) ||
+                            pos + row_len > km_len) {
+                            break;
+                        }
+                        size_t rpos = pos;
+                        size_t rend = pos + row_len;
+                        while (rpos < rend) {
+                            uint32_t rtag = 0U;
+                            if (!pb_read_varint(km_pb, rend, &rpos, &rtag)) {
+                                break;
+                            }
+                            if ((rtag >> 3) == 1U && (rtag & 0x07U) == 2U) {
+                                uint32_t vlen = 0U;
+                                if (!pb_read_varint(km_pb, rend, &rpos, &vlen) ||
+                                    rpos + vlen > rend) {
+                                    break;
+                                }
+                                size_t copy_n = (vlen < 14U) ? (size_t)vlen : 14U;
+                                memcpy(mat[row_idx], &km_pb[rpos], copy_n);
+                                rpos += vlen;
+                            } else if (!pb_skip_field(km_pb, rend, &rpos,
+                                                      (uint8_t)(rtag & 0x07U))) {
+                                break;
+                            }
+                        }
+                        pos = rend;
+                        row_idx++;
+                    } else if (!pb_skip_field(km_pb, km_len, &pos, wtype)) {
+                        break;
+                    }
+                }
+                for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                    uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+                    uint8_t c = CFW_BOARD_WOOTING_COL[k];
+                    if (r < 6U && c < 14U) {
+                        uint8_t kc = mat[r][c];
+                        if (layer == 0U) {
+                            prof->keymap.keys[k].base_keycode = kc;
+                        } else if (layer == 1U) {
+                            prof->keymap.keys[k].fn_keycode = kc;
+                        } else if (layer == 2U) {
+                            prof->keymap.keys[k].fn2_keycode = kc;
+                        } else {
+                            prof->keymap.keys[k].fn3_keycode = kc;
+                        }
+                    }
+                }
+                ctx->config_dirty = true;
+            }
             if (save_bit) {
                 ctx->save_requested = true;
             }

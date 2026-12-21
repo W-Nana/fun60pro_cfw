@@ -185,8 +185,8 @@ static void test_woot_rejects_invalid_and_unsupported(void) {
         CFW_WOOT_ERR_BAD_MAGIC,
         cfw_woot_handle_packet(&ctx, bad_magic, sizeof(bad_magic), resp, sizeof(resp), &resp_len));
 
-    /* 指令 70 落在現行 Wootility 指令區間 (38..88) 應乾淨回覆 0xAA Unsupported */
-    const uint8_t unsup_cmd[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 70U, 0U, 0U, 0U, 0U};
+    /* 指令 88 落在現行 Wootility 指令區間 (38..88) 且尚未定義，應乾淨回覆 0xAA Unsupported */
+    const uint8_t unsup_cmd[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 88U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, unsup_cmd, sizeof(unsup_cmd), resp,
                                                           sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_UNSUPPORTED, resp[4]);
@@ -279,15 +279,66 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(2U, resp[19]);  /* scan_frames */
     CFW_ASSERT_EQ_UINT(1U, resp[29]);  /* tachyon_mode */
 
-    /* Wootility V5 ARM 初始化讀取指令（含 Command 62 與 Command 81）全數 SUCCESS */
-    const uint8_t v5_cmds[] = {0x0BU, 0x27U, 0x31U, 0x32U, 0x33U, 0x34U,
-                               0x37U, 0x3DU, 0x3EU, 0x48U, 0x51U};
+    /* Wootility 60HE+ V5 ARM 完整初始化讀取指令序列全數 SUCCESS */
+    uint8_t big_resp[260];
+    const uint8_t v5_cmds[] = {0x0BU, 0x13U, 0x14U, 0x27U, 0x28U, 0x29U, 0x30U, 0x31U, 0x32U, 0x33U,
+                               0x34U, 0x36U, 0x37U, 0x38U, 0x39U, 0x3BU, 0x3DU, 0x3EU, 0x48U, 0x49U,
+                               0x4AU, 0x4CU, 0x51U, 0x52U, 0x53U, 0x55U, 0x56U, 0x57U};
     for (size_t i = 0U; i < sizeof(v5_cmds); ++i) {
         const uint8_t q[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, v5_cmds[i], 0U, 0U, 0U, 0U};
-        CFW_ASSERT_EQ_INT(
-            CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, q, sizeof(q), resp, sizeof(resp), &resp_len));
-        CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+        CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, q, sizeof(q), big_resp,
+                                                              sizeof(big_resp), &resp_len));
+        CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, big_resp[4]);
     }
+
+    /* Profile Count: Default(0) -> 4, Linked(1) -> 0 */
+    const uint8_t pc_def[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 62U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, pc_def, sizeof(pc_def), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, big_resp[5]);
+    CFW_ASSERT_EQ_UINT(CFW_MAX_PROFILES, big_resp[7]);
+
+    const uint8_t pc_lnk[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 62U, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, pc_lnk, sizeof(pc_lnk), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, big_resp[5]);
+    CFW_ASSERT_EQ_UINT(0U, big_resp[7]);
+
+    /* Keymap Layer (cmd=48, layer 0) 應回傳 6x14 Protobuf (108 bytes)，Esc(row=1, col=0)=0x29 */
+    const uint8_t km_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 48U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, km_req, sizeof(km_req), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(3U, big_resp[0]); /* Report ID 3 (255 bytes) */
+    CFW_ASSERT_EQ_UINT(108U, big_resp[5]);
+    /* row 0 佔 18 bytes (offset 7..24)，row 1 標頭 4 bytes (0x0A 0x10 0x0A 0x0E) 後第一個值即 Esc */
+    CFW_ASSERT_EQ_UINT(0x29U, big_resp[7U + 18U + 4U]);
+
+    /* Keyboard Colors (cmd=74) 應回傳 6x14x2 = 168 bytes RGB565 */
+    const uint8_t kc_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 74U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, kc_req, sizeof(kc_req), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(168U, big_resp[5]);
+
+    /* Output Report 0x14 寫入 Keymap Layer 0（把原本取回的 108B 改寫 Esc=0x04('A') 寫回） */
+    uint8_t out_km[1U + 8U + 108U];
+    out_km[0] = 3U;
+    out_km[1] = CFW_WOOT_MAGIC_0;
+    out_km[2] = CFW_WOOT_MAGIC_1;
+    out_km[3] = 0x14U;
+    out_km[4] = 0x01U; /* save=1, profile=0 */
+    out_km[5] = 0x00U; /* layer=0 */
+    out_km[6] = 0x00U; /* additional=0 */
+    out_km[7] = 108U;
+    out_km[8] = 0U;
+    memcpy(&out_km[9], &big_resp[7], 108U);
+    /* 重新讀取 km_req 取得乾淨 108B 再修改 Esc -> 0x04 */
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, km_req, sizeof(km_req), big_resp,
+                                                          sizeof(big_resp), &resp_len));
+    memcpy(&out_km[9], &big_resp[7], 108U);
+    out_km[9U + 18U + 4U] = 0x04U;
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_km, sizeof(out_km), resp,
+                                                                 sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0x04U, cfg.profiles[0].keymap.keys[0].base_keycode);
 
     /* Output Report 0x11 寫入 KeyboardProfile.KBase：設 actuation=17613(0.30mm)、RT=on、Tachyon=on */
     const uint8_t out_kbase[] = {

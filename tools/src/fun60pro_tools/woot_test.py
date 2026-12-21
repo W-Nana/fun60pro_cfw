@@ -13,8 +13,8 @@ from pathlib import Path
 from .probe import _hidiocsfeature
 
 WOOT_VID = 0x31E3
-WOOT_PID = 0x1342  # 預設目標：Wooting 60HE v2 (NoGamepad)
-WOOT_SUPPORTED_PIDS = (0x1342, 0x1340, 0x1341, 0x1322, 0x1320, 0x1321)
+WOOT_PID = 0x1322  # 預設目標：Wooting 60HE+ (NoGamepad，官方 requiresVerification=false)
+WOOT_SUPPORTED_PIDS = (0x1322, 0x1320, 0x1321, 0x1342, 0x1340, 0x1341)
 WOOT_MAGIC = bytes([0xD1, 0xDA])
 WOOT_CHANNEL_PREFIX = bytes.fromhex("0655ff0901")
 
@@ -158,7 +158,36 @@ def woot_send_feature_and_read(
         rlist, _, _ = select.select([fd], [], [], read_timeout_s)
         if not rlist:
             return None
-        return os.read(fd, 64)
+        return os.read(fd, 512)
+    finally:
+        os.close(fd)
+
+
+def woot_send_output_and_read(
+    channel_hidraw: Path,
+    report_id: int,
+    out_cmd: int,
+    body: bytes,
+    *,
+    read_timeout_s: float = 1.5,
+) -> bytes | None:
+    """透過 Output Report ID 1..4 發送 0xD1 0xDA 寫入指令並讀取確認回應。"""
+    sizes = {1: 32, 2: 62, 3: 254, 4: 510}
+    payload_sz = sizes[report_id]
+    tx = bytearray(1 + payload_sz)
+    tx[0] = report_id
+    tx[1] = 0xD1
+    tx[2] = 0xDA
+    tx[3] = out_cmd & 0xFF
+    tx[4 : 4 + len(body)] = body
+
+    fd = os.open(str(channel_hidraw), os.O_RDWR | os.O_NONBLOCK)
+    try:
+        os.write(fd, bytes(tx))
+        rlist, _, _ = select.select([fd], [], [], read_timeout_s)
+        if not rlist:
+            return None
+        return os.read(fd, 512)
     finally:
         os.close(fd)
 

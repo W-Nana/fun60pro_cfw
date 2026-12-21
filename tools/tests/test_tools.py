@@ -49,7 +49,7 @@ def test_load_and_generate_fun60pro_board(tmp_path: Path) -> None:
     text = header.read_text(encoding="utf-8")
     assert "#define CFW_MEM_APP_ORIGIN 0x08005200UL" in text
     assert "#define CFW_USB_VID 0x31E3U" in text
-    assert "#define CFW_USB_PID 0x1342U" in text
+    assert "#define CFW_USB_PID 0x1322U" in text
     assert "#define CFW_USB_POLLING_RATE_HZ 8000U" in text
     assert "#define CFW_MATRIX_SITES 84U" in text
     assert "#define CFW_BOARD_USB_HIGH_SPEED 1U" in text
