@@ -19,7 +19,9 @@ static cfw_woot_ctx_t *g_woot_ctx = NULL;
 
 static volatile bool g_kb_tx_busy = false;
 static volatile bool g_ch_tx_busy = false;
+static volatile bool g_ctrl_tx_busy = false;
 static volatile bool g_analog_tx_busy = false;
+static uint8_t g_ctrl_report_buf[3];
 
 static uint8_t g_ep0_rx_buf[64];
 static uint8_t g_ch_out_buf[64];
@@ -74,7 +76,10 @@ static usbd_desc_t *desc_get_qualifier(void) {
 
 static usbd_desc_t *desc_get_config(void) {
     size_t len = 0U;
-    const uint8_t *ptr = cfw_usb_get_config_desc(&len);
+    uint16_t rate = (g_woot_ctx != NULL && g_woot_ctx->config != NULL)
+                        ? g_woot_ctx->config->polling_rate_hz
+                        : CFW_USB_POLLING_RATE_HZ;
+    const uint8_t *ptr = cfw_usb_get_config_desc_for_rate(rate, &len);
     g_desc_cfg.length = (uint16_t)len;
     g_desc_cfg.descriptor = (uint8_t *)(uintptr_t)ptr;
     return &g_desc_cfg;
@@ -103,7 +108,7 @@ static usbd_desc_t *desc_get_interface(void) {
 }
 
 static usbd_desc_t *desc_get_config_str(void) {
-    return make_utf16_desc("Wooting 60HE+ Config");
+    return make_utf16_desc("Wooting 60HE v2 Config");
 }
 
 static usbd_desc_handler g_woot_desc_handler = {
@@ -131,6 +136,7 @@ static usb_sts_type class_init(void *udev) {
 
     g_kb_tx_busy = false;
     g_ch_tx_busy = false;
+    g_ctrl_tx_busy = false;
     g_analog_tx_busy = false;
     g_ch_reply_pending = false;
 
@@ -263,6 +269,8 @@ static usb_sts_type class_in(void *udev, uint8_t ept_num) {
         g_kb_tx_busy = false;
     } else if (num == (CFW_USB_EP_CHANNEL_IN & 0x7FU)) {
         g_ch_tx_busy = false;
+    } else if (num == (CFW_USB_EP_CONTROLS_IN & 0x7FU)) {
+        g_ctrl_tx_busy = false;
     } else if (num == (CFW_USB_EP_ANALOG_IN & 0x7FU)) {
         g_analog_tx_busy = false;
     }
@@ -285,6 +293,7 @@ static usb_sts_type class_event(void *udev, usbd_event_type event) {
     if (event == USBD_RESET_EVENT || event == USBD_DISCONNECT_EVNET) {
         g_kb_tx_busy = false;
         g_ch_tx_busy = false;
+        g_ctrl_tx_busy = false;
         g_analog_tx_busy = false;
         g_ch_reply_pending = false;
     }
@@ -329,6 +338,10 @@ bool bsp_usb_is_configured(void) {
     return usbd_connect_state_get(&g_otg_core.dev) == USB_CONN_STATE_CONFIGURED;
 }
 
+bool bsp_usb_is_boot_protocol(void) {
+    return g_hid_protocol[CFW_USB_IF_KEYBOARD] == 0U;
+}
+
 bool bsp_usb_send_keyboard(const uint8_t *report, size_t len) {
     if (!bsp_usb_is_configured() || g_kb_tx_busy || report == NULL || len == 0U) {
         return false;
@@ -336,6 +349,19 @@ bool bsp_usb_send_keyboard(const uint8_t *report, size_t len) {
     g_kb_tx_busy = true;
     usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_KEYBOARD_IN, (uint8_t *)(uintptr_t)report,
                   (uint16_t)len);
+    return true;
+}
+
+bool bsp_usb_send_controls(uint16_t consumer_usage) {
+    if (!bsp_usb_is_configured() || g_ctrl_tx_busy) {
+        return false;
+    }
+    g_ctrl_report_buf[0] = 0x01U; /* Report ID 1 */
+    g_ctrl_report_buf[1] = (uint8_t)(consumer_usage & 0xFFU);
+    g_ctrl_report_buf[2] = (uint8_t)((consumer_usage >> 8) & 0xFFU);
+    g_ctrl_tx_busy = true;
+    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CONTROLS_IN, g_ctrl_report_buf,
+                  sizeof(g_ctrl_report_buf));
     return true;
 }
 

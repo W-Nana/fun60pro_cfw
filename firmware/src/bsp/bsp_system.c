@@ -69,6 +69,22 @@ uint32_t bsp_millis(void) {
     return g_millis;
 }
 
+uint32_t bsp_cycles(void) {
+    return DWT->CYCCNT;
+}
+
+uint32_t bsp_cycles_to_us(uint32_t cycles) {
+    /* 216 MHz 編譯期常數除法會被最佳化為單次乘法右移 */
+    return cycles / 216UL;
+}
+
+void bsp_delay_cycles(uint32_t cycles) {
+    uint32_t start = DWT->CYCCNT;
+    while ((DWT->CYCCNT - start) < cycles) {
+        __NOP();
+    }
+}
+
 void bsp_delay_ms(uint32_t ms) {
     uint32_t start = g_millis;
     while ((g_millis - start) < ms) {
@@ -81,11 +97,7 @@ void usb_delay_ms(uint32_t ms) {
 }
 
 void usb_delay_us(uint32_t us) {
-    /* 216 MHz 下每微秒約 216 cycles，單迴圈約 4 cycles */
-    volatile uint32_t count = us * 54UL;
-    while (count > 0UL) {
-        count--;
-    }
+    bsp_delay_cycles(us * 216UL);
 }
 
 void bsp_system_init(void) {
@@ -118,6 +130,11 @@ void bsp_system_init(void) {
     crm_auto_step_mode_enable(FALSE);
 
     system_core_clock_update();
+
+    /* 啟用 Cortex-M4 DWT 週期計數器（4.6 ns 解析度，供極速掃描穩定延遲與 1 µs 效能遙測） */
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CYCCNT = 0UL;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
     /* 設定 1 kHz SysTick（每 1 ms 中斷一次） */
     SysTick_Config(system_core_clock / 1000UL);
@@ -276,5 +293,26 @@ size_t strlen(const char *s) {
         n++;
     }
     return n;
+}
+
+/* ARM EABI 結構體複製與清零墊片（供 Clang -nostdlib 連結） */
+void __aeabi_memcpy(void *dst, const void *src, size_t n) {
+    (void)memcpy(dst, src, n);
+}
+
+void __aeabi_memcpy4(void *dst, const void *src, size_t n) {
+    (void)memcpy(dst, src, n);
+}
+
+void __aeabi_memclr(void *dst, size_t n) {
+    (void)memset(dst, 0, n);
+}
+
+void __aeabi_memclr4(void *dst, size_t n) {
+    (void)memset(dst, 0, n);
+}
+
+void __aeabi_memset(void *dst, size_t n, int c) {
+    (void)memset(dst, c, n);
 }
 #endif

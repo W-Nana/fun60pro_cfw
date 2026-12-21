@@ -1,5 +1,7 @@
 /*
- * MonsGeek FUN60 Pro 自定義開源韌體主程式（支援 Wootility 設定與內建安全回退保護）
+ * MonsGeek FUN60 Pro 低延遲高效能自定義開源韌體主程式
+ * 完全對齊 Wooting 60HE (v2) 功能（真 8000 Hz HS / Tachyon / DKS / Rappy Snappy / SOCD /
+ * Analog Curve / 4 層 Fn / 4 組 Profile / Wootility 協定與安全回退保護）
  */
 
 #include "bsp/bsp.h"
@@ -17,16 +19,16 @@
 
 /*
  * 安全自動回退超時（毫秒）：
- *   - Bring-up 測試版可透過編譯旗標 -DCFW_AUTO_FALLBACK_TIMEOUT_MS=15000 啟用：
- *     若開機後超過指定時間仍未完成 USB Configured，將自動寫入 Boot Mailbox 退回 3151:502A。
- *   - 正式版預設 0（停用自動逾時，但仍永久保留開機按住 Esc 鍵與 Wootility cmd=2 回退）。
+ *   - Bring-up 測試版透過 -DCFW_AUTO_FALLBACK_TIMEOUT_MS=20000 啟用 SysTick 中斷級看門狗。
+ *   - 正式版預設 0（永久保留開機按住 Esc 與 Wootility EnterUpdateMode 安全退回）。
  */
 #ifndef CFW_AUTO_FALLBACK_TIMEOUT_MS
 #define CFW_AUTO_FALLBACK_TIMEOUT_MS 0UL
 #endif
 
 #define CFW_RGB_FRAME_INTERVAL_MS (1000UL / CFW_RGB_TARGET_FPS)
-#define CFW_ANALOG_INTERVAL_MS 2UL
+#define CFW_RGB_TACHYON_INTERVAL_MS 250UL
+#define CFW_ANALOG_INTERVAL_MS 1UL
 #define CFW_SAVE_DEBOUNCE_MS 1500UL
 
 static cfw_config_blob_t g_config;
@@ -37,18 +39,16 @@ static cfw_rgb_state_t g_rgb_state;
 static cfw_woot_ctx_t g_woot_ctx;
 
 static uint16_t g_raw_adc[CFW_MATRIX_SITES];
+static uint16_t g_travel_cmm[CFW_MATRIX_KEY_COUNT];
 static bool g_pressed[CFW_MATRIX_KEY_COUNT];
 static uint8_t g_boot_report[CFW_HID_BOOT_REPORT_SIZE];
+static uint8_t g_prev_boot_report[CFW_HID_BOOT_REPORT_SIZE];
 static uint8_t g_nkro_report[CFW_HID_NKRO_REPORT_SIZE];
 static uint8_t g_prev_nkro_report[CFW_HID_NKRO_REPORT_SIZE];
 static uint8_t g_analog_report[CFW_WOOT_ANALOG_REPORT_SIZE];
 static uint8_t g_ws2812_buf[CFW_WS2812_FRAME_BYTES];
 
 static bool check_boot_escape_fallback(void) {
-    /*
-     * 開機掃描數次比較 Esc 鍵與其他未按鍵基準差異：
-     * 若開機當下 Esc ADC 讀值明顯低於其他按鍵平均（壓下狀態），直接安全退回 Bootloader。
-     */
     bsp_keyscan_scan(g_raw_adc);
     uint32_t sum = 0UL;
     uint32_t count = 0UL;
@@ -72,11 +72,11 @@ static bool check_boot_escape_fallback(void) {
 }
 
 int main(void) {
-    /* 1. 時脈 216 MHz、1 kHz SysTick 與類比鍵盤掃描初始化 */
+    /* 1. 時脈 216 MHz、DWT 週期計數器、1 kHz SysTick 與 27 MHz 極速磁軸掃描初始化 */
     bsp_system_init();
     bsp_keyscan_init();
 
-    /* 2. 硬體緊急回退鍵檢查（Bring-up 模式交由 SysTick 看門狗保護，避免未校準誤判） */
+    /* 2. 硬體緊急回退鍵檢查（Bring-up 模式由 SysTick 中斷看門狗單一主導） */
 #if CFW_AUTO_FALLBACK_TIMEOUT_MS == 0UL
     if (check_boot_escape_fallback()) {
         bsp_enter_ry_bootloader();
@@ -85,10 +85,10 @@ int main(void) {
     (void)check_boot_escape_fallback;
 #endif
 
-    /* 3. 載入 Flash 持久化設定檔（空白或損毀時自動載入安全預設） */
+    /* 3. 載入 Flash 持久化設定檔（空白、舊版 Schema 或損毀時自動載入 60HE v2 預設） */
     (void)cfw_storage_load(bsp_flash_ops(), CFW_MEM_CONFIG_SECTOR_ADDR, &g_config);
 
-    /* 4. 初始化磁軸狀態、校準、鍵位執行期、RGB 與 Wootility 協定 */
+    /* 4. 初始化磁軸狀態、校準、60HE v2 鍵位執行期、RGB 與 Wootility 協定 */
     for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
         cfw_hall_state_init(&g_hall_state[k]);
         cfw_hall_cal_init(&g_cal[k], CFW_HALL_PRESS_DECREASES != 0U);
@@ -101,15 +101,18 @@ int main(void) {
     bsp_read_mcu_uid(uid);
     cfw_woot_set_mcu_uid(&g_woot_ctx, uid);
 
-    /* 5. 初始化 WS2812 RGB 與 USB OTGHS（Wooting 60HE+ 5 介面複合裝置） */
+    /* 5. 初始化 WS2812 RGB 與 USB OTGHS（Wooting 60HE v2 8000 Hz 5 介面複合裝置） */
     bsp_rgb_init();
     bsp_usb_init(&g_woot_ctx);
 
     uint32_t last_rgb_ms = 0UL;
     uint32_t last_analog_ms = 0UL;
     uint32_t dirty_since_ms = 0UL;
+    uint16_t prev_consumer_usage = 0U;
+    bool tachyon_rgb_synced = false;
 
     for (;;) {
+        uint32_t frame_start_cyc = bsp_cycles();
         uint32_t now_ms = bsp_millis();
 
         /* 軟體請求安全退回原廠 Bootloader（例如 Wootility EnterUpdateMode 指令） */
@@ -119,33 +122,77 @@ int main(void) {
             bsp_enter_ry_bootloader();
         }
 
-        /* 掃描 84 掃描點 ADC 並更新 61 鍵磁軸觸發與 Rapid Trigger 狀態 */
+        /* ===== 熱路徑第一優先：極速 61 鍵掃描 + 零除法磁軸 + 60HE v2 引擎 + USB 8kHz 送出 ===== */
         bsp_keyscan_scan(g_raw_adc);
+
         uint8_t active_prof_idx =
             (g_config.active_profile < CFW_MAX_PROFILES) ? g_config.active_profile : 0U;
         const cfw_user_profile_t *active_prof = &g_config.profiles[active_prof_idx];
+        uint8_t filter_shift = g_config.adc_filter_shift;
+        bool tachyon = (g_config.tachyon_mode != 0U);
 
         for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
             uint8_t site = CFW_BOARD_KEY_TO_SITE[k];
             uint16_t raw = (site < CFW_MATRIX_SITES) ? g_raw_adc[site] : 0U;
-            g_pressed[k] =
-                cfw_hall_process_sample(&g_hall_state[k], &g_cal[k], raw, &active_prof->hall[k],
-                                        CFW_HALL_ASSUMED_SPAN, CFW_HALL_NOISE_BAND);
+            const cfw_hall_config_t *hcfg = &active_prof->hall[k];
+            const cfw_analog_curve_t *curve = (hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
+                                                  ? &active_prof->curves[hcfg->curve_id]
+                                                  : NULL;
+            g_pressed[k] = cfw_hall_process_sample_ex(&g_hall_state[k], &g_cal[k], raw, hcfg, curve,
+                                                      CFW_HALL_ASSUMED_SPAN, CFW_HALL_NOISE_BAND,
+                                                      filter_shift);
+            g_travel_cmm[k] = g_hall_state[k].travel_cmm;
         }
 
-        /* 建構 6KRO/NKRO 報表，僅在報表變更時送出以降低匯流排負載 */
-        cfw_keymap_build_reports(&g_keymap_rt, &active_prof->keymap, g_pressed, now_ms,
-                                 g_boot_report, g_nkro_report);
-        if (memcmp(g_nkro_report, g_prev_nkro_report, sizeof(g_nkro_report)) != 0) {
-            if (bsp_usb_send_keyboard(g_nkro_report, sizeof(g_nkro_report))) {
-                memcpy(g_prev_nkro_report, g_nkro_report, sizeof(g_nkro_report));
+        /* 建構 60HE v2 全功能報表（DKS / Rappy Snappy / SOCD / Mod-Tap / Toggle / 4 層 Fn） */
+        cfw_keymap_build_reports_ex(&g_keymap_rt, &active_prof->keymap, g_pressed, g_travel_cmm,
+                                    now_ms, g_boot_report, g_nkro_report);
+
+        /* 立即送出鍵盤報表（依主機協議自動切換 8B Boot 6KRO 或 28B NKRO） */
+        bool use_boot = bsp_usb_is_boot_protocol() || (g_config.usb_nkro_enable == 0U);
+        if (use_boot) {
+            if (memcmp(g_boot_report, g_prev_boot_report, sizeof(g_boot_report)) != 0) {
+                if (bsp_usb_send_keyboard(g_boot_report, sizeof(g_boot_report))) {
+                    memcpy(g_prev_boot_report, g_boot_report, sizeof(g_boot_report));
+                    g_woot_ctx.perf.usb_kb_tx_cnt++;
+                }
+            }
+        } else {
+            if (memcmp(g_nkro_report, g_prev_nkro_report, sizeof(g_nkro_report)) != 0) {
+                if (bsp_usb_send_keyboard(g_nkro_report, sizeof(g_nkro_report))) {
+                    memcpy(g_prev_nkro_report, g_nkro_report, sizeof(g_nkro_report));
+                    g_woot_ctx.perf.usb_kb_tx_cnt++;
+                }
+            }
+        }
+
+        /* 記錄本幀純掃描 + 運算 + 報表送出微秒延遲（DWT 硬體計數） */
+        uint32_t frame_us = bsp_cycles_to_us(bsp_cycles() - frame_start_cyc);
+        cfw_woot_record_scan_us(&g_woot_ctx, frame_us);
+
+        /* ===== 次要任務：快捷切換、多媒體控制、Wootility 通道、Analog SDK、RGB 與落盤 ===== */
+        if (g_keymap_rt.profile_next_event) {
+            g_config.active_profile = (uint8_t)((g_config.active_profile + 1U) % CFW_MAX_PROFILES);
+            g_woot_ctx.config_dirty = true;
+            tachyon_rgb_synced = false;
+        }
+        if (g_keymap_rt.tachyon_toggle_event) {
+            g_config.tachyon_mode = (g_config.tachyon_mode == 0U) ? 1U : 0U;
+            g_woot_ctx.config_dirty = true;
+            tachyon_rgb_synced = false;
+        }
+
+        /* IF3 多媒體／系統控制鍵（僅狀態變更時送出） */
+        if (g_keymap_rt.consumer_usage != prev_consumer_usage) {
+            if (bsp_usb_send_controls(g_keymap_rt.consumer_usage)) {
+                prev_consumer_usage = g_keymap_rt.consumer_usage;
             }
         }
 
         /* 處理 Wootility 設定通道回應 */
         bsp_usb_poll_channel();
 
-        /* 週期性送出 Wooting Analog SDK 類比深度報表 */
+        /* 週期性送出 Wooting Analog SDK 類比深度報表（Tachyon 模式維持 1 kHz 低負載送出） */
         if ((now_ms - last_analog_ms) >= CFW_ANALOG_INTERVAL_MS) {
             last_analog_ms = now_ms;
             size_t used = cfw_woot_build_analog_report(g_hall_state, g_analog_report);
@@ -154,12 +201,19 @@ int main(void) {
             }
         }
 
-        /* 60 Hz 渲染 RGB 燈效並透過 SPI2 + DMA1 輸出 WS2812 */
-        if ((now_ms - last_rgb_ms) >= CFW_RGB_FRAME_INTERVAL_MS && !bsp_rgb_is_busy()) {
+        /* RGB 燈效：標準模式 60 Hz 動畫；Tachyon Mode 僅送出一次靜態低噪幀後零 CPU 負擔 */
+        uint32_t rgb_interval = tachyon ? CFW_RGB_TACHYON_INTERVAL_MS : CFW_RGB_FRAME_INTERVAL_MS;
+        bool need_rgb = !tachyon || !tachyon_rgb_synced || g_rgb_state.host_control_active;
+        if (need_rgb && (now_ms - last_rgb_ms) >= rgb_interval && !bsp_rgb_is_busy()) {
             last_rgb_ms = now_ms;
-            cfw_rgb_render(&g_rgb_state, &active_prof->rgb, g_pressed, now_ms);
+            cfw_rgb_render_ex(&g_rgb_state, &active_prof->rgb, g_pressed, now_ms, tachyon);
             cfw_rgb_encode_ws2812(g_rgb_state.frame_keys, g_ws2812_buf);
             bsp_rgb_send_frame(g_ws2812_buf);
+            if (tachyon) {
+                tachyon_rgb_synced = true;
+            }
+        } else if (!tachyon) {
+            tachyon_rgb_synced = false;
         }
 
         /* 設定檔落盤（即時存檔請求或去彈跳 1.5 秒後寫入 Flash） */

@@ -1,15 +1,22 @@
 /*
- * Artery AT32F405 類比磁軸矩陣掃描驅動（RY5088 參考線路）
+ * Artery AT32F405 極速類比磁軸矩陣掃描驅動（RY5088 參考線路）
+ *
+ * 低延遲最佳化重點：
+ *   1. 循序推進欄移位暫存器：每幀只 Reset 1 次、單步 Clock 14 次（原 210 次降為 15 次）
+ *   2. 依 CFW_BOARD_COL_ROW_MASK[14] 跳過 23 個無按鍵空位，只掃 61 顆有效霍爾感測器
+ *   3. 單指令 GPIOC->scr 查表切換列多工器，搭配 DWT 精準週期級穩定等待
+ *   4. ADC1 @ 27 MHz（符合 28 MHz 規格上限）+ 7.5 週期採樣（0.74 µs/鍵）+ 直接暫存器輪詢
  *
  * 硬體接腳：
  *   - ADC1 CH2 / PA2  : 類比多工器輸出
- *   - PA4 / PA5 / PA6 : 欄計數器 Reset / Clock / Strobe
+ *   - PA4 / PA5 / PA6 : 欄移位暫存器 Reset(Data) / Clock / Strobe
  *   - PC6 / PC7 / PC8 : 3-bit 列多工器位址 A0..A2
  *   - PF7             : 感測器／多工器使能（輸出高電位）
  */
 
 #include "at32f402_405.h"
 #include "bsp.h"
+#include "cfw/board_tables.h"
 
 #define PA_RESET GPIO_PINS_4
 #define PA_CLOCK GPIO_PINS_5
@@ -18,65 +25,27 @@
 #define PC_A0 GPIO_PINS_6
 #define PC_A1 GPIO_PINS_7
 #define PC_A2 GPIO_PINS_8
+#define PC_MUX_ALL (PC_A0 | PC_A1 | PC_A2)
 
 #define PF_EN GPIO_PINS_7
 
-static void settle_delay(volatile uint32_t cycles) {
-    while (cycles > 0UL) {
-        cycles--;
-        __NOP();
-    }
-}
+/* 預編碼 GPIOC->scr 查表：低 16 位設 1、高 16 位清 0，單條 STR 指令切換列多工器 */
+static const uint32_t k_row_mux_scr[6] = {
+    ((uint32_t)PC_MUX_ALL << 16),
+    (uint32_t)PC_A0 | ((uint32_t)(PC_A1 | PC_A2) << 16),
+    (uint32_t)PC_A1 | ((uint32_t)(PC_A0 | PC_A2) << 16),
+    (uint32_t)(PC_A0 | PC_A1) | ((uint32_t)PC_A2 << 16),
+    (uint32_t)PC_A2 | ((uint32_t)(PC_A0 | PC_A1) << 16),
+    (uint32_t)(PC_A0 | PC_A2) | ((uint32_t)PC_A1 << 16),
+};
 
-static void select_row_mux(uint8_t row) {
-    if ((row & 1U) != 0U) {
-        GPIOC->scr = PC_A0;
-    } else {
-        GPIOC->clr = PC_A0;
-    }
-    if ((row & 2U) != 0U) {
-        GPIOC->scr = PC_A1;
-    } else {
-        GPIOC->clr = PC_A1;
-    }
-    if ((row & 4U) != 0U) {
-        GPIOC->scr = PC_A2;
-    } else {
-        GPIOC->clr = PC_A2;
-    }
-}
-
-static void select_column(uint8_t col) {
-    GPIOA->scr = PA_RESET;
-    GPIOA->scr = PA_STROBE;
-    GPIOC->clr = PC_A0 | PC_A1 | PC_A2;
-    for (uint8_t step = 0U; step <= col; ++step) {
-        GPIOA->scr = PA_CLOCK;
-        GPIOA->clr = PA_RESET;
-        GPIOA->clr = PA_CLOCK;
-    }
-    GPIOA->clr = PA_STROBE;
-    settle_delay(CFW_MATRIX_SETTLE_COL_CYCLES);
-}
-
-static void complete_column_sweep(uint8_t col) {
-    uint8_t rem = (uint8_t)(CFW_MATRIX_COLS - col);
-    GPIOA->scr = PA_STROBE;
-    GPIOC->clr = PC_A0 | PC_A1 | PC_A2;
-    for (uint8_t i = 0U; i < rem; ++i) {
-        GPIOA->scr = PA_CLOCK;
-        GPIOA->clr = PA_RESET;
-        GPIOA->clr = PA_CLOCK;
-    }
-}
-
-static uint16_t sample_adc1_ch2(void) {
-    adc_ordinary_software_trigger_enable(ADC1, TRUE);
-    uint32_t timeout = 100000UL;
-    while (adc_flag_get(ADC1, ADC_CCE_FLAG) == RESET && timeout > 0UL) {
+static inline uint16_t sample_adc1_ch2_fast(void) {
+    ADC1->ctrl2_bit.ocswtrg = 1U;
+    uint32_t timeout = 4096UL;
+    while (ADC1->sts_bit.cce == 0U && timeout > 0UL) {
         timeout--;
     }
-    return adc_ordinary_conversion_data_get(ADC1);
+    return (uint16_t)(ADC1->odt & 0x0FFFU);
 }
 
 void bsp_keyscan_init(void) {
@@ -95,7 +64,7 @@ void bsp_keyscan_init(void) {
     gi.gpio_pull = GPIO_PULL_NONE;
     gpio_init(GPIOA, &gi);
 
-    /* PA4/PA5/PA6 欄計數器推挽輸出 */
+    /* PA4/PA5/PA6 欄移位暫存器最強驅動推挽輸出 */
     gi.gpio_pins = PA_RESET | PA_CLOCK | PA_STROBE;
     gi.gpio_mode = GPIO_MODE_OUTPUT;
     gi.gpio_out_type = GPIO_OUTPUT_PUSH_PULL;
@@ -104,9 +73,9 @@ void bsp_keyscan_init(void) {
     GPIOA->clr = PA_RESET | PA_CLOCK | PA_STROBE;
 
     /* PC6/PC7/PC8 列多工器推挽輸出 */
-    gi.gpio_pins = PC_A0 | PC_A1 | PC_A2;
+    gi.gpio_pins = PC_MUX_ALL;
     gpio_init(GPIOC, &gi);
-    GPIOC->clr = PC_A0 | PC_A1 | PC_A2;
+    GPIOC->clr = PC_MUX_ALL;
 
     /* PF7 感測器使能輸出高電位，並等待供電電容穩定 */
     gi.gpio_pins = PF_EN;
@@ -114,7 +83,7 @@ void bsp_keyscan_init(void) {
     GPIOF->scr = PF_EN;
     bsp_delay_ms(10UL);
 
-    /* ADC1 初始化：12-bit 單次軟體觸發轉換（216 MHz / 8 = 27 MHz） */
+    /* ADC1 初始化：216 MHz / 8 = 27 MHz（嚴守 28 MHz 規格上限），7.5 週期高速採樣 (0.74 µs) */
     adc_clock_div_set(ADC_DIV_8);
 
     adc_base_default_para_init(&adc_base);
@@ -124,7 +93,7 @@ void bsp_keyscan_init(void) {
     adc_base.ordinary_channel_length = 1U;
     adc_base_config(ADC1, &adc_base);
 
-    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, ADC_SAMPLETIME_13_5);
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, ADC_SAMPLETIME_7_5);
     adc_ordinary_conversion_trigger_set(ADC1, ADC12_ORDINARY_TRIG_SOFTWARE, TRUE);
     adc_enable(ADC1, TRUE);
 
@@ -145,13 +114,45 @@ void bsp_keyscan_scan(uint16_t out_raw[CFW_MATRIX_SITES]) {
     if (out_raw == NULL) {
         return;
     }
+
+    /* 循序欄推進：開頭拉高 Reset 送入第一位元 1，逐欄單步右移 */
+    GPIOA->scr = PA_RESET | PA_STROBE;
+    GPIOC->clr = PC_MUX_ALL;
+
     for (uint8_t col = 0U; col < CFW_MATRIX_COLS; ++col) {
-        select_column(col);
-        for (uint8_t row = 0U; row < CFW_MATRIX_ROWS; ++row) {
-            select_row_mux(row);
-            settle_delay(CFW_MATRIX_SETTLE_MUX_CYCLES);
-            out_raw[(uint32_t)col * CFW_MATRIX_ROWS + row] = sample_adc1_ch2();
+        /* 單步時脈推進至當前欄 */
+        GPIOA->scr = PA_CLOCK;
+        GPIOA->clr = PA_RESET;
+        GPIOA->clr = PA_CLOCK;
+
+        uint8_t row_mask = CFW_BOARD_COL_ROW_MASK[col];
+        if (row_mask != 0U) {
+            /* 先開啟本欄並預選第一個有效列，將欄穩定與列多工切換重疊以縮短延遲 */
+            uint8_t first_row = 0U;
+            while (((row_mask >> first_row) & 1U) == 0U && first_row < CFW_MATRIX_ROWS) {
+                first_row++;
+            }
+            GPIOC->scr = k_row_mux_scr[first_row];
+            GPIOA->clr = PA_STROBE;
+            bsp_delay_cycles(CFW_MATRIX_SETTLE_COL_CYCLES);
+
+            uint32_t base_site = (uint32_t)col * CFW_MATRIX_ROWS;
+            for (uint8_t row = first_row; row < CFW_MATRIX_ROWS; ++row) {
+                if (((row_mask >> row) & 1U) == 0U) {
+                    continue;
+                }
+                if (row != first_row) {
+                    GPIOC->scr = k_row_mux_scr[row];
+                    bsp_delay_cycles(CFW_MATRIX_SETTLE_MUX_CYCLES);
+                }
+                out_raw[base_site + row] = sample_adc1_ch2_fast();
+            }
+            GPIOA->scr = PA_STROBE;
         }
-        complete_column_sweep(col);
     }
+
+    /* 移出最後一位元並關閉列多工位址 */
+    GPIOC->clr = PC_MUX_ALL;
+    GPIOA->scr = PA_CLOCK;
+    GPIOA->clr = PA_CLOCK;
 }
