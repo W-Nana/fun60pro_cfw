@@ -10,29 +10,70 @@
 extern "C" {
 #endif
 
-/* 鍵位層數、SOCD 配對與 HID 報表定義（100% 硬體無關） */
-#define CFW_MAX_PROFILES 4U
-#define CFW_MAX_LAYERS 2U /* Layer 0 = Base, Layer 1 = Fn */
-#define CFW_MAX_SOCD_PAIRS 8U
+/*
+ * Wooting 60HE (v2) 全功能進階按鍵引擎（100% 硬體無關）
+ *
+ * 支援：
+ *   - 4 組 Profile × 4 層鍵位（Base / Fn1 / Fn2 / Fn3，支援 Hold 與 Toggle 切層）
+ *   - Rappy Snappy（雙鍵物理深度優先仲裁，最多 8 組配對）
+ *   - SOCD / Snappy Tappy（4 模式：Last Input / Neutral / First Input / Absolute Priority A/B）
+ *   - DKS（Dynamic Keystroke，4 觸發點動態鍵程，最多 8 組槽位，每槽位最多 4 動作）
+ *   - Mod-Tap（短按釋放脈衝 + Permissive Hold + 超時切換 Hold）
+ *   - Toggle Key（切換鎖存 + 長按放開自動解除防誤觸）
+ *   - Boot 6KRO / NKRO / Consumer Control (IF3) 三報表同步輸出
+ */
 
+#define CFW_MAX_PROFILES 4U
+#define CFW_MAX_LAYERS 4U /* Layer 0 = Base, Layer 1..3 = Fn1..Fn3 */
+#define CFW_MAX_SOCD_PAIRS 8U
+#define CFW_MAX_RAPPY_PAIRS 8U
+#define CFW_MAX_DKS_SLOTS 8U
+#define CFW_DKS_ACTIONS_PER_SLOT 4U
+#define CFW_MODTAP_PULSE_MS 20U
+
+/* 特殊保留鍵碼（0xF0..0xFE，不與標準 USB HID Usage 0x00..0xE7 重疊） */
 #define CFW_KEYCODE_TRANSPARENT 0x00U
-#define CFW_KEYCODE_FN_HOLD 0xF0U /* 保留碼：按住時切換至 Fn 層 */
+#define CFW_KEYCODE_FN1_HOLD 0xF0U
+#define CFW_KEYCODE_FN_HOLD CFW_KEYCODE_FN1_HOLD /* 向後相容別名 */
+#define CFW_KEYCODE_FN2_HOLD 0xF1U
+#define CFW_KEYCODE_FN3_HOLD 0xF2U
+#define CFW_KEYCODE_FN1_TOGGLE 0xF3U
+#define CFW_KEYCODE_FN2_TOGGLE 0xF4U
+#define CFW_KEYCODE_FN3_TOGGLE 0xF5U
+#define CFW_KEYCODE_PROFILE_NEXT 0xF6U
+#define CFW_KEYCODE_TACHYON_TOGGLE 0xF7U
+#define CFW_KEYCODE_MEDIA_MUTE 0xF8U
+#define CFW_KEYCODE_MEDIA_VOL_UP 0xF9U
+#define CFW_KEYCODE_MEDIA_VOL_DOWN 0xFAU
+#define CFW_KEYCODE_MEDIA_PLAY_PAUSE 0xFBU
+#define CFW_KEYCODE_MEDIA_NEXT 0xFCU
+#define CFW_KEYCODE_MEDIA_PREV 0xFDU
 
 #define CFW_HID_BOOT_REPORT_SIZE 8U
 #define CFW_HID_NKRO_REPORT_SIZE 28U /* 1 byte modifiers + 27 bytes bitmap (0x00..0xD7) */
+
+/* DKS 4 觸發點位元旗標 */
+#define CFW_DKS_FLAG_PRESS_ACT1 (1U << 0)   /* 下行跨過 act1_cmm 觸發 */
+#define CFW_DKS_FLAG_PRESS_ACT2 (1U << 1)   /* 下行跨過 act2_cmm（壓底）觸發 */
+#define CFW_DKS_FLAG_RELEASE_REL1 (1U << 2) /* 上行離開 rel1_cmm 觸發 */
+#define CFW_DKS_FLAG_RELEASE_REL2 (1U << 3) /* 上行離開 rel2_cmm 觸發 */
+#define CFW_DKS_FLAG_HOLD (1U << 4)         /* 1=區間持續按住，0=於勾選邊緣送出 Tap 脈衝 */
 
 typedef enum {
     CFW_KEY_MODE_NORMAL = 0,
     CFW_KEY_MODE_RAPID_TRIGGER = 1,
     CFW_KEY_MODE_MOD_TAP = 2,
     CFW_KEY_MODE_TOGGLE = 3,
+    CFW_KEY_MODE_DKS = 4,
 } cfw_key_mode_t;
 
 typedef enum {
     CFW_SOCD_OFF = 0,
-    CFW_SOCD_LAST_INPUT = 1, /* 後按覆蓋前按（Snap Tap / Rappy Snappy 經典行為） */
+    CFW_SOCD_LAST_INPUT = 1, /* 後按覆蓋前按（Snap Tap） */
     CFW_SOCD_NEUTRAL = 2,    /* 同時按下時雙方皆釋放 */
     CFW_SOCD_FIRST_INPUT = 3,
+    CFW_SOCD_PRIORITY_A = 4, /* 絕對優先 A */
+    CFW_SOCD_PRIORITY_B = 5, /* 絕對優先 B */
 } cfw_socd_mode_t;
 
 typedef struct {
@@ -42,10 +83,35 @@ typedef struct {
 } cfw_socd_pair_t;
 
 typedef struct {
-    uint8_t base_keycode;   /* Layer 0 USB HID Usage ID（或 CFW_KEYCODE_FN_HOLD） */
-    uint8_t fn_keycode;     /* Layer 1 Fn 鍵碼（0x00 表示透明穿透至 Layer 0） */
+    uint8_t key_a;          /* 邏輯鍵索引 A */
+    uint8_t key_b;          /* 邏輯鍵索引 B */
+    uint8_t hysteresis_cmm; /* 深度比較遲滯（cmm，避免抖動鬼畜切換） */
+    bool enabled;           /* 是否啟用此 Rappy Snappy 配對 */
+} cfw_rappy_pair_t;
+
+typedef struct {
+    uint8_t keycode; /* 觸發時輸出的 USB HID 鍵碼 */
+    uint8_t flags;   /* CFW_DKS_FLAG_* 組合 */
+} cfw_dks_action_t;
+
+typedef struct {
+    uint16_t act1_cmm;       /* 下行第 1 點（例如 150 = 1.50 mm） */
+    uint16_t act2_cmm;       /* 下行第 2 點（例如 360 = 3.60 mm） */
+    uint16_t rel1_cmm;       /* 上行第 3 點（例如 320 = 3.20 mm） */
+    uint16_t rel2_cmm;       /* 上行第 4 點（例如 100 = 1.00 mm） */
+    uint8_t tap_duration_ms; /* Tap 脈衝持續時間（毫秒，預設 20） */
+    uint8_t reserved;
+    cfw_dks_action_t actions[CFW_DKS_ACTIONS_PER_SLOT];
+} cfw_dks_slot_t;
+
+typedef struct {
+    uint8_t base_keycode;   /* Layer 0 USB HID Usage ID（或 CFW_KEYCODE_* 特殊鍵碼） */
+    uint8_t fn_keycode;     /* Layer 1 (Fn1) 鍵碼（0x00 表示透明穿透） */
+    uint8_t fn2_keycode;    /* Layer 2 (Fn2) 鍵碼（0x00 表示透明穿透） */
+    uint8_t fn3_keycode;    /* Layer 3 (Fn3) 鍵碼（0x00 表示透明穿透） */
     uint8_t hold_keycode;   /* Mod-Tap 長按鍵碼（通常為修飾鍵 0xE0..0xE7） */
-    uint16_t hold_delay_ms; /* Mod-Tap 長按判定時間（毫秒） */
+    uint8_t dks_slot;       /* DKS 槽位索引（0..CFW_MAX_DKS_SLOTS-1） */
+    uint16_t hold_delay_ms; /* Mod-Tap 長按判定時間 / Toggle 長按取消時間（毫秒） */
     cfw_key_mode_t mode;    /* 按鍵行為模式 */
 } cfw_key_binding_t;
 
@@ -53,23 +119,41 @@ typedef struct {
     cfw_key_binding_t keys[CFW_MATRIX_KEY_COUNT];
     cfw_socd_pair_t socd_pairs[CFW_MAX_SOCD_PAIRS];
     uint8_t socd_pair_count;
+    cfw_rappy_pair_t rappy_pairs[CFW_MAX_RAPPY_PAIRS];
+    uint8_t rappy_pair_count;
+    cfw_dks_slot_t dks_slots[CFW_MAX_DKS_SLOTS];
 } cfw_keymap_profile_t;
 
 typedef struct {
     bool prev_raw[CFW_MATRIX_KEY_COUNT];
     bool toggle_latched[CFW_MATRIX_KEY_COUNT];
     uint32_t press_timestamp_ms[CFW_MATRIX_KEY_COUNT];
-    uint8_t socd_last_winner[CFW_MAX_SOCD_PAIRS]; /* 0=none, 1=A, 2=B */
+    uint8_t modtap_state[CFW_MATRIX_KEY_COUNT]; /* 0=idle, 1=pending, 2=holding, 3=tap_pulse */
+    uint32_t modtap_pulse_until_ms[CFW_MATRIX_KEY_COUNT];
+    uint8_t dks_stage[CFW_MATRIX_KEY_COUNT]; /* 0=idle, 1=past_act1, 2=past_act2 */
+    uint32_t dks_pulse_until_ms[CFW_MATRIX_KEY_COUNT][CFW_DKS_ACTIONS_PER_SLOT];
+    uint8_t socd_last_winner[CFW_MAX_SOCD_PAIRS];   /* 0=none, 1=A, 2=B */
+    uint8_t rappy_last_winner[CFW_MAX_RAPPY_PAIRS]; /* 0=none, 1=A, 2=B */
+    uint8_t toggled_layer_mask;                     /* bit1=Fn1, bit2=Fn2, bit3=Fn3 */
+    uint16_t consumer_usage;                        /* 本幀多媒體 Consumer Usage（0=無） */
+    bool profile_next_event;                        /* 單次邊緣事件：切換下一個 Profile */
+    bool tachyon_toggle_event;                      /* 單次邊緣事件：切換 Tachyon Mode */
     bool reports_disabled;
 } cfw_keymap_runtime_t;
 
-/* 載入板級預設 60% ANSI 鍵位（含 Fn 層 F1-F12 與方向鍵預設） */
+/* 載入板級預設 60% ANSI 鍵位（含 4 層 Fn、多媒體與快捷控制鍵預設） */
 void cfw_keymap_profile_load_default(cfw_keymap_profile_t *profile);
 
-/* 初始化執行期狀態（SOCD / Mod-Tap / Toggle） */
+/* 初始化執行期狀態（DKS / Rappy Snappy / SOCD / Mod-Tap / Toggle / Layers） */
 void cfw_keymap_runtime_init(cfw_keymap_runtime_t *rt);
 
-/* 依每鍵物理觸發陣列計算最終邏輯觸發並輸出 8-byte Boot 6KRO 報表與 28-byte NKRO 報表 */
+/* 完整 60HE v2 報表建構（帶實體深度陣列供 Rappy Snappy 與 DKS，並更新 consumer_usage 與事件） */
+void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_profile_t *profile,
+                                 const bool *raw_pressed, const uint16_t *travel_cmm,
+                                 uint32_t now_ms, uint8_t boot_report[CFW_HID_BOOT_REPORT_SIZE],
+                                 uint8_t nkro_report[CFW_HID_NKRO_REPORT_SIZE]);
+
+/* 向後相容簡化介面（無類比深度陣列時跳過 Rappy Snappy / DKS） */
 void cfw_keymap_build_reports(cfw_keymap_runtime_t *rt, const cfw_keymap_profile_t *profile,
                               const bool *raw_pressed, uint32_t now_ms,
                               uint8_t boot_report[CFW_HID_BOOT_REPORT_SIZE],
