@@ -176,6 +176,11 @@ int main(void) {
         uint32_t frame_start_cyc = bsp_cycles();
         uint32_t now_ms = bsp_millis();
 
+        /* 收到主機任意有效 Wootility 封包即解除 Bring-up 自動回退看門狗 */
+        if (g_woot_ctx.host_confirmed_alive) {
+            bsp_disarm_auto_fallback();
+        }
+
         /* 軟體請求安全退回原廠 Bootloader（例如 Wootility EnterUpdateMode 指令） */
         if (g_woot_ctx.enter_bootloader_requested) {
             bsp_usb_poll_channel();
