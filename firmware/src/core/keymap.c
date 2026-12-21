@@ -23,7 +23,7 @@ static bool is_modifier_keycode(uint8_t kc) {
 }
 
 static bool is_special_keycode(uint8_t kc) {
-    return (kc >= 0xF0U && kc <= 0xFDU);
+    return (kc >= 0xC0U && kc <= 0xCAU) || (kc >= 0xE8U && kc <= 0xFEU);
 }
 
 static uint16_t special_to_consumer_usage(uint8_t kc) {
@@ -40,6 +40,27 @@ static uint16_t special_to_consumer_usage(uint8_t kc) {
         return 0x00B5U;
     case CFW_KEYCODE_MEDIA_PREV:
         return 0x00B6U;
+    case CFW_KEYCODE_MEDIA_STOP:
+        return 0x00B7U;
+    case CFW_KEYCODE_MEDIA_CALC:
+        return 0x0192U;
+    case CFW_KEYCODE_MEDIA_EMAIL:
+        return 0x018AU;
+    case CFW_KEYCODE_MEDIA_BROWSER:
+    case CFW_KEYCODE_MEDIA_HOME:
+        return 0x0223U;
+    case CFW_KEYCODE_MEDIA_SEARCH:
+        return 0x0221U;
+    case CFW_KEYCODE_MEDIA_BACK:
+        return 0x0224U;
+    case CFW_KEYCODE_MEDIA_FORWARD:
+        return 0x0225U;
+    case CFW_KEYCODE_MEDIA_REFRESH:
+        return 0x0227U;
+    case CFW_KEYCODE_DISP_BRIGHT_DOWN:
+        return 0x0070U;
+    case CFW_KEYCODE_DISP_BRIGHT_UP:
+        return 0x006FU;
     default:
         return 0U;
     }
@@ -259,6 +280,8 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
     }
 
     rt->consumer_usage = 0U;
+    rt->profile_select_event = -1;
+    rt->brightness_delta_event = 0;
     rt->profile_next_event = false;
     rt->tachyon_toggle_event = false;
 
@@ -428,6 +451,8 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         }
     }
 
+    rt->active_layer_mask = active_layer_mask;
+
     /* 記錄本幀原始按壓供下一幀邊緣偵測 */
     bool prev_snapshot[CFW_MATRIX_KEY_COUNT];
     memcpy(prev_snapshot, rt->prev_raw, sizeof(prev_snapshot));
@@ -505,6 +530,9 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         }
 
         uint8_t kc = resolve_layered_keycode(bind, active_layer_mask);
+        if (kc == CFW_KEYCODE_DISABLED) {
+            continue;
+        }
         bool rising = raw_pressed[i] && !prev_snapshot[i];
         if (rising) {
             if (kc == CFW_KEYCODE_PROFILE_NEXT) {
@@ -513,6 +541,18 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
             }
             if (kc == CFW_KEYCODE_TACHYON_TOGGLE) {
                 rt->tachyon_toggle_event = true;
+                continue;
+            }
+            if (kc >= CFW_KEYCODE_PROFILE_0 && kc <= CFW_KEYCODE_PROFILE_3) {
+                rt->profile_select_event = (int8_t)(kc - CFW_KEYCODE_PROFILE_0);
+                continue;
+            }
+            if (kc == CFW_KEYCODE_BRIGHTNESS_UP) {
+                rt->brightness_delta_event = 1;
+                continue;
+            }
+            if (kc == CFW_KEYCODE_BRIGHTNESS_DOWN) {
+                rt->brightness_delta_event = -1;
                 continue;
             }
         }

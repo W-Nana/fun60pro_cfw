@@ -31,8 +31,25 @@ extern "C" {
 #define CFW_DKS_ACTIONS_PER_SLOT 4U
 #define CFW_MODTAP_PULSE_MS 20U
 
-/* 特殊保留鍵碼（0xF0..0xFE，不與標準 USB HID Usage 0x00..0xE7 重疊） */
+/* 特殊保留鍵碼（0xC0..0xCA 多媒體、0xE8..0xFE 系統/Profile/Fn，不與標準 HID 鍵重疊） */
 #define CFW_KEYCODE_TRANSPARENT 0x00U
+#define CFW_KEYCODE_MEDIA_STOP 0xC0U
+#define CFW_KEYCODE_MEDIA_CALC 0xC1U
+#define CFW_KEYCODE_MEDIA_EMAIL 0xC2U
+#define CFW_KEYCODE_MEDIA_BROWSER 0xC3U
+#define CFW_KEYCODE_MEDIA_SEARCH 0xC4U
+#define CFW_KEYCODE_MEDIA_HOME 0xC5U
+#define CFW_KEYCODE_MEDIA_BACK 0xC6U
+#define CFW_KEYCODE_MEDIA_FORWARD 0xC7U
+#define CFW_KEYCODE_MEDIA_REFRESH 0xC8U
+#define CFW_KEYCODE_DISP_BRIGHT_DOWN 0xC9U
+#define CFW_KEYCODE_DISP_BRIGHT_UP 0xCAU
+#define CFW_KEYCODE_PROFILE_0 0xE8U
+#define CFW_KEYCODE_PROFILE_1 0xE9U
+#define CFW_KEYCODE_PROFILE_2 0xEAU
+#define CFW_KEYCODE_PROFILE_3 0xEBU
+#define CFW_KEYCODE_BRIGHTNESS_UP 0xECU
+#define CFW_KEYCODE_BRIGHTNESS_DOWN 0xEDU
 #define CFW_KEYCODE_FN1_HOLD 0xF0U
 #define CFW_KEYCODE_FN_HOLD CFW_KEYCODE_FN1_HOLD /* 向後相容別名 */
 #define CFW_KEYCODE_FN2_HOLD 0xF1U
@@ -48,6 +65,7 @@ extern "C" {
 #define CFW_KEYCODE_MEDIA_PLAY_PAUSE 0xFBU
 #define CFW_KEYCODE_MEDIA_NEXT 0xFCU
 #define CFW_KEYCODE_MEDIA_PREV 0xFDU
+#define CFW_KEYCODE_DISABLED 0xFEU
 
 #define CFW_HID_BOOT_REPORT_SIZE 8U
 #define CFW_HID_NKRO_REPORT_SIZE 28U /* 1 byte modifiers + 27 bytes bitmap (0x00..0xD7) */
@@ -135,7 +153,10 @@ typedef struct {
     uint8_t socd_last_winner[CFW_MAX_SOCD_PAIRS];   /* 0=none, 1=A, 2=B */
     uint8_t rappy_last_winner[CFW_MAX_RAPPY_PAIRS]; /* 0=none, 1=A, 2=B */
     uint8_t toggled_layer_mask;                     /* bit1=Fn1, bit2=Fn2, bit3=Fn3 */
+    uint8_t active_layer_mask;                      /* 本幀實際活躍層（Hold | Toggle） */
     uint16_t consumer_usage;                        /* 本幀多媒體 Consumer Usage（0=無） */
+    int8_t profile_select_event;                    /* -1=無事件, 0..3=直接切換指定 Profile */
+    int8_t brightness_delta_event;                  /* 0=無事件, +1=亮度+, -1=亮度- */
     bool profile_next_event;                        /* 單次邊緣事件：切換下一個 Profile */
     bool tachyon_toggle_event;                      /* 單次邊緣事件：切換 Tachyon Mode */
     bool reports_disabled;

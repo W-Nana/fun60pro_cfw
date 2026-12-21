@@ -51,6 +51,10 @@ typedef struct {
     uint8_t direction;       /* 0=Left, 1=Right, 2=Up, 3=Down */
     uint8_t palette;         /* 0=Rainbow, 1=Navy, 2=Fire, 3=Summer, 4=Hot, 5=BlueSpectrum */
     uint8_t base_brightness; /* 互動特效底色亮度百分比 0..100 */
+    uint16_t caps_color_565; /* CapsLock 指示燈色 (0xFFFF = 跟隨主燈效) */
+    uint16_t fn_lock_color_565;
+    uint16_t scroll_color_565;
+    uint16_t num_color_565;
     cfw_rgb_color_t primary_color;
     cfw_rgb_color_t per_key_colors[CFW_RGB_LED_COUNT];
     bool use_per_key;
@@ -73,6 +77,8 @@ typedef struct {
     bool prev_pressed[CFW_RGB_LED_COUNT];
     cfw_rgb_ripple_t ripples[CFW_RGB_MAX_RIPPLES];
     uint8_t next_ripple;
+    uint8_t kb_leds; /* 主機 HID Keyboard LED 狀態（bit0=Num, bit1=Caps, bit2=Scroll） */
+    bool fn_locked;  /* Fn1 Lock 狀態 */
     cfw_rgb_color_t frame_keys[CFW_RGB_LED_COUNT];
 } cfw_rgb_state_t;
 

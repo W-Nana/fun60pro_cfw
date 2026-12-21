@@ -35,6 +35,7 @@ static volatile bool g_ch_reply_pending = false;
 
 static uint8_t g_hid_protocol[CFW_USB_INTERFACE_COUNT] = {1U, 1U, 1U, 1U, 1U};
 static uint8_t g_hid_idle[CFW_USB_INTERFACE_COUNT] = {0U, 0U, 0U, 0U, 0U};
+static volatile uint8_t g_kb_leds = 0U;
 
 /* USB 字串描述子緩衝區（UTF-16LE） */
 static uint8_t g_str_buf[128];
@@ -264,6 +265,9 @@ static usb_sts_type class_ept0_rx(void *udev) {
     uint8_t iface = (uint8_t)(pudev->setup.wIndex & 0xFFU);
     if (iface == CFW_USB_IF_CHANNEL) {
         dispatch_woot_request(g_ep0_rx_buf, pudev->setup.wLength);
+    } else if (iface == CFW_USB_IF_KEYBOARD && pudev->setup.wLength >= 1U) {
+        /* 接收作業系統送來的 HID LED Output Report（bit0=Num, bit1=Caps, bit2=Scroll） */
+        g_kb_leds = g_ep0_rx_buf[0];
     }
     usbd_ctrl_send_status(pudev);
     return USB_OK;
@@ -396,6 +400,10 @@ bool bsp_usb_is_configured(void) {
 
 bool bsp_usb_is_boot_protocol(void) {
     return g_hid_protocol[CFW_USB_IF_KEYBOARD] == 0U;
+}
+
+uint8_t bsp_usb_get_kb_leds(void) {
+    return g_kb_leds;
 }
 
 bool bsp_usb_send_gamepad(const uint8_t report[12]) {

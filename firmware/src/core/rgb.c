@@ -149,6 +149,10 @@ void cfw_rgb_profile_default(cfw_rgb_profile_t *profile) {
     profile->direction = 0U;
     profile->palette = 0U;
     profile->base_brightness = 20U;
+    profile->caps_color_565 = 0xFFFFU;
+    profile->fn_lock_color_565 = 0xFFFFU;
+    profile->scroll_color_565 = 0xFFFFU;
+    profile->num_color_565 = 0xFFFFU;
     profile->primary_color.r = 74U;
     profile->primary_color.g = 144U;
     profile->primary_color.b = 226U;
@@ -420,6 +424,23 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
         state->frame_keys[i].r = scale_u8(c.r, profile->brightness);
         state->frame_keys[i].g = scale_u8(c.g, profile->brightness);
         state->frame_keys[i].b = scale_u8(c.b, profile->brightness);
+    }
+
+    /* 套用 CapsLock（key 28）與 FnLock（key 58）指示燈高亮色（僅於未受主機接管且非 0xFFFF 時） */
+    if (!state->host_control_active && profile->brightness > 0U) {
+        if (((state->kb_leds & 0x02U) != 0U) && profile->caps_color_565 != 0xFFFFU &&
+            28U < CFW_RGB_LED_COUNT) {
+            cfw_rgb_color_t ic = cfw_rgb_from_rgb565(profile->caps_color_565);
+            state->frame_keys[28].r = scale_u8(ic.r, profile->brightness);
+            state->frame_keys[28].g = scale_u8(ic.g, profile->brightness);
+            state->frame_keys[28].b = scale_u8(ic.b, profile->brightness);
+        }
+        if (state->fn_locked && profile->fn_lock_color_565 != 0xFFFFU && 58U < CFW_RGB_LED_COUNT) {
+            cfw_rgb_color_t fc = cfw_rgb_from_rgb565(profile->fn_lock_color_565);
+            state->frame_keys[58].r = scale_u8(fc.r, profile->brightness);
+            state->frame_keys[58].g = scale_u8(fc.g, profile->brightness);
+            state->frame_keys[58].b = scale_u8(fc.b, profile->brightness);
+        }
     }
 }
 

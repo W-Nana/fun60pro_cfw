@@ -54,6 +54,7 @@ void bsp_rgb_send_frame(const uint8_t spi_buf[CFW_WS2812_FRAME_BYTES]);
 void bsp_usb_init(cfw_woot_ctx_t *woot_ctx);
 bool bsp_usb_is_configured(void);
 bool bsp_usb_is_boot_protocol(void);
+uint8_t bsp_usb_get_kb_leds(void);
 bool bsp_usb_send_gamepad(const uint8_t report[12]);
 bool bsp_usb_send_keyboard(const uint8_t *report, size_t len);
 bool bsp_usb_send_controls(uint16_t consumer_usage);

@@ -256,8 +256,23 @@ int main(void) {
         cfw_woot_record_scan_us(&g_woot_ctx, frame_us);
 
         /* ===== 次要任務：快捷切換、多媒體控制、Wootility 通道、Analog SDK、RGB 與落盤 ===== */
-        if (g_keymap_rt.profile_next_event) {
+        if (g_keymap_rt.profile_select_event >= 0 &&
+            (uint8_t)g_keymap_rt.profile_select_event < CFW_MAX_PROFILES) {
+            g_config.active_profile = (uint8_t)g_keymap_rt.profile_select_event;
+            g_woot_ctx.config_dirty = true;
+            tachyon_rgb_synced = false;
+        } else if (g_keymap_rt.profile_next_event) {
             g_config.active_profile = (uint8_t)((g_config.active_profile + 1U) % CFW_MAX_PROFILES);
+            g_woot_ctx.config_dirty = true;
+            tachyon_rgb_synced = false;
+        }
+        if (g_keymap_rt.brightness_delta_event != 0) {
+            cfw_rgb_profile_t *rp = &g_config.profiles[active_prof_idx].rgb;
+            if (g_keymap_rt.brightness_delta_event > 0) {
+                rp->brightness = (rp->brightness <= 230U) ? (uint8_t)(rp->brightness + 25U) : 255U;
+            } else {
+                rp->brightness = (rp->brightness >= 25U) ? (uint8_t)(rp->brightness - 25U) : 0U;
+            }
             g_woot_ctx.config_dirty = true;
             tachyon_rgb_synced = false;
         }
@@ -294,6 +309,8 @@ int main(void) {
         bool need_rgb = !tachyon || !tachyon_rgb_synced || g_rgb_state.host_control_active;
         if (need_rgb && (now_ms - last_rgb_ms) >= rgb_interval && !bsp_rgb_is_busy()) {
             last_rgb_ms = now_ms;
+            g_rgb_state.kb_leds = bsp_usb_get_kb_leds();
+            g_rgb_state.fn_locked = ((g_keymap_rt.toggled_layer_mask & (1U << 1)) != 0U);
             cfw_rgb_render_analog(&g_rgb_state, &active_prof->rgb, g_pressed, g_analog_u8, now_ms,
                                   tachyon);
             cfw_rgb_encode_ws2812(g_rgb_state.frame_keys, g_ws2812_buf);

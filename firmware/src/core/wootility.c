@@ -139,7 +139,21 @@ static uint8_t hid_to_woot_key(uint8_t hid, bool fn_if_zero) {
     case CFW_KEYCODE_FN1_TOGGLE:
         return 0xE9U;
     case CFW_KEYCODE_PROFILE_NEXT:
-        return 0xE6U;
+        return 0xECU;
+    case CFW_KEYCODE_PROFILE_0:
+        return 0xE5U;
+    case CFW_KEYCODE_PROFILE_1:
+        return 0xE2U;
+    case CFW_KEYCODE_PROFILE_2:
+        return 0xE3U;
+    case CFW_KEYCODE_PROFILE_3:
+        return 0xE4U;
+    case CFW_KEYCODE_BRIGHTNESS_UP:
+        return 0xE0U;
+    case CFW_KEYCODE_BRIGHTNESS_DOWN:
+        return 0xE1U;
+    case CFW_KEYCODE_DISABLED:
+        return 0xE8U;
     case CFW_KEYCODE_MEDIA_NEXT:
         return 0xC0U;
     case CFW_KEYCODE_MEDIA_PREV:
@@ -152,6 +166,28 @@ static uint8_t hid_to_woot_key(uint8_t hid, bool fn_if_zero) {
         return 0xC4U;
     case CFW_KEYCODE_MEDIA_VOL_DOWN:
         return 0xC5U;
+    case CFW_KEYCODE_MEDIA_EMAIL:
+        return 0xC7U;
+    case CFW_KEYCODE_MEDIA_CALC:
+        return 0xC8U;
+    case CFW_KEYCODE_MEDIA_BROWSER:
+        return 0xC9U;
+    case CFW_KEYCODE_MEDIA_SEARCH:
+        return 0xCAU;
+    case CFW_KEYCODE_MEDIA_HOME:
+        return 0xCBU;
+    case CFW_KEYCODE_MEDIA_BACK:
+        return 0xCCU;
+    case CFW_KEYCODE_MEDIA_FORWARD:
+        return 0xCDU;
+    case CFW_KEYCODE_MEDIA_STOP:
+        return 0xCEU;
+    case CFW_KEYCODE_MEDIA_REFRESH:
+        return 0xCFU;
+    case CFW_KEYCODE_DISP_BRIGHT_DOWN:
+        return 0xD6U;
+    case CFW_KEYCODE_DISP_BRIGHT_UP:
+        return 0xD7U;
     default:
         break;
     }
@@ -193,7 +229,22 @@ static uint8_t woot_key_to_hid(uint8_t wb) {
     case 0xE9U:
         return CFW_KEYCODE_FN1_TOGGLE;
     case 0xE6U:
+    case 0xECU:
         return CFW_KEYCODE_PROFILE_NEXT;
+    case 0xE5U:
+        return CFW_KEYCODE_PROFILE_0;
+    case 0xE2U:
+        return CFW_KEYCODE_PROFILE_1;
+    case 0xE3U:
+        return CFW_KEYCODE_PROFILE_2;
+    case 0xE4U:
+        return CFW_KEYCODE_PROFILE_3;
+    case 0xE0U:
+        return CFW_KEYCODE_BRIGHTNESS_UP;
+    case 0xE1U:
+        return CFW_KEYCODE_BRIGHTNESS_DOWN;
+    case 0xE8U:
+        return CFW_KEYCODE_DISABLED;
     case 0xC0U:
         return CFW_KEYCODE_MEDIA_NEXT;
     case 0xC1U:
@@ -206,6 +257,28 @@ static uint8_t woot_key_to_hid(uint8_t wb) {
         return CFW_KEYCODE_MEDIA_VOL_UP;
     case 0xC5U:
         return CFW_KEYCODE_MEDIA_VOL_DOWN;
+    case 0xC7U:
+        return CFW_KEYCODE_MEDIA_EMAIL;
+    case 0xC8U:
+        return CFW_KEYCODE_MEDIA_CALC;
+    case 0xC9U:
+        return CFW_KEYCODE_MEDIA_BROWSER;
+    case 0xCAU:
+        return CFW_KEYCODE_MEDIA_SEARCH;
+    case 0xCBU:
+        return CFW_KEYCODE_MEDIA_HOME;
+    case 0xCCU:
+        return CFW_KEYCODE_MEDIA_BACK;
+    case 0xCDU:
+        return CFW_KEYCODE_MEDIA_FORWARD;
+    case 0xCEU:
+        return CFW_KEYCODE_MEDIA_STOP;
+    case 0xCFU:
+        return CFW_KEYCODE_MEDIA_REFRESH;
+    case 0xD6U:
+        return CFW_KEYCODE_DISP_BRIGHT_DOWN;
+    case 0xD7U:
+        return CFW_KEYCODE_DISP_BRIGHT_UP;
     default:
         break;
     }
@@ -1829,16 +1902,20 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_RGB_PROFILE_CORE: {
-        /* RgbProfileCore: field 1 = Base { 1=brightness, 2..5=0xFFFF }, field 4 = effectsV2 */
+        /* RgbProfileCore: field 1 = Base { 1=brightness, 2..5=指示燈色 RGB565 }, field 4 = effectsV2 */
         cfw_user_profile_t *prof = select_user_profile(ctx, a0);
         uint32_t bright = (prof != NULL) ? (uint32_t)prof->rgb.brightness : 180U;
+        uint32_t caps_c = (prof != NULL) ? (uint32_t)prof->rgb.caps_color_565 : 0xFFFFU;
+        uint32_t fn_c = (prof != NULL) ? (uint32_t)prof->rgb.fn_lock_color_565 : 0xFFFFU;
+        uint32_t scr_c = (prof != NULL) ? (uint32_t)prof->rgb.scroll_color_565 : 0xFFFFU;
+        uint32_t num_c = (prof != NULL) ? (uint32_t)prof->rgb.num_color_565 : 0xFFFFU;
         uint8_t base_pb[24];
         size_t bpos = 0U;
         bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 1U, bright);
-        bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 2U, 0xFFFFU);
-        bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 3U, 0xFFFFU);
-        bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 4U, 0xFFFFU);
-        bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 5U, 0xFFFFU);
+        bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 2U, caps_c);
+        bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 3U, fn_c);
+        bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 4U, scr_c);
+        bpos = pb_write_u32_field(base_pb, bpos, sizeof(base_pb), 5U, num_c);
         uint8_t pb[128];
         size_t pos = 0U;
         pos = pb_write_bytes_field(pb, pos, sizeof(pb), 1U, base_pb, bpos);
@@ -2878,8 +2955,17 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                             break;
                         }
                         if ((stag & 0x07U) == 0U && pb_read_varint(body, send, &spos, &sval)) {
-                            if ((stag >> 3) == 1U && sval <= 255U) {
+                            uint8_t bf = (uint8_t)(stag >> 3);
+                            if (bf == 1U && sval <= 255U) {
                                 prof->rgb.brightness = (uint8_t)sval;
+                            } else if (bf == 2U) {
+                                prof->rgb.caps_color_565 = (uint16_t)(sval & 0xFFFFU);
+                            } else if (bf == 3U) {
+                                prof->rgb.fn_lock_color_565 = (uint16_t)(sval & 0xFFFFU);
+                            } else if (bf == 4U) {
+                                prof->rgb.scroll_color_565 = (uint16_t)(sval & 0xFFFFU);
+                            } else if (bf == 5U) {
+                                prof->rgb.num_color_565 = (uint16_t)(sval & 0xFFFFU);
                             }
                         } else if (!pb_skip_field(body, send, &spos, (uint8_t)(stag & 0x07U))) {
                             break;
