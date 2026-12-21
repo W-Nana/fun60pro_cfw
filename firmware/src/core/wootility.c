@@ -1909,9 +1909,9 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_RGB_LAYER: {
-        /* Wootility getRgbLayer: a0=profileIdx, a1=layer(1..3), a2=part(0=rows0..2, 1=rows3..5) */
+        /* Wootility getRgbLayer: a0=profileIdx, a1=layer(1..3), a2=part(0/1), a3=namespace */
         cfw_user_profile_t *prof = select_user_profile(ctx, a0);
-        if (prof == NULL || a1 < 1U || a1 > 3U || !prof->rgb.layer_enabled[a1 - 1U]) {
+        if (prof == NULL || a3 != 0U || a1 < 1U || a1 > 3U || !prof->rgb.layer_enabled[a1 - 1U]) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
         uint8_t start_row = (a2 == 0U) ? 0U : 3U;
@@ -1936,18 +1936,19 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_SENSOR_CONFIG_PROFILE: {
-        if (ctx->config != NULL && ctx->config->sensor_cfg_len > 0U &&
+        /* a0 == 1 為 getDefaultSensorConfigProfile（出廠 Lekker V1/V2 預設） */
+        const uint8_t default_sc_pb[6] = {0x12U, 0x02U, 0x08U, 0x00U, 0x18U, 0x01U};
+        if (a0 == 0U && ctx->config != NULL && ctx->config->sensor_cfg_len > 0U &&
             ctx->config->sensor_cfg_len <= CFW_SENSOR_CFG_MAX) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, ctx->config->sensor_cfg_pb,
                                 ctx->config->sensor_cfg_len, resp, resp_cap, resp_len);
         }
-        const uint8_t sc_pb[6] = {0x12U, 0x02U, 0x08U, 0x00U, 0x18U, 0x01U};
-        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, sc_pb, sizeof(sc_pb), resp, resp_cap,
-                            resp_len);
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, default_sc_pb, sizeof(default_sc_pb), resp,
+                            resp_cap, resp_len);
     }
 
     case CFW_WOOT_CMD_GET_SUPPORTED_SWITCHES: {
-        /* profiles.SupportedSwitches:
+        /* profiles.SupportedSwitches（a0=分頁起始 offset）：
          *   field 1 (repeated SwitchProperties):
          *     - WootingLekkerV1V2 (type=0, stepsPerMM=20, min=2[0.1mm], max=80[4.0mm], sort=0)
          *     - GateronJade       (type=2, stepsPerMM=20, min=2[0.1mm], max=66[3.3mm], sort=1)
@@ -1960,7 +1961,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         };
         uint8_t pb[48];
         size_t pos = 0U;
-        for (uint32_t i = 0U; i < 3U; ++i) {
+        for (uint32_t i = a0; i < 3U; ++i) {
             uint8_t item[12];
             size_t ipos = 0U;
             ipos = pb_write_u32_field(item, ipos, sizeof(item), 1U, sw_table[i][0]);
@@ -3291,11 +3292,42 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                                     prof->rgb.primary_color =
                                                         cfw_rgb_from_rgb565((uint16_t)pv);
                                                 }
-                                            } else if (ef == 15U && pf == 1U && pv != 0xFFFFU) {
-                                                prof->rgb.primary_color =
-                                                    cfw_rgb_from_rgb565((uint16_t)pv);
-                                            } else if ((ef == 7U || ef == 11U) && pf == 1U &&
-                                                       pv <= 100U) {
+                                            } else if (ef == 12U) { /* snake: 2=base, 3=dir */
+                                                if (pf == 2U && pv <= 100U) {
+                                                    prof->rgb.base_brightness = (uint8_t)pv;
+                                                } else if (pf == 3U) {
+                                                    prof->rgb.direction = (uint8_t)(pv & 0x03U);
+                                                }
+                                            } else if (ef == 14U) { /* noise: 1=primary, 3=speed */
+                                                if (pf == 1U && pv != 0xFFFFU) {
+                                                    prof->rgb.primary_color =
+                                                        cfw_rgb_from_rgb565((uint16_t)pv);
+                                                } else if (pf == 3U) {
+                                                    uint32_t sp = (pv + 9U) / 10U;
+                                                    prof->rgb.speed =
+                                                        (uint8_t)((sp < 1U)
+                                                                      ? 1U
+                                                                      : ((sp > 20U) ? 20U : sp));
+                                                }
+                                            } else if (ef == 15U) { /* spiral: 1=primary, 3=speed */
+                                                if (pf == 1U && pv != 0xFFFFU) {
+                                                    prof->rgb.primary_color =
+                                                        cfw_rgb_from_rgb565((uint16_t)pv);
+                                                } else if (pf == 3U) {
+                                                    /* sint32 zigzag 解碼取絕對值作為速度 */
+                                                    int32_t sv =
+                                                        (int32_t)((pv >> 1) ^ (0U - (pv & 1U)));
+                                                    uint32_t av =
+                                                        (sv >= 0) ? (uint32_t)sv : (uint32_t)(-sv);
+                                                    uint32_t sp = (av + 9U) / 10U;
+                                                    prof->rgb.speed =
+                                                        (uint8_t)((sp < 1U)
+                                                                      ? 1U
+                                                                      : ((sp > 20U) ? 20U : sp));
+                                                }
+                                            } else if ((ef == 7U || ef == 8U || ef == 9U ||
+                                                        ef == 11U) &&
+                                                       pf == 1U && pv <= 100U) {
                                                 prof->rgb.base_brightness = (uint8_t)pv;
                                             }
                                         } else if (!pb_skip_field(body, pend, &pp, pw)) {
@@ -3330,6 +3362,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             ctx->config_dirty = true;
             if (save_bit) {
                 ctx->save_requested = true;
+                ctx->save_tracker++;
             }
         }
         return CFW_WOOT_OK;

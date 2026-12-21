@@ -26,10 +26,10 @@ static uint8_t g_ctrl_report_buf[3];
 
 static uint8_t g_ep0_rx_buf[64];
 static uint8_t g_ch_out_pkt[64];
-static uint8_t g_ch_out_accum[512];
+static uint8_t g_ch_out_accum[2048];
 static size_t g_ch_out_accum_len = 0U;
 static size_t g_ch_out_expected_len = 0U;
-static uint8_t g_ch_reply_buf[512];
+static uint8_t g_ch_reply_buf[2048];
 static size_t g_ch_reply_len = 0U;
 static volatile bool g_ch_reply_pending = false;
 
@@ -300,6 +300,10 @@ static size_t channel_report_total_len(uint8_t report_id) {
         return 255U;
     case 4U:
         return 511U;
+    case 5U:
+        return 1023U;
+    case 6U:
+        return 2047U;
     default:
         return 0U;
     }
