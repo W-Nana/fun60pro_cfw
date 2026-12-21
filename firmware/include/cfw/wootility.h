@@ -100,6 +100,7 @@ typedef enum {
     CFW_WOOT_CMD_GET_HS = 81U,
     CFW_WOOT_CMD_GET_SENSOR_CONFIG_PROFILE = 82U,
     CFW_WOOT_CMD_GET_SUPPORTED_SWITCHES = 83U,
+    CFW_WOOT_CMD_SET_LINKED_PROFILE = 84U,
     CFW_WOOT_CMD_GET_LINKED_PROFILE_ID = 85U,
     CFW_WOOT_CMD_GET_LINKED_APP_COUNT = 86U,
     CFW_WOOT_CMD_GET_LINKED_APP_PROFILES = 87U,
@@ -168,14 +169,21 @@ typedef struct {
     cfw_woot_cmd_log_entry_t cmd_log[CFW_WOOT_CMD_LOG_CAP];
     uint8_t cmd_log_count;
     uint32_t save_tracker; /* Profile 存檔版本計數器（初始 1，避免誤觸首次開箱導覽） */
-    /* 每組 Profile 的全域基準與每鍵覆寫遮罩（避免 OUT 0x11 洗掉 OUT 0x15/0x1D 的每鍵設定） */
-    uint16_t global_act_cmm[CFW_MAX_PROFILES];
-    uint16_t global_rt_press_cmm[CFW_MAX_PROFILES];
-    uint16_t global_rt_release_cmm[CFW_MAX_PROFILES];
-    bool global_rt_enable[CFW_MAX_PROFILES];
-    bool global_cont_rt[CFW_MAX_PROFILES];
-    uint64_t per_key_act_mask[CFW_MAX_PROFILES];
-    uint64_t per_key_rt_mask[CFW_MAX_PROFILES];
+    /* 每組 Profile（含 Default 0..3 與 Linked 4..9）的全域基準與每鍵覆寫遮罩 */
+    uint16_t global_act_cmm[CFW_TOTAL_PROFILES];
+    uint16_t global_rt_press_cmm[CFW_TOTAL_PROFILES];
+    uint16_t global_rt_release_cmm[CFW_TOTAL_PROFILES];
+    bool global_rt_enable[CFW_TOTAL_PROFILES];
+    bool global_cont_rt[CFW_TOTAL_PROFILES];
+    uint64_t per_key_act_mask[CFW_TOTAL_PROFILES];
+    uint64_t per_key_rt_mask[CFW_TOTAL_PROFILES];
+    /* 執行期 App-Linked Profile 臨時覆寫（不覆寫 Flash 的 active_profile，切出遊戲即還原） */
+    bool linked_profile_active;
+    uint8_t linked_profile_idx;
+    uint8_t linked_profile_ns;
+    /* Wootility / Background Service 非同步事件訂閱與待推送佇列（0xEE Event Report） */
+    uint8_t event_sub_mask;
+    uint8_t pending_event_mask;
     bool config_dirty;
     bool save_requested;
     bool reload_requested;
@@ -190,6 +198,20 @@ void cfw_woot_init(cfw_woot_ctx_t *ctx, uint16_t vid, uint16_t pid, cfw_config_b
 
 /* 由 Flash 重載設定檔後同步內部全域觸發點／RT 快取 */
 void cfw_woot_sync_cache(cfw_woot_ctx_t *ctx);
+
+/* 取得目前實際生效的 Profile（優先採用 App-Linked 臨時覆寫，否則回傳手動 Default Profile） */
+const cfw_user_profile_t *cfw_woot_get_effective_profile(const cfw_woot_ctx_t *ctx,
+                                                         uint8_t *out_slot);
+
+/* 取得目前實際生效的 Profile 可寫指標（供亮度/Tachyon 等熱鍵直接套用） */
+cfw_user_profile_t *cfw_woot_get_effective_profile_mut(cfw_woot_ctx_t *ctx, uint8_t *out_slot);
+
+/* 主迴圈透過鍵盤快捷鍵切換 Default Profile 時呼叫：清除 Linked 覆寫並排入 ProfileChanged 事件 */
+void cfw_woot_notify_profile_changed(cfw_woot_ctx_t *ctx);
+
+/* 若主機已訂閱事件且有待推送事件，產生 33-byte Wootility Event Input Report（0xEE） */
+bool cfw_woot_pop_event_packet(cfw_woot_ctx_t *ctx, uint8_t *out_report, size_t cap,
+                               size_t *out_len);
 
 /* 設定 12-byte MCU 唯一識別碼（由 AT32F405 UID 暫存器填入） */
 void cfw_woot_set_mcu_uid(cfw_woot_ctx_t *ctx, const uint8_t uid[12]);

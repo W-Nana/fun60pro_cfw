@@ -477,10 +477,24 @@ bool bsp_usb_send_analog(const uint8_t report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
 }
 
 void bsp_usb_poll_channel(void) {
-    if (!bsp_usb_is_configured() || !g_ch_reply_pending || g_ch_tx_busy) {
+    if (!bsp_usb_is_configured() || g_ch_tx_busy) {
         return;
     }
-    g_ch_reply_pending = false;
-    g_ch_tx_busy = true;
-    usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CHANNEL_IN, g_ch_reply_buf, (uint16_t)g_ch_reply_len);
+    if (g_ch_reply_pending) {
+        g_ch_reply_pending = false;
+        g_ch_tx_busy = true;
+        usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CHANNEL_IN, g_ch_reply_buf,
+                      (uint16_t)g_ch_reply_len);
+        return;
+    }
+    /* 無待回覆命令時，推送主機已訂閱的 Wootility 非同步 Event（0xEE） */
+    if (g_woot_ctx != NULL) {
+        size_t ev_len = 0U;
+        if (cfw_woot_pop_event_packet(g_woot_ctx, g_ch_reply_buf, sizeof(g_ch_reply_buf),
+                                      &ev_len) &&
+            ev_len > 0U) {
+            g_ch_tx_busy = true;
+            usbd_ept_send(&g_otg_core.dev, CFW_USB_EP_CHANNEL_IN, g_ch_reply_buf, (uint16_t)ev_len);
+        }
+    }
 }

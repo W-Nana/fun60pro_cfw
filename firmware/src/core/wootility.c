@@ -420,59 +420,112 @@ static uint16_t pct8_to_cmm(uint32_t val8) {
     return (uint16_t)cmm;
 }
 
-static uint8_t normalize_prof_idx(const cfw_woot_ctx_t *ctx, uint8_t prof_idx) {
-    if (prof_idx == 0xFFU) {
-        prof_idx = (ctx != NULL && ctx->config != NULL) ? ctx->config->active_profile : 0U;
+#define CFW_WOOT_EVT_PROFILE_CHANGED (1U << 0)
+#define CFW_WOOT_EVT_LINKED_APP_CHANGED (1U << 1)
+
+static cfw_user_profile_t *profile_by_slot(cfw_config_blob_t *cfg, uint8_t slot) {
+    if (cfg == NULL || slot >= CFW_TOTAL_PROFILES) {
+        return NULL;
     }
-    if (prof_idx >= CFW_MAX_PROFILES) {
-        prof_idx = 0U;
+    if (slot < CFW_MAX_PROFILES) {
+        return &cfg->profiles[slot];
     }
-    return prof_idx;
+    return &cfg->linked_profiles[slot - CFW_MAX_PROFILES];
+}
+
+static const cfw_user_profile_t *profile_by_slot_const(const cfw_config_blob_t *cfg, uint8_t slot) {
+    if (cfg == NULL || slot >= CFW_TOTAL_PROFILES) {
+        return NULL;
+    }
+    if (slot < CFW_MAX_PROFILES) {
+        return &cfg->profiles[slot];
+    }
+    return &cfg->linked_profiles[slot - CFW_MAX_PROFILES];
+}
+
+static cfw_user_profile_t *resolve_profile_slot(cfw_woot_ctx_t *ctx, uint8_t prof_idx,
+                                                uint8_t prof_ns, uint8_t *out_slot) {
+    if (ctx == NULL || ctx->config == NULL) {
+        return NULL;
+    }
+    if (prof_ns == 0U) {
+        uint8_t idx = prof_idx;
+        if (idx == 0xFFU) {
+            idx =
+                (ctx->config->active_profile < CFW_MAX_PROFILES) ? ctx->config->active_profile : 0U;
+        }
+        if (idx >= CFW_MAX_PROFILES) {
+            return NULL;
+        }
+        if (out_slot != NULL) {
+            *out_slot = idx;
+        }
+        return &ctx->config->profiles[idx];
+    }
+    if (prof_ns == 1U) {
+        if (prof_idx < ctx->config->linked_profile_count && prof_idx < CFW_MAX_LINKED_PROFILES) {
+            if (out_slot != NULL) {
+                *out_slot = (uint8_t)(CFW_MAX_PROFILES + prof_idx);
+            }
+            return &ctx->config->linked_profiles[prof_idx];
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
+static void sync_single_profile_cache(cfw_woot_ctx_t *ctx, uint8_t slot) {
+    if (ctx == NULL || ctx->config == NULL || slot >= CFW_TOTAL_PROFILES) {
+        return;
+    }
+    const cfw_user_profile_t *prof = profile_by_slot_const(ctx->config, slot);
+    if (prof == NULL) {
+        return;
+    }
+    uint16_t base_act = prof->hall[0].actuation_cmm;
+    uint16_t base_rtp = prof->hall[0].rt_press_cmm;
+    uint16_t base_rtl = prof->hall[0].rt_release_cmm;
+    bool base_rt_en = prof->hall[0].rapid_trigger_enable;
+    bool base_cont = prof->hall[0].continuous_rt;
+    ctx->global_act_cmm[slot] = base_act;
+    ctx->global_rt_press_cmm[slot] = base_rtp;
+    ctx->global_rt_release_cmm[slot] = base_rtl;
+    ctx->global_rt_enable[slot] = base_rt_en;
+    ctx->global_cont_rt[slot] = base_cont;
+    uint64_t act_mask = 0ULL;
+    uint64_t rt_mask = 0ULL;
+    for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        if (prof->hall[k].actuation_cmm != base_act) {
+            act_mask |= (1ULL << k);
+        }
+        if (prof->hall[k].rapid_trigger_enable != base_rt_en ||
+            prof->hall[k].rt_press_cmm != base_rtp || prof->hall[k].rt_release_cmm != base_rtl ||
+            prof->hall[k].continuous_rt != base_cont) {
+            rt_mask |= (1ULL << k);
+        }
+    }
+    ctx->per_key_act_mask[slot] = act_mask;
+    ctx->per_key_rt_mask[slot] = rt_mask;
 }
 
 static void sync_profile_global_cache(cfw_woot_ctx_t *ctx) {
     if (ctx == NULL || ctx->config == NULL) {
         return;
     }
-    for (uint8_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
-        const cfw_user_profile_t *prof = &ctx->config->profiles[p];
-        uint16_t base_act = prof->hall[0].actuation_cmm;
-        uint16_t base_rtp = prof->hall[0].rt_press_cmm;
-        uint16_t base_rtl = prof->hall[0].rt_release_cmm;
-        bool base_rt_en = prof->hall[0].rapid_trigger_enable;
-        bool base_cont = prof->hall[0].continuous_rt;
-        ctx->global_act_cmm[p] = base_act;
-        ctx->global_rt_press_cmm[p] = base_rtp;
-        ctx->global_rt_release_cmm[p] = base_rtl;
-        ctx->global_rt_enable[p] = base_rt_en;
-        ctx->global_cont_rt[p] = base_cont;
-        uint64_t act_mask = 0ULL;
-        uint64_t rt_mask = 0ULL;
-        for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
-            if (prof->hall[k].actuation_cmm != base_act) {
-                act_mask |= (1ULL << k);
-            }
-            if (prof->hall[k].rapid_trigger_enable != base_rt_en ||
-                prof->hall[k].rt_press_cmm != base_rtp ||
-                prof->hall[k].rt_release_cmm != base_rtl ||
-                prof->hall[k].continuous_rt != base_cont) {
-                rt_mask |= (1ULL << k);
-            }
-        }
-        ctx->per_key_act_mask[p] = act_mask;
-        ctx->per_key_rt_mask[p] = rt_mask;
+    for (uint8_t slot = 0U; slot < CFW_TOTAL_PROFILES; ++slot) {
+        sync_single_profile_cache(ctx, slot);
     }
 }
 
 /* ---- 每鍵觸發點（cmd=49 / OUT 0x15）Protobuf 雙向編解碼 ---- */
 
-static size_t pb_encode_actuation_profile(const cfw_woot_ctx_t *ctx, uint8_t prof_idx, uint8_t *dst,
-                                          size_t cap) {
-    if (ctx == NULL || ctx->config == NULL || prof_idx >= CFW_MAX_PROFILES) {
+static size_t pb_encode_actuation_profile(const cfw_woot_ctx_t *ctx, uint8_t prof_slot,
+                                          uint8_t *dst, size_t cap) {
+    if (ctx == NULL || ctx->config == NULL || prof_slot >= CFW_TOTAL_PROFILES) {
         return 0U;
     }
-    const cfw_user_profile_t *prof = &ctx->config->profiles[prof_idx];
-    uint16_t base_act = ctx->global_act_cmm[prof_idx];
+    const cfw_user_profile_t *prof = profile_by_slot_const(ctx->config, prof_slot);
+    uint16_t base_act = ctx->global_act_cmm[prof_slot];
     /* 以 packed varint 編碼（61 鍵最壞 305 B），避免 61 鍵全覆寫時超出緩衝區截斷 */
     uint8_t packed[320];
     size_t ppos = 0U;
@@ -500,10 +553,10 @@ static size_t pb_encode_actuation_profile(const cfw_woot_ctx_t *ctx, uint8_t pro
 
 static void pb_decode_actuation_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, const uint8_t *pb,
                                         size_t pb_len) {
-    if (ctx == NULL || ctx->config == NULL || prof_idx >= CFW_MAX_PROFILES) {
+    if (ctx == NULL || ctx->config == NULL || prof_idx >= CFW_TOTAL_PROFILES) {
         return;
     }
-    cfw_user_profile_t *prof = &ctx->config->profiles[prof_idx];
+    cfw_user_profile_t *prof = profile_by_slot(ctx->config, prof_idx);
     uint16_t base_act = ctx->global_act_cmm[prof_idx];
     /* 先將全部按鍵恢復全域觸發點，再套用本次每鍵覆寫 */
     for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
@@ -685,10 +738,10 @@ static bool hall_rt_matches_global(const cfw_woot_ctx_t *ctx, uint8_t prof_idx,
 
 static size_t pb_encode_full_rt_profile(const cfw_woot_ctx_t *ctx, uint8_t prof_idx, uint8_t *dst,
                                         size_t cap) {
-    if (ctx == NULL || ctx->config == NULL || prof_idx >= CFW_MAX_PROFILES) {
+    if (ctx == NULL || ctx->config == NULL || prof_idx >= CFW_TOTAL_PROFILES) {
         return 0U;
     }
-    const cfw_user_profile_t *prof = &ctx->config->profiles[prof_idx];
+    const cfw_user_profile_t *prof = profile_by_slot_const(ctx->config, prof_idx);
     uint64_t visited = 0ULL;
     size_t pos = 0U;
 
@@ -754,10 +807,10 @@ static size_t pb_encode_full_rt_profile(const cfw_woot_ctx_t *ctx, uint8_t prof_
 
 static void pb_decode_full_rt_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, const uint8_t *pb,
                                       size_t pb_len) {
-    if (ctx == NULL || ctx->config == NULL || prof_idx >= CFW_MAX_PROFILES) {
+    if (ctx == NULL || ctx->config == NULL || prof_idx >= CFW_TOTAL_PROFILES) {
         return;
     }
-    cfw_user_profile_t *prof = &ctx->config->profiles[prof_idx];
+    cfw_user_profile_t *prof = profile_by_slot(ctx->config, prof_idx);
     /* 先還原所有鍵為跟隨全域基準，再套用本次每鍵覆寫 group */
     for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
         prof->hall[k].rapid_trigger_enable = ctx->global_rt_enable[prof_idx];
@@ -1650,25 +1703,123 @@ static void pb_decode_rgb_half(cfw_user_profile_t *prof, uint8_t start_row, cons
     prof->rgb.use_per_key = true;
 }
 
-static cfw_user_profile_t *select_user_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx) {
-    if (ctx == NULL || ctx->config == NULL) {
-        return NULL;
-    }
-    if (prof_idx == 0xFFU) {
-        prof_idx = ctx->config->active_profile;
-    }
-    if (prof_idx >= CFW_MAX_PROFILES) {
-        prof_idx = 0U;
-    }
-    return &ctx->config->profiles[prof_idx];
-}
-
 static cfw_user_profile_t *select_user_profile_ns(cfw_woot_ctx_t *ctx, uint8_t prof_idx,
                                                   uint8_t prof_ns) {
-    if (prof_ns != 0U) {
+    return resolve_profile_slot(ctx, prof_idx, prof_ns, NULL);
+}
+
+static void get_effective_profile_id(const cfw_woot_ctx_t *ctx, uint8_t *out_idx, uint8_t *out_ns) {
+    uint8_t idx = 0U;
+    uint8_t ns = 0U;
+    if (ctx != NULL && ctx->config != NULL) {
+        if (ctx->linked_profile_active) {
+            if (ctx->linked_profile_ns == 1U &&
+                ctx->linked_profile_idx < ctx->config->linked_profile_count &&
+                ctx->linked_profile_idx < CFW_MAX_LINKED_PROFILES) {
+                idx = ctx->linked_profile_idx;
+                ns = 1U;
+            } else if (ctx->linked_profile_ns == 0U && ctx->linked_profile_idx < CFW_MAX_PROFILES) {
+                idx = ctx->linked_profile_idx;
+                ns = 0U;
+            } else {
+                idx = (ctx->config->active_profile < CFW_MAX_PROFILES) ? ctx->config->active_profile
+                                                                       : 0U;
+            }
+        } else {
+            idx =
+                (ctx->config->active_profile < CFW_MAX_PROFILES) ? ctx->config->active_profile : 0U;
+        }
+    }
+    if (out_idx != NULL) {
+        *out_idx = idx;
+    }
+    if (out_ns != NULL) {
+        *out_ns = ns;
+    }
+}
+
+const cfw_user_profile_t *cfw_woot_get_effective_profile(const cfw_woot_ctx_t *ctx,
+                                                         uint8_t *out_slot) {
+    if (ctx == NULL || ctx->config == NULL) {
+        if (out_slot != NULL) {
+            *out_slot = 0U;
+        }
         return NULL;
     }
-    return select_user_profile(ctx, prof_idx);
+    uint8_t idx = 0U;
+    uint8_t ns = 0U;
+    get_effective_profile_id(ctx, &idx, &ns);
+    uint8_t slot = (ns == 1U) ? (uint8_t)(CFW_MAX_PROFILES + idx) : idx;
+    if (out_slot != NULL) {
+        *out_slot = slot;
+    }
+    return profile_by_slot_const(ctx->config, slot);
+}
+
+cfw_user_profile_t *cfw_woot_get_effective_profile_mut(cfw_woot_ctx_t *ctx, uint8_t *out_slot) {
+    if (ctx == NULL || ctx->config == NULL) {
+        if (out_slot != NULL) {
+            *out_slot = 0U;
+        }
+        return NULL;
+    }
+    uint8_t idx = 0U;
+    uint8_t ns = 0U;
+    get_effective_profile_id(ctx, &idx, &ns);
+    uint8_t slot = (ns == 1U) ? (uint8_t)(CFW_MAX_PROFILES + idx) : idx;
+    if (out_slot != NULL) {
+        *out_slot = slot;
+    }
+    return profile_by_slot(ctx->config, slot);
+}
+
+void cfw_woot_notify_profile_changed(cfw_woot_ctx_t *ctx) {
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->linked_profile_active = false;
+    ctx->pending_event_mask |= CFW_WOOT_EVT_PROFILE_CHANGED;
+}
+
+bool cfw_woot_pop_event_packet(cfw_woot_ctx_t *ctx, uint8_t *out_report, size_t cap,
+                               size_t *out_len) {
+    if (ctx == NULL || out_report == NULL || out_len == NULL || cap < 33U) {
+        return false;
+    }
+    *out_len = 0U;
+    if (ctx->event_sub_mask == 0U || ctx->pending_event_mask == 0U) {
+        return false;
+    }
+    uint8_t pb[24];
+    size_t pb_len = 0U;
+    if ((ctx->pending_event_mask & CFW_WOOT_EVT_LINKED_APP_CHANGED) != 0U) {
+        ctx->pending_event_mask &= (uint8_t)(~CFW_WOOT_EVT_LINKED_APP_CHANGED);
+        /* profiles.Event { LinkedAppChangedEvent linkedAppChanged = 4; } -> tag 0x22, len 0 */
+        pb[0] = 0x22U;
+        pb[1] = 0x00U;
+        pb_len = 2U;
+    } else if ((ctx->pending_event_mask & CFW_WOOT_EVT_PROFILE_CHANGED) != 0U) {
+        ctx->pending_event_mask &= (uint8_t)(~CFW_WOOT_EVT_PROFILE_CHANGED);
+        uint8_t idx = 0U;
+        uint8_t ns = 0U;
+        get_effective_profile_id(ctx, &idx, &ns);
+        uint8_t inner[8];
+        size_t ipos = 0U;
+        ipos = pb_write_u32_field(inner, ipos, sizeof(inner), 1U, idx);
+        ipos = pb_write_u32_field(inner, ipos, sizeof(inner), 2U, ns);
+        pb_len = pb_write_bytes_field(pb, 0U, sizeof(pb), 1U, inner, ipos);
+    } else {
+        return false;
+    }
+    /* Wootility Event Input Report：Report ID 1 (33B) = [1, 0xEE, len_lo, len_hi, pb...] */
+    memset(out_report, 0, 33U);
+    out_report[0] = 1U;
+    out_report[1] = 0xEEU;
+    out_report[2] = (uint8_t)(pb_len & 0xFFU);
+    out_report[3] = (uint8_t)((pb_len >> 8) & 0xFFU);
+    memcpy(&out_report[4], pb, pb_len);
+    *out_len = 33U;
+    return true;
 }
 
 static cfw_woot_status_t encode_reply(uint8_t cmd, cfw_woot_wire_status_t status,
@@ -1706,14 +1857,7 @@ static cfw_woot_status_t encode_reply(uint8_t cmd, cfw_woot_wire_status_t status
 }
 
 static cfw_user_profile_t *active_user_profile(cfw_woot_ctx_t *ctx) {
-    if (ctx == NULL || ctx->config == NULL) {
-        return NULL;
-    }
-    uint8_t p = ctx->config->active_profile;
-    if (p >= CFW_MAX_PROFILES) {
-        p = 0U;
-    }
-    return &ctx->config->profiles[p];
+    return cfw_woot_get_effective_profile_mut(ctx, NULL);
 }
 
 void cfw_woot_init(cfw_woot_ctx_t *ctx, uint16_t vid, uint16_t pid, cfw_config_blob_t *config,
@@ -1849,10 +1993,78 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
-    case CFW_WOOT_CMD_SET_RAW_SCANNING:
-    case CFW_WOOT_CMD_DELETE_PROFILE:
-    case CFW_WOOT_CMD_CREATE_PROFILE:
+    case CFW_WOOT_CMD_SET_RAW_SCANNING: {
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_CREATE_PROFILE: {
+        /* Wootility createProfile($t): a0=index, a1=namespace (1=Linked) */
+        if (ctx->config == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        if (a1 == 1U) {
+            if (a0 >= CFW_MAX_LINKED_PROFILES ||
+                ctx->config->linked_profile_count >= CFW_MAX_LINKED_PROFILES) {
+                return encode_reply(cmd, CFW_WOOT_WIRE_OVERFLOW, NULL, 0U, resp, resp_cap,
+                                    resp_len);
+            }
+            uint8_t slot_idx = a0;
+            cfw_user_profile_load_defaults(&ctx->config->linked_profiles[slot_idx], slot_idx, true);
+            /* 繼承目前 Default Profile 0 的每鍵軸體滿行程，確保新建 Linked Profile 軸體一致 */
+            for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                uint16_t ft = ctx->config->profiles[0].hall[k].full_travel_cmm;
+                ctx->config->linked_profiles[slot_idx].hall[k].full_travel_cmm = ft;
+                if (ctx->config->linked_profiles[slot_idx].hall[k].actuation_cmm > ft) {
+                    apply_key_actuation(&ctx->config->linked_profiles[slot_idx].hall[k], ft);
+                }
+            }
+            memset(&ctx->config->linked_apps[slot_idx], 0,
+                   sizeof(ctx->config->linked_apps[slot_idx]));
+            if ((uint8_t)(slot_idx + 1U) > ctx->config->linked_profile_count) {
+                ctx->config->linked_profile_count = (uint8_t)(slot_idx + 1U);
+            }
+            sync_single_profile_cache(ctx, (uint8_t)(CFW_MAX_PROFILES + slot_idx));
+            ctx->config_dirty = true;
+            ctx->save_tracker++;
+            ctx->pending_event_mask |= CFW_WOOT_EVT_LINKED_APP_CHANGED;
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_DELETE_PROFILE: {
+        /* Wootility deleteProfile($t): a0=index, a1=namespace (1=Linked) */
+        if (ctx->config != NULL && a1 == 1U && a0 < ctx->config->linked_profile_count) {
+            uint8_t last = (uint8_t)(ctx->config->linked_profile_count - 1U);
+            for (uint8_t i = a0; i < last; ++i) {
+                ctx->config->linked_profiles[i] = ctx->config->linked_profiles[i + 1U];
+                ctx->config->linked_apps[i] = ctx->config->linked_apps[i + 1U];
+                sync_single_profile_cache(ctx, (uint8_t)(CFW_MAX_PROFILES + i));
+            }
+            cfw_user_profile_load_defaults(&ctx->config->linked_profiles[last], last, true);
+            memset(&ctx->config->linked_apps[last], 0, sizeof(ctx->config->linked_apps[last]));
+            sync_single_profile_cache(ctx, (uint8_t)(CFW_MAX_PROFILES + last));
+            ctx->config->linked_profile_count = last;
+            if (ctx->linked_profile_active && ctx->linked_profile_ns == 1U &&
+                ctx->linked_profile_idx >= ctx->config->linked_profile_count) {
+                ctx->linked_profile_active = false;
+                ctx->pending_event_mask |= CFW_WOOT_EVT_PROFILE_CHANGED;
+            }
+            ctx->config_dirty = true;
+            ctx->save_requested = true;
+            ctx->save_tracker++;
+            ctx->pending_event_mask |= CFW_WOOT_EVT_LINKED_APP_CHANGED;
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
     case CFW_WOOT_CMD_EVENT_SUBSCRIPTION: {
+        /* Wootility / Background Service 事件訂閱（a0=event_id, a1=enable 0/1） */
+        uint8_t bit = (a0 < 8U) ? (uint8_t)(1U << a0) : 0xFFU;
+        if (a1 != 0U) {
+            ctx->event_sub_mask |= bit;
+        } else {
+            ctx->event_sub_mask &= (uint8_t)(~bit);
+        }
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
@@ -1881,29 +2093,27 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_KEYMAP_LAYER: {
         /* Wootility optionalProfile ($t): a0=profileIdx, a1=namespace, a2=layer(0..3) */
-        if (a1 != 0U || a2 >= 4U) {
+        cfw_user_profile_t *prof = select_user_profile_ns(ctx, a0, a1);
+        if (prof == NULL || a2 >= 4U) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
-        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
         uint8_t mat[6][14];
         memset(mat, 0, sizeof(mat));
-        if (prof != NULL) {
-            for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
-                uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
-                uint8_t c = CFW_BOARD_WOOTING_COL[k];
-                if (r < 6U && c < 14U) {
-                    uint8_t kc = 0U;
-                    if (a2 == 0U) {
-                        kc = hid_to_woot_key(prof->keymap.keys[k].base_keycode, false);
-                    } else if (a2 == 1U) {
-                        kc = hid_to_woot_key(prof->keymap.keys[k].fn_keycode, false);
-                    } else if (a2 == 2U) {
-                        kc = hid_to_woot_key(prof->keymap.keys[k].fn2_keycode, false);
-                    } else {
-                        kc = hid_to_woot_key(prof->keymap.keys[k].fn3_keycode, false);
-                    }
-                    mat[r][c] = kc;
+        for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+            uint8_t r = (uint8_t)(CFW_BOARD_WOOTING_ROW[k] + 1U);
+            uint8_t c = CFW_BOARD_WOOTING_COL[k];
+            if (r < 6U && c < 14U) {
+                uint8_t kc = 0U;
+                if (a2 == 0U) {
+                    kc = hid_to_woot_key(prof->keymap.keys[k].base_keycode, false);
+                } else if (a2 == 1U) {
+                    kc = hid_to_woot_key(prof->keymap.keys[k].fn_keycode, false);
+                } else if (a2 == 2U) {
+                    kc = hid_to_woot_key(prof->keymap.keys[k].fn2_keycode, false);
+                } else {
+                    kc = hid_to_woot_key(prof->keymap.keys[k].fn3_keycode, false);
                 }
+                mat[r][c] = kc;
             }
         }
         uint8_t pb[128];
@@ -1930,9 +2140,19 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_ACTIVATE_PROFILE_WOOT: {
-        if (ctx->config != NULL && a0 < CFW_MAX_PROFILES) {
-            ctx->config->active_profile = a0;
-            ctx->config_dirty = true;
+        if (ctx->config != NULL) {
+            if (a1 == 0U && a0 < CFW_MAX_PROFILES) {
+                ctx->config->active_profile = a0;
+                ctx->linked_profile_active = false;
+                ctx->config_dirty = true;
+                ctx->pending_event_mask |= CFW_WOOT_EVT_PROFILE_CHANGED;
+            } else if (a1 == 1U && a0 < ctx->config->linked_profile_count &&
+                       a0 < CFW_MAX_LINKED_PROFILES) {
+                ctx->linked_profile_active = true;
+                ctx->linked_profile_idx = a0;
+                ctx->linked_profile_ns = 1U;
+                ctx->pending_event_mask |= CFW_WOOT_EVT_PROFILE_CHANGED;
+            }
         }
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
@@ -1959,26 +2179,24 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_KB_PROFILE_BASE: {
-        if (a1 != 0U) {
+        uint8_t pslot = 0U;
+        cfw_user_profile_t *prof = resolve_profile_slot(ctx, a0, a1, &pslot);
+        if (prof == NULL) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
         /* profiles.KeyboardProfile { KBase base = 1; }
          * KBase: 1=actuation, 2=digital(1), 3=rt_en, 4=rt_sens, 5=tachyon_en,
          *        6=tick(1), 7=strict(0), 8=rt_rel, 9=tachyon_mode */
-        uint8_t pidx = normalize_prof_idx(ctx, a0);
-        uint16_t act_cmm = (ctx->global_act_cmm[pidx] > 0U) ? ctx->global_act_cmm[pidx] : 200U;
+        uint16_t act_cmm = (ctx->global_act_cmm[pslot] > 0U) ? ctx->global_act_cmm[pslot] : 200U;
         uint16_t rtp_cmm =
-            (ctx->global_rt_press_cmm[pidx] > 0U) ? ctx->global_rt_press_cmm[pidx] : 30U;
+            (ctx->global_rt_press_cmm[pslot] > 0U) ? ctx->global_rt_press_cmm[pslot] : 30U;
         uint16_t rtl_cmm =
-            (ctx->global_rt_release_cmm[pidx] > 0U) ? ctx->global_rt_release_cmm[pidx] : 30U;
-        uint32_t rt_en = ctx->global_rt_enable[pidx] ? 1U : 0U;
-        uint32_t strict_rt = ctx->global_cont_rt[pidx] ? 0U : 1U;
-        uint32_t dig_on =
-            (ctx->config != NULL && !ctx->config->profiles[pidx].digital_enabled) ? 0U : 1U;
-        uint32_t tach =
-            (ctx->config != NULL && ctx->config->profiles[pidx].tachyon_mode != 0U) ? 1U : 0U;
-        uint32_t tick_rate =
-            (ctx->config != NULL) ? (uint32_t)ctx->config->profiles[pidx].dks_tick_rate : 2U;
+            (ctx->global_rt_release_cmm[pslot] > 0U) ? ctx->global_rt_release_cmm[pslot] : 30U;
+        uint32_t rt_en = ctx->global_rt_enable[pslot] ? 1U : 0U;
+        uint32_t strict_rt = ctx->global_cont_rt[pslot] ? 0U : 1U;
+        uint32_t dig_on = prof->digital_enabled ? 1U : 0U;
+        uint32_t tach = (prof->tachyon_mode != 0U) ? 1U : 0U;
+        uint32_t tick_rate = (uint32_t)prof->dks_tick_rate;
         uint8_t kbase[48];
         size_t kpos = 0U;
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 1U, cmm_to_woot_raw(act_cmm));
@@ -1996,23 +2214,23 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_PER_KEY_ACTUATION: {
-        if (a1 != 0U) {
+        uint8_t pslot = 0U;
+        if (resolve_profile_slot(ctx, a0, a1, &pslot) == NULL) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
-        uint8_t pidx = normalize_prof_idx(ctx, a0);
         uint8_t pb[384];
-        size_t pos = pb_encode_actuation_profile(ctx, pidx, pb, sizeof(pb));
+        size_t pos = pb_encode_actuation_profile(ctx, pslot, pb, sizeof(pb));
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, (pos > 0U) ? pb : NULL, pos, resp, resp_cap,
                             resp_len);
     }
 
     case CFW_WOOT_CMD_GET_FULL_RT_PROFILE: {
-        if (a1 != 0U) {
+        uint8_t pslot = 0U;
+        if (resolve_profile_slot(ctx, a0, a1, &pslot) == NULL) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
-        uint8_t pidx = normalize_prof_idx(ctx, a0);
         uint8_t pb[384];
-        size_t pos = pb_encode_full_rt_profile(ctx, pidx, pb, sizeof(pb));
+        size_t pos = pb_encode_full_rt_profile(ctx, pslot, pb, sizeof(pb));
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, (pos > 0U) ? pb : NULL, pos, resp, resp_cap,
                             resp_len);
     }
@@ -2097,8 +2315,8 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_RGB_LAYER: {
         /* Wootility getRgbLayer: a0=profileIdx, a1=layer(1..3), a2=part(0/1), a3=namespace */
-        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
-        if (prof == NULL || a3 != 0U || a1 < 1U || a1 > 3U || !prof->rgb.layer_enabled[a1 - 1U]) {
+        cfw_user_profile_t *prof = select_user_profile_ns(ctx, a0, a3);
+        if (prof == NULL || a1 < 1U || a1 > 3U || !prof->rgb.layer_enabled[a1 - 1U]) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
         uint8_t start_row = (a2 == 0U) ? 0U : 3U;
@@ -2109,17 +2327,77 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
 
     case CFW_WOOT_CMD_GET_HEARTBEAT_STATUS: {
         /* profiles.Heartbeat: f1=currentProfileIndex, f2=isWootDevActive,
-         * f3=isRgbSleeping, f4=currentProfileNamespace(0) */
+         * f3=isRgbSleeping, f4=currentProfileNamespace */
         uint8_t hb[16];
         size_t hpos = 0U;
-        uint32_t cur_p = (ctx->config != NULL) ? (uint32_t)ctx->config->active_profile : 0U;
+        uint8_t cur_p = 0U;
+        uint8_t cur_ns = 0U;
+        get_effective_profile_id(ctx, &cur_p, &cur_ns);
         uint32_t wdev = (ctx->rgb_state != NULL && ctx->rgb_state->host_control_active) ? 1U : 0U;
         uint32_t sleep_flag = ctx->rgb_sleeping ? 1U : 0U;
-        hpos = pb_write_u32_field(hb, hpos, sizeof(hb), 1U, cur_p);
+        hpos = pb_write_u32_field(hb, hpos, sizeof(hb), 1U, (uint32_t)cur_p);
         hpos = pb_write_u32_field(hb, hpos, sizeof(hb), 2U, wdev);
         hpos = pb_write_u32_field(hb, hpos, sizeof(hb), 3U, sleep_flag);
-        hpos = pb_write_u32_field(hb, hpos, sizeof(hb), 4U, 0U);
+        hpos = pb_write_u32_field(hb, hpos, sizeof(hb), 4U, (uint32_t)cur_ns);
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, hb, hpos, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_SET_LINKED_PROFILE: {
+        /* Wooting Background Service set_linked_profile (0x54):
+         * a0=0xFF && a1=0xFF -> 取消臨時 Linked 覆寫，還原原本手動選擇之 Default Profile；
+         * 否則 a0=profileIdx, a1=namespace(0=Default, 1=Linked) -> 臨時切換至目標 Profile */
+        if (a0 == 0xFFU && a1 == 0xFFU) {
+            if (ctx->linked_profile_active) {
+                ctx->linked_profile_active = false;
+                ctx->pending_event_mask |= CFW_WOOT_EVT_PROFILE_CHANGED;
+            }
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        if (resolve_profile_slot(ctx, a0, a1, NULL) == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        ctx->linked_profile_active = true;
+        ctx->linked_profile_idx = a0;
+        ctx->linked_profile_ns = a1;
+        ctx->pending_event_mask |= CFW_WOOT_EVT_PROFILE_CHANGED;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_LINKED_PROFILE_ID: {
+        if (ctx->linked_profile_active &&
+            resolve_profile_slot(ctx, ctx->linked_profile_idx, ctx->linked_profile_ns, NULL) !=
+                NULL) {
+            const uint8_t id[2] = {ctx->linked_profile_idx, ctx->linked_profile_ns};
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, id, sizeof(id), resp, resp_cap,
+                                resp_len);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_LINKED_APP_COUNT: {
+        /* a0=profileIdx, a1=namespace (1=Linked) */
+        uint8_t cnt = 0U;
+        if (ctx->config != NULL && a1 == 1U && a0 < ctx->config->linked_profile_count &&
+            a0 < CFW_MAX_LINKED_PROFILES) {
+            cnt = ctx->config->linked_apps[a0].count;
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &cnt, 1U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_LINKED_APP_PROFILES: {
+        /* a0=profileIdx, a1=namespace (1=Linked), a2=appIdx */
+        if (ctx->config != NULL && a1 == 1U && a0 < ctx->config->linked_profile_count &&
+            a0 < CFW_MAX_LINKED_PROFILES && a2 < ctx->config->linked_apps[a0].count &&
+            a2 < CFW_MAX_LINKED_APPS_PER_PROFILE) {
+            uint8_t len = ctx->config->linked_apps[a0].lengths[a2];
+            if (len > CFW_LINKED_APP_PB_MAX) {
+                len = CFW_LINKED_APP_PB_MAX;
+            }
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS,
+                                (len > 0U) ? ctx->config->linked_apps[a0].entries[a2] : NULL, len,
+                                resp, resp_cap, resp_len);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
     case CFW_WOOT_CMD_GET_LEGACY_RT_PROFILE:
@@ -2129,10 +2407,8 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     case CFW_WOOT_CMD_GET_LEDBAR_COLORS:
     case CFW_WOOT_CMD_GET_LEDBAR_META:
     case CFW_WOOT_CMD_GET_GLOBAL_LEDBAR_META:
-    case CFW_WOOT_CMD_INIT_STATUS_79:
-    case CFW_WOOT_CMD_GET_LINKED_PROFILE_ID:
-    case CFW_WOOT_CMD_GET_LINKED_APP_PROFILES: {
-        /* 合法空回傳（Protobuf3 預設或無客製化項目 / 無連結設定檔） */
+    case CFW_WOOT_CMD_INIT_STATUS_79: {
+        /* 合法空回傳（Protobuf3 預設或無客製化項目） */
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
     }
 
@@ -2180,14 +2456,17 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_PROFILE_COUNT: {
-        /* a0=namespace：Default(0) 回 4 組 Profile；Linked(1) 回 0 組 */
-        uint8_t cnt = (a0 == 0U) ? CFW_MAX_PROFILES : 0U;
+        /* a0=namespace：Default(0) 回 4 組 Profile；Linked(1) 回已建立 Linked Profile 數 */
+        uint8_t cnt = 0U;
+        if (a0 == 0U) {
+            cnt = CFW_MAX_PROFILES;
+        } else if (a0 == 1U && ctx->config != NULL) {
+            cnt = ctx->config->linked_profile_count;
+            if (cnt > CFW_MAX_LINKED_PROFILES) {
+                cnt = CFW_MAX_LINKED_PROFILES;
+            }
+        }
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &cnt, 1U, resp, resp_cap, resp_len);
-    }
-
-    case CFW_WOOT_CMD_GET_LINKED_APP_COUNT: {
-        const uint8_t zero = 0U;
-        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &zero, 1U, resp, resp_cap, resp_len);
     }
 
     case CFW_WOOT_CMD_GET_HS: {
@@ -2251,15 +2530,15 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_PROFILE_METADATA: {
-        if (a1 != 0U) {
+        cfw_user_profile_t *prof = select_user_profile_ns(ctx, a0, a1);
+        if (prof == NULL) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
         }
-        cfw_user_profile_t *prof = select_user_profile(ctx, a0);
-        if (prof != NULL && prof->meta_len > 0U && prof->meta_len <= CFW_PROFILE_META_MAX) {
+        if (prof->meta_len > 0U && prof->meta_len <= CFW_PROFILE_META_MAX) {
             return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, prof->meta_pb, prof->meta_len, resp,
                                 resp_cap, resp_len);
         }
-        uint8_t idx = (a0 < CFW_MAX_PROFILES) ? a0 : 0U;
+        uint8_t idx = (a0 < 9U) ? a0 : 0U;
         uint8_t name[9] = {'P', 'r', 'o', 'f', 'i', 'l', 'e', ' ', (uint8_t)('1' + idx)};
         uint8_t pb[16];
         size_t pos = pb_write_bytes_field(pb, 0U, sizeof(pb), 1U, name, sizeof(name));
@@ -2775,8 +3054,8 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
     bool save_bit = ((flags & 0x01U) != 0U);
     uint8_t prof_idx = (uint8_t)((flags >> 1) & 0x1FU);
     uint8_t prof_ns = (uint8_t)((flags >> 6) & 0x03U);
-    cfw_user_profile_t *prof =
-        (prof_ns == 0U && prof_idx < CFW_MAX_PROFILES) ? select_user_profile(ctx, prof_idx) : NULL;
+    uint8_t prof_slot = 0U;
+    cfw_user_profile_t *prof = resolve_profile_slot(ctx, prof_idx, prof_ns, &prof_slot);
 
     if (ctx->cmd_log_count < CFW_WOOT_CMD_LOG_CAP) {
         ctx->cmd_log[ctx->cmd_log_count++] =
@@ -2833,7 +3112,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
 
     case 0x11U: { /* Output 0x11: profiles.KeyboardProfile { KBase base = 1; } 寫入 */
         if (prof != NULL) {
-            uint8_t pidx = normalize_prof_idx(ctx, prof_idx);
+            uint8_t pidx = prof_slot;
             const uint8_t *kbuf = body;
             size_t klen = (size_t)body_len;
             /* 若外層為 KeyboardProfile (tag 0x0A = field 1 length-delimited)，自動解包進入 KBase */
@@ -3268,8 +3547,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
 
     case 0x15U: { /* Output 0x15: setActuationProfile (profiles.KeyMMPropertyProfile) */
         if (prof != NULL) {
-            uint8_t pidx = normalize_prof_idx(ctx, prof_idx);
-            pb_decode_actuation_profile(ctx, pidx, body, body_len);
+            pb_decode_actuation_profile(ctx, prof_slot, body, body_len);
             ctx->config_dirty = true;
             if (save_bit) {
                 ctx->save_requested = true;
@@ -3293,8 +3571,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
 
     case 0x1DU: { /* Output 0x1D: setFullRapidTriggerProfile (profiles.RapidTriggerProfile) */
         if (prof != NULL) {
-            uint8_t pidx = normalize_prof_idx(ctx, prof_idx);
-            pb_decode_full_rt_profile(ctx, pidx, body, body_len);
+            pb_decode_full_rt_profile(ctx, prof_slot, body, body_len);
             ctx->config_dirty = true;
             if (save_bit) {
                 ctx->save_requested = true;
@@ -3669,7 +3946,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
 
     case 0x19U: { /* Output 0x19: setRapidTriggerProfile (Legacy 每鍵布林 RT 覆寫相容) */
         if (prof != NULL) {
-            uint8_t pidx = normalize_prof_idx(ctx, prof_idx);
+            uint8_t pidx = prof_slot;
             uint64_t rt_mask = 0ULL;
             size_t pos = 0U;
             while (pos < (size_t)body_len) {
@@ -3739,8 +4016,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             uint8_t layer = (uint8_t)((hdr >> 5) & 0x07U);
             uint8_t l_ns =
                 (pkt_len >= (4U + 6U * 14U * 2U + 2U)) ? pkt[4U + 6U * 14U * 2U + 1U] : 0U;
-            cfw_user_profile_t *lprof =
-                (l_ns == 0U && p_idx < CFW_MAX_PROFILES) ? select_user_profile(ctx, p_idx) : NULL;
+            cfw_user_profile_t *lprof = resolve_profile_slot(ctx, p_idx, l_ns, NULL);
             if (lprof != NULL && layer >= 1U && layer <= 3U) {
                 uint8_t lidx = (uint8_t)(layer - 1U);
                 lprof->rgb.layer_enabled[lidx] = enabled;
@@ -3821,11 +4097,15 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             }
             ctx->config->switch_type = (uint8_t)(base_sw & 0xFFU);
             uint16_t base_travel = switch_type_to_travel_cmm(base_sw, base_spacer);
-            for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
+            for (uint8_t p = 0U; p < CFW_TOTAL_PROFILES; ++p) {
+                cfw_user_profile_t *tp = profile_by_slot(ctx->config, p);
+                if (tp == NULL) {
+                    continue;
+                }
                 for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
-                    ctx->config->profiles[p].hall[k].full_travel_cmm = base_travel;
-                    if (ctx->config->profiles[p].hall[k].actuation_cmm > base_travel) {
-                        apply_key_actuation(&ctx->config->profiles[p].hall[k], base_travel);
+                    tp->hall[k].full_travel_cmm = base_travel;
+                    if (tp->hall[k].actuation_cmm > base_travel) {
+                        apply_key_actuation(&tp->hall[k], base_travel);
                     }
                 }
             }
@@ -3929,12 +4209,14 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                             uint16_t grp_travel = switch_type_to_travel_cmm(grp_sw, grp_spacer);
                             for (uint8_t i = 0U; i < grp_cnt; ++i) {
                                 uint8_t k = grp_keys[i];
-                                for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
-                                    ctx->config->profiles[p].hall[k].full_travel_cmm = grp_travel;
-                                    if (ctx->config->profiles[p].hall[k].actuation_cmm >
-                                        grp_travel) {
-                                        apply_key_actuation(&ctx->config->profiles[p].hall[k],
-                                                            grp_travel);
+                                for (uint8_t p = 0U; p < CFW_TOTAL_PROFILES; ++p) {
+                                    cfw_user_profile_t *tp = profile_by_slot(ctx->config, p);
+                                    if (tp == NULL) {
+                                        continue;
+                                    }
+                                    tp->hall[k].full_travel_cmm = grp_travel;
+                                    if (tp->hall[k].actuation_cmm > grp_travel) {
+                                        apply_key_actuation(&tp->hall[k], grp_travel);
                                     }
                                 }
                             }
@@ -3951,6 +4233,44 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             ctx->config_dirty = true;
             if (save_bit) {
                 ctx->save_requested = true;
+            }
+        }
+        return CFW_WOOT_OK;
+    }
+
+    case 0x2CU: { /* Output 0x2C: setLinkedAppProfiles (profileExtended: flags[3], appIdx[4],
+                   * additional[5..6], len16[7..8], pb[9..]) */
+        if (ctx->config != NULL && prof_ns == 1U && prof_idx < ctx->config->linked_profile_count &&
+            prof_idx < CFW_MAX_LINKED_PROFILES && pkt_len >= 9U) {
+            uint8_t app_idx = pkt[4];
+            uint16_t app_len = read_u16_le(&pkt[7]);
+            const uint8_t *app_pb = &pkt[9];
+            if ((size_t)app_len > (pkt_len - 9U)) {
+                app_len = (uint16_t)(pkt_len - 9U);
+            }
+            if (app_idx < CFW_MAX_LINKED_APPS_PER_PROFILE) {
+                cfw_linked_app_list_t *list = &ctx->config->linked_apps[prof_idx];
+                if (app_len == 0U) {
+                    /* Wootility 由高至低傳入空陣列以刪除多餘的 Linked App 條目 */
+                    list->lengths[app_idx] = 0U;
+                    if (app_idx < list->count) {
+                        list->count = app_idx;
+                    }
+                } else {
+                    size_t copy_n = (app_len <= CFW_LINKED_APP_PB_MAX) ? (size_t)app_len
+                                                                       : CFW_LINKED_APP_PB_MAX;
+                    memcpy(list->entries[app_idx], app_pb, copy_n);
+                    list->lengths[app_idx] = (uint8_t)copy_n;
+                    if ((uint8_t)(app_idx + 1U) > list->count) {
+                        list->count = (uint8_t)(app_idx + 1U);
+                    }
+                }
+                ctx->config_dirty = true;
+                ctx->pending_event_mask |= CFW_WOOT_EVT_LINKED_APP_CHANGED;
+                if (save_bit) {
+                    ctx->save_requested = true;
+                    ctx->save_tracker++;
+                }
             }
         }
         return CFW_WOOT_OK;

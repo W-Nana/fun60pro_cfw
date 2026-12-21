@@ -6,6 +6,8 @@
 _Static_assert(sizeof(cfw_config_blob_t) <=
                    (CFW_STORAGE_CAL_PROTECT_START - CFW_MEM_CONFIG_SECTOR_ADDR),
                "cfw_config_blob_t exceeds protected Flash budget before 0x08032000");
+_Static_assert((offsetof(cfw_config_blob_t, linked_profile_count) % 4U) == 0U,
+               "v6->v7 migration prefix must stay 4-byte aligned");
 
 uint32_t cfw_crc32(const uint8_t *data, size_t len) {
     if (data == NULL) {
@@ -48,6 +50,53 @@ bool cfw_storage_range_is_safe(uint32_t addr, size_t len) {
     return true;
 }
 
+void cfw_user_profile_load_defaults(cfw_user_profile_t *prof, uint32_t profile_index,
+                                    bool is_linked) {
+    if (prof == NULL) {
+        return;
+    }
+    memset(prof, 0, sizeof(*prof));
+    for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        cfw_hall_config_default(&prof->hall[k]);
+    }
+    cfw_hall_curves_load_defaults(prof->curves);
+    cfw_keymap_profile_load_default(&prof->keymap);
+    cfw_rgb_profile_default(&prof->rgb);
+    prof->gamepad.main_curve = prof->curves[CFW_CURVE_LINEAR];
+    prof->gamepad.override_keyboard = false;
+    prof->digital_enabled = true;
+    prof->tachyon_mode = 0U;
+    prof->dks_tick_rate = 2U; /* Wootility 預設 Tick30 (34 ms) */
+
+    if (is_linked) {
+        uint8_t meta_def[10] = {
+            0x0AU, 0x08U, 'L', 'i', 'n', 'k', 'e', 'd', ' ', (uint8_t)('1' + (profile_index % 9U)),
+        };
+        memcpy(prof->meta_pb, meta_def, sizeof(meta_def));
+        prof->meta_len = (uint8_t)sizeof(meta_def);
+        return;
+    }
+
+    /* 預設 ProfileMetadata：field 1 = "Profile 1".."Profile 4" */
+    uint8_t meta_def[11] = {
+        0x0AU, 0x09U, 'P', 'r', 'o', 'f', 'i', 'l', 'e', ' ', (uint8_t)('1' + (profile_index % 9U)),
+    };
+    memcpy(prof->meta_pb, meta_def, sizeof(meta_def));
+    prof->meta_len = (uint8_t)sizeof(meta_def);
+    /* Profile 2（index 1）預載經典類比手把映射（WASD=左搖桿、Space=Btn1、LShift=LT） */
+    if (profile_index == 1U) {
+        prof->gamepad.override_keyboard = true;
+        prof->gamepad.map[16] = 0x85U; /* W -> LS_Up / Y1 */
+        prof->gamepad.map[30] = 0x86U; /* S -> LS_Down / Y2 */
+        prof->gamepad.map[29] = 0x87U; /* A -> LS_Left / X1 */
+        prof->gamepad.map[31] = 0x88U; /* D -> LS_Right / X2 */
+        prof->gamepad.map[56] = 0x78U; /* Space -> Button1_0 / A */
+        prof->gamepad.map[41] = 0x8FU; /* LShift -> LeftTrigger / Throttle */
+        prof->gamepad.map[15] = 0x82U; /* Q -> LB / Button2_2 */
+        prof->gamepad.map[17] = 0x83U; /* E -> RB / Button2_3 */
+    }
+}
+
 void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
     if (cfg == NULL) {
         return;
@@ -77,36 +126,11 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
     cfg->sensor_cfg_len = (uint8_t)sizeof(k_default_sc);
 
     for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
-        for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
-            cfw_hall_config_default(&cfg->profiles[p].hall[k]);
-        }
-        cfw_hall_curves_load_defaults(cfg->profiles[p].curves);
-        cfw_keymap_profile_load_default(&cfg->profiles[p].keymap);
-        cfw_rgb_profile_default(&cfg->profiles[p].rgb);
-        memset(&cfg->profiles[p].gamepad, 0, sizeof(cfg->profiles[p].gamepad));
-        cfg->profiles[p].gamepad.main_curve = cfg->profiles[p].curves[CFW_CURVE_LINEAR];
-        cfg->profiles[p].gamepad.override_keyboard = false;
-        cfg->profiles[p].digital_enabled = true;
-        cfg->profiles[p].tachyon_mode = 0U;
-        cfg->profiles[p].dks_tick_rate = 2U; /* Wootility 預設 Tick30 (34 ms) */
-        /* 預設 ProfileMetadata：field 1 = "Profile 1".."Profile 4" */
-        uint8_t meta_def[11] = {
-            0x0AU, 0x09U, 'P', 'r', 'o', 'f', 'i', 'l', 'e', ' ', (uint8_t)('1' + p),
-        };
-        memcpy(cfg->profiles[p].meta_pb, meta_def, sizeof(meta_def));
-        cfg->profiles[p].meta_len = (uint8_t)sizeof(meta_def);
-        /* Profile 2（index 1）預載經典類比手把映射（WASD=左搖桿、Space=Btn1、LShift=LT） */
-        if (p == 1U) {
-            cfg->profiles[p].gamepad.override_keyboard = true;
-            cfg->profiles[p].gamepad.map[16] = 0x85U; /* W -> LS_Up / Y1 */
-            cfg->profiles[p].gamepad.map[30] = 0x86U; /* S -> LS_Down / Y2 */
-            cfg->profiles[p].gamepad.map[29] = 0x87U; /* A -> LS_Left / X1 */
-            cfg->profiles[p].gamepad.map[31] = 0x88U; /* D -> LS_Right / X2 */
-            cfg->profiles[p].gamepad.map[56] = 0x78U; /* Space -> Button1_0 / A */
-            cfg->profiles[p].gamepad.map[41] = 0x8FU; /* LShift -> LeftTrigger / Throttle */
-            cfg->profiles[p].gamepad.map[15] = 0x82U; /* Q -> LB / Button2_2 */
-            cfg->profiles[p].gamepad.map[17] = 0x83U; /* E -> RB / Button2_3 */
-        }
+        cfw_user_profile_load_defaults(&cfg->profiles[p], p, false);
+    }
+    cfg->linked_profile_count = 0U;
+    for (uint32_t p = 0U; p < CFW_MAX_LINKED_PROFILES; ++p) {
+        cfw_user_profile_load_defaults(&cfg->linked_profiles[p], p, true);
     }
 
     size_t body_len = offsetof(cfw_config_blob_t, crc32);
@@ -124,14 +148,47 @@ cfw_storage_status_t cfw_storage_load(const cfw_flash_ops_t *ops, uint32_t base_
         return CFW_STORAGE_ERR_IO;
     }
 
+    /* 支援 v6 -> v7 無損自動遷移：保留使用者既有 4 組 Default Profile 與全域設定 */
+    if (out_cfg->magic == CFW_STORAGE_MAGIC &&
+        out_cfg->schema_version == CFW_STORAGE_SCHEMA_VERSION_V6 &&
+        out_cfg->active_profile < CFW_MAX_PROFILES) {
+        size_t v6_body_len = offsetof(cfw_config_blob_t, linked_profile_count);
+        uint32_t stored_v6_crc = 0UL;
+        memcpy(&stored_v6_crc, (const uint8_t *)out_cfg + v6_body_len, sizeof(stored_v6_crc));
+        if (stored_v6_crc == cfw_crc32((const uint8_t *)out_cfg, v6_body_len)) {
+            out_cfg->schema_version = CFW_STORAGE_SCHEMA_VERSION;
+            out_cfg->linked_profile_count = 0U;
+            memset(out_cfg->linked_reserved, 0, sizeof(out_cfg->linked_reserved));
+            memset(out_cfg->linked_apps, 0, sizeof(out_cfg->linked_apps));
+            for (uint32_t p = 0U; p < CFW_MAX_LINKED_PROFILES; ++p) {
+                cfw_user_profile_load_defaults(&out_cfg->linked_profiles[p], p, true);
+            }
+            size_t body_len = offsetof(cfw_config_blob_t, crc32);
+            out_cfg->crc32 = cfw_crc32((const uint8_t *)out_cfg, body_len);
+            return CFW_STORAGE_OK;
+        }
+    }
+
     size_t body_len = offsetof(cfw_config_blob_t, crc32);
     uint32_t expected_crc = cfw_crc32((const uint8_t *)out_cfg, body_len);
 
     if (out_cfg->magic != CFW_STORAGE_MAGIC ||
         out_cfg->schema_version != CFW_STORAGE_SCHEMA_VERSION ||
-        out_cfg->active_profile >= CFW_MAX_PROFILES || out_cfg->crc32 != expected_crc) {
+        out_cfg->active_profile >= CFW_MAX_PROFILES ||
+        out_cfg->linked_profile_count > CFW_MAX_LINKED_PROFILES || out_cfg->crc32 != expected_crc) {
         cfw_config_load_defaults(out_cfg);
         return CFW_STORAGE_LOADED_DEFAULTS;
+    }
+
+    for (uint32_t p = 0U; p < CFW_MAX_LINKED_PROFILES; ++p) {
+        if (out_cfg->linked_apps[p].count > CFW_MAX_LINKED_APPS_PER_PROFILE) {
+            out_cfg->linked_apps[p].count = CFW_MAX_LINKED_APPS_PER_PROFILE;
+        }
+        for (uint32_t a = 0U; a < CFW_MAX_LINKED_APPS_PER_PROFILE; ++a) {
+            if (out_cfg->linked_apps[p].lengths[a] > CFW_LINKED_APP_PB_MAX) {
+                out_cfg->linked_apps[p].lengths[a] = CFW_LINKED_APP_PB_MAX;
+            }
+        }
     }
 
     return CFW_STORAGE_OK;

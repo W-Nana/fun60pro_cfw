@@ -98,9 +98,49 @@ static void test_storage_save_load_and_corruption_fallback(void) {
     CFW_ASSERT_EQ_UINT(0U, loaded.active_profile);
 }
 
+static void test_storage_v6_to_v7_migration(void) {
+    mock_flash_t flash;
+    memset(flash.mem, 0xFF, sizeof(flash.mem));
+    flash.erase_count = 0U;
+
+    const cfw_flash_ops_t ops = {
+        .read = mock_read,
+        .erase_sector = mock_erase,
+        .write_words = mock_write_words,
+        .user_ctx = &flash,
+    };
+
+    /* 建構一份合法的 v6 設定檔映像（CRC32 緊接於 profiles[CFW_MAX_PROFILES] 之後） */
+    cfw_config_blob_t legacy;
+    cfw_config_load_defaults(&legacy);
+    legacy.schema_version = CFW_STORAGE_SCHEMA_VERSION_V6;
+    legacy.active_profile = 1U;
+    legacy.profiles[0].hall[16].actuation_cmm = 20U;
+    legacy.profiles[0].hall[16].rapid_trigger_enable = true;
+    legacy.profiles[1].rgb.brightness = 77U;
+    legacy.rgb_off_mins = 1U;
+
+    size_t v6_body_len = offsetof(cfw_config_blob_t, linked_profile_count);
+    uint32_t v6_crc = cfw_crc32((const uint8_t *)&legacy, v6_body_len);
+    memcpy(flash.mem, &legacy, v6_body_len);
+    memcpy(&flash.mem[v6_body_len], &v6_crc, sizeof(v6_crc));
+
+    cfw_config_blob_t migrated;
+    memset(&migrated, 0, sizeof(migrated));
+    CFW_ASSERT_EQ_INT(CFW_STORAGE_OK, cfw_storage_load(&ops, MOCK_FLASH_BASE, &migrated));
+    CFW_ASSERT_EQ_UINT(CFW_STORAGE_SCHEMA_VERSION, migrated.schema_version);
+    CFW_ASSERT_EQ_UINT(1U, migrated.active_profile);
+    CFW_ASSERT_EQ_UINT(20U, migrated.profiles[0].hall[16].actuation_cmm);
+    CFW_ASSERT_TRUE(migrated.profiles[0].hall[16].rapid_trigger_enable);
+    CFW_ASSERT_EQ_UINT(77U, migrated.profiles[1].rgb.brightness);
+    CFW_ASSERT_EQ_UINT(1U, migrated.rgb_off_mins);
+    CFW_ASSERT_EQ_UINT(0U, migrated.linked_profile_count);
+}
+
 int main(void) {
     printf("執行 Flash 持久化與 CRC32 單元測試...\n");
     CFW_RUN_TEST(test_storage_safety_boundaries);
     CFW_RUN_TEST(test_storage_save_load_and_corruption_fallback);
+    CFW_RUN_TEST(test_storage_v6_to_v7_migration);
     CFW_TEST_SUMMARY();
 }

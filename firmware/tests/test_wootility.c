@@ -1078,6 +1078,164 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_TRUE(resp[7] > 0U);
 }
 
+static void test_woot_linked_profiles_and_events(void) {
+    cfw_config_blob_t cfg;
+    cfw_config_load_defaults(&cfg);
+    cfg.active_profile = 2U; /* 手動使用 Default Profile 2 */
+    cfw_keymap_runtime_t km_rt;
+    cfw_keymap_runtime_init(&km_rt);
+    cfw_rgb_state_t rgb;
+    cfw_rgb_state_init(&rgb);
+
+    cfw_woot_ctx_t ctx;
+    cfw_woot_init(&ctx, CFW_USB_VID, CFW_USB_PID, &cfg, &km_rt, &rgb);
+
+    uint8_t resp[256];
+    size_t resp_len = 0U;
+
+    /* 1. 初始 Linked Profile 數應為 0，Default 應為 4 */
+    const uint8_t get_cnt_linked[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 62U, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_packet(&ctx, get_cnt_linked, sizeof(get_cnt_linked), resp,
+                                             sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, resp[7]);
+
+    /* 2. 開啟 Event Subscription (cmd=76, event=0, enable=1) */
+    const uint8_t sub_ev[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 76U, 0U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, sub_ev, sizeof(sub_ev), resp,
+                                                          sizeof(resp), &resp_len));
+
+    /* 3. 建立 Linked Profile 0 (cmd=64, idx=0, ns=1) 並驗證觸發 LinkedAppChangedEvent */
+    const uint8_t create_lp0[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 64U, 0U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, create_lp0, sizeof(create_lp0),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_EQ_UINT(1U, cfg.linked_profile_count);
+
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_packet(&ctx, get_cnt_linked, sizeof(get_cnt_linked), resp,
+                                             sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, resp[7]);
+
+    uint8_t ev_pkt[64];
+    size_t ev_len = 0U;
+    CFW_ASSERT_TRUE(cfw_woot_pop_event_packet(&ctx, ev_pkt, sizeof(ev_pkt), &ev_len));
+    CFW_ASSERT_EQ_UINT(33U, ev_len);
+    CFW_ASSERT_EQ_UINT(1U, ev_pkt[0]);
+    CFW_ASSERT_EQ_UINT(0xEEU, ev_pkt[1]);
+    CFW_ASSERT_EQ_UINT(2U, ev_pkt[2]);
+    CFW_ASSERT_EQ_UINT(0x22U, ev_pkt[4]); /* field 4: LinkedAppChangedEvent */
+    CFW_ASSERT_EQ_UINT(0x00U, ev_pkt[5]);
+
+    /* 4. 寫入 Linked Profile 0 的 Tachyon Mode (OUT 0x11, ns=1) 不影響 Default Profile 0 */
+    const uint8_t out_lp0_tach[] = {1U,
+                                    CFW_WOOT_MAGIC_0,
+                                    CFW_WOOT_MAGIC_1,
+                                    0x11U,
+                                    (uint8_t)(0x01U | (1U << 6)),
+                                    0x04U,
+                                    0x00U,
+                                    0x0AU,
+                                    0x02U,
+                                    0x28U,
+                                    0x01U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_lp0_tach, sizeof(out_lp0_tach), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, cfg.profiles[0].tachyon_mode);
+    CFW_ASSERT_EQ_UINT(1U, cfg.linked_profiles[0].tachyon_mode);
+
+    /* 5. 透過 OUT 0x2C (profileExtended) 寫入 osu!.exe LinkedAppProfile 到 Linked Profile 0 */
+    const uint8_t osu_pb[] = {0x0AU, 0x04U, 'o', 's', 'u', '!', 0x12U, 0x0AU, 0x0AU,
+                              0x08U, 'o',   's', 'u', '!', '.', 'e',   'x',   'e'};
+    uint8_t out_link_app[10U + sizeof(osu_pb)];
+    out_link_app[0] = 1U;
+    out_link_app[1] = CFW_WOOT_MAGIC_0;
+    out_link_app[2] = CFW_WOOT_MAGIC_1;
+    out_link_app[3] = 0x2CU;
+    out_link_app[4] = (uint8_t)(0x01U | (1U << 6)); /* save=1, idx=0, ns=1 */
+    out_link_app[5] = 0U;                           /* appIdx=0 */
+    out_link_app[6] = 0U;                           /* additional_lo */
+    out_link_app[7] = 0U;                           /* additional_hi */
+    out_link_app[8] = (uint8_t)sizeof(osu_pb);
+    out_link_app[9] = 0U;
+    memcpy(&out_link_app[10], osu_pb, sizeof(osu_pb));
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_link_app, sizeof(out_link_app), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(cfw_woot_pop_event_packet(&ctx, ev_pkt, sizeof(ev_pkt), &ev_len));
+    CFW_ASSERT_EQ_UINT(0x22U, ev_pkt[4]);
+
+    /* 驗證 cmd=86 (getLinkedAppCount) 與 cmd=87 (getLinkedAppProfiles) 完整讀回 */
+    const uint8_t get_app_cnt[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 86U, 0U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_app_cnt, sizeof(get_app_cnt),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, resp[7]);
+
+    const uint8_t get_app0[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 87U, 0U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_app0, sizeof(get_app0), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT((uint32_t)sizeof(osu_pb), resp[5]);
+    CFW_ASSERT_EQ_INT(0, memcmp(&resp[7], osu_pb, sizeof(osu_pb)));
+
+    /* 6. 背景服務切換至 Linked Profile 0 (cmd=84, idx=0, ns=1) */
+    const uint8_t set_lp0[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 84U, 0U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, set_lp0, sizeof(set_lp0), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+
+    /* 確認生效 Profile 為 Linked 0，但手動 Default active_profile 仍維持 2 */
+    uint8_t eff_slot = 0U;
+    const cfw_user_profile_t *eff = cfw_woot_get_effective_profile(&ctx, &eff_slot);
+    CFW_ASSERT_TRUE(eff == &cfg.linked_profiles[0]);
+    CFW_ASSERT_EQ_UINT(CFW_MAX_PROFILES, eff_slot);
+    CFW_ASSERT_EQ_UINT(2U, cfg.active_profile);
+
+    /* 確認 cmd=85 (getLinkedProfileId) 回傳 [0, 1] 且 Heartbeat 回傳 namespace=1 */
+    const uint8_t get_lpid[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 85U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_lpid, sizeof(get_lpid), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(2U, resp[5]);
+    CFW_ASSERT_EQ_UINT(0U, resp[7]);
+    CFW_ASSERT_EQ_UINT(1U, resp[8]);
+
+    const uint8_t hb_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 73U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, hb_req, sizeof(hb_req), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, resp[8]);  /* f1: idx=0 */
+    CFW_ASSERT_EQ_UINT(1U, resp[14]); /* f4: ns=1 (Linked) */
+
+    /* 確認彈出 ProfileChangedEvent */
+    CFW_ASSERT_TRUE(cfw_woot_pop_event_packet(&ctx, ev_pkt, sizeof(ev_pkt), &ev_len));
+    CFW_ASSERT_EQ_UINT(0x0AU, ev_pkt[4]); /* field 1: ProfileChangedEvent */
+
+    /* 7. 切出 osu!.exe：背景服務發送 cmd=84 (0xFF, 0xFF) 應立刻還原 Default Profile 2 */
+    const uint8_t clear_lp[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 84U, 0xFFU, 0xFFU, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, clear_lp, sizeof(clear_lp), resp,
+                                                          sizeof(resp), &resp_len));
+    eff = cfw_woot_get_effective_profile(&ctx, &eff_slot);
+    CFW_ASSERT_TRUE(eff == &cfg.profiles[2]);
+    CFW_ASSERT_EQ_UINT(2U, eff_slot);
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_lpid, sizeof(get_lpid), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, resp[5]);
+
+    /* 8. 透過 OUT 0x2C 空長度刪除 App 條目，再透過 cmd=63 刪除 Linked Profile 0 */
+    const uint8_t del_app0[10] = {
+        1U, CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0x2CU, (uint8_t)(0x01U | (1U << 6)), 0U, 0U, 0U, 0U,
+        0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, del_app0, sizeof(del_app0),
+                                                                 resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_app_cnt, sizeof(get_app_cnt),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, resp[7]);
+
+    const uint8_t del_lp0[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 63U, 0U, 1U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, del_lp0, sizeof(del_lp0), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, cfg.linked_profile_count);
+}
+
 int main(void) {
     printf("執行 Wootility 60HE (v2) 協定與 USB 描述子核心單元測試...\n");
     CFW_RUN_TEST(test_woot_handshake_serial_and_update_mode);
@@ -1085,5 +1243,6 @@ int main(void) {
     CFW_RUN_TEST(test_woot_usb_descriptors_integrity);
     CFW_RUN_TEST(test_woot_rejects_invalid_and_unsupported);
     CFW_RUN_TEST(test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf);
+    CFW_RUN_TEST(test_woot_linked_profiles_and_events);
     CFW_TEST_SUMMARY();
 }

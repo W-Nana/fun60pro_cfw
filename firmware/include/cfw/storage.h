@@ -23,11 +23,17 @@ extern "C" {
  */
 
 #define CFW_STORAGE_MAGIC 0x43303646UL /* "F60C" */
+#define CFW_STORAGE_SCHEMA_VERSION_V6 6U
 #define CFW_STORAGE_SCHEMA_VERSION                                                                 \
-    6U /* v6: 全層 AKC、SOCD 壓底雙鍵、DKS TickRate、混軸、Debounce 與 Heartbeat */
+    7U /* v7: 新增 App-Linked Profiles (namespace=1) 與每組 Linked Apps 持久化，支援 v6 無損遷移 */
 #define CFW_STORAGE_SECTOR_SIZE 2048U
 #define CFW_STORAGE_CAL_PROTECT_START 0x08032000UL
 #define CFW_STORAGE_CAL_PROTECT_END 0x08033800UL
+
+#define CFW_MAX_LINKED_PROFILES 6U
+#define CFW_TOTAL_PROFILES (CFW_MAX_PROFILES + CFW_MAX_LINKED_PROFILES)
+#define CFW_MAX_LINKED_APPS_PER_PROFILE 4U
+#define CFW_LINKED_APP_PB_MAX 160U
 
 typedef struct {
     int (*read)(uint32_t addr, uint8_t *buf, size_t len, void *user_ctx);
@@ -64,6 +70,13 @@ typedef struct {
     uint8_t meta_pb[CFW_PROFILE_META_MAX]; /* ProfileMetadata Protobuf（名稱/圖示/顏色） */
 } cfw_user_profile_t;
 
+/* 單組 Linked Profile 綁定的應用程式篩選器清單（profiles.LinkedAppProfile raw Protobuf） */
+typedef struct {
+    uint8_t count;
+    uint8_t lengths[CFW_MAX_LINKED_APPS_PER_PROFILE];
+    uint8_t entries[CFW_MAX_LINKED_APPS_PER_PROFILE][CFW_LINKED_APP_PB_MAX];
+} cfw_linked_app_list_t;
+
 typedef struct {
     uint32_t magic;
     uint16_t schema_version;
@@ -84,6 +97,11 @@ typedef struct {
     uint8_t sensor_cfg_len;
     uint8_t sensor_cfg_pb[CFW_SENSOR_CFG_MAX];
     cfw_user_profile_t profiles[CFW_MAX_PROFILES];
+    /* v7 新增欄位必須緊接於 profiles 之後且維持 4-byte 對齊，以支援 v6 無損自動遷移 */
+    uint8_t linked_profile_count;
+    uint8_t linked_reserved[3];
+    cfw_user_profile_t linked_profiles[CFW_MAX_LINKED_PROFILES];
+    cfw_linked_app_list_t linked_apps[CFW_MAX_LINKED_PROFILES];
     uint32_t crc32;
 } cfw_config_blob_t;
 
@@ -100,6 +118,10 @@ uint32_t cfw_crc32(const uint8_t *data, size_t len);
 
 /* 檢查目標位址與長度是否違反硬體保護紅線（Bootloader / 出廠校準區） */
 bool cfw_storage_range_is_safe(uint32_t addr, size_t len);
+
+/* 將單組使用者設定檔初始化為板級安全預設值（供 Default 與新建 Linked Profile 共用） */
+void cfw_user_profile_load_defaults(cfw_user_profile_t *prof, uint32_t profile_index,
+                                    bool is_linked);
 
 /* 將設定檔初始化為板級安全預設值（含 8000 Hz 與 60HE v2 預設類比曲線） */
 void cfw_config_load_defaults(cfw_config_blob_t *cfg);
