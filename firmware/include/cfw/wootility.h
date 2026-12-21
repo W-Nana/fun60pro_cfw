@@ -173,6 +173,7 @@ typedef struct {
     uint16_t global_rt_press_cmm[CFW_MAX_PROFILES];
     uint16_t global_rt_release_cmm[CFW_MAX_PROFILES];
     bool global_rt_enable[CFW_MAX_PROFILES];
+    bool global_cont_rt[CFW_MAX_PROFILES];
     uint64_t per_key_act_mask[CFW_MAX_PROFILES];
     uint64_t per_key_rt_mask[CFW_MAX_PROFILES];
     bool config_dirty;

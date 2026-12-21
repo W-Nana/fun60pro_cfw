@@ -533,6 +533,63 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
                                                           sizeof(big_resp), &resp_len));
     CFW_ASSERT_TRUE(big_resp[5] > 10U);
 
+    /* 驗證 61 鍵全鍵不同觸發點 & 全鍵 RT 透過 packed varint 編碼絕不截斷且可完整來回解碼 */
+    for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        cfg.profiles[0].hall[k].actuation_cmm = (uint16_t)(40U + (k % 10U) * 10U);
+        cfg.profiles[0].hall[k].rapid_trigger_enable = true;
+        cfg.profiles[0].hall[k].rt_press_cmm = 25U;
+        cfg.profiles[0].hall[k].rt_release_cmm = 30U;
+        cfg.profiles[0].hall[k].continuous_rt = true;
+    }
+    ctx.global_act_cmm[0] = 200U;
+    ctx.global_rt_enable[0] = false;
+    uint8_t full_resp[512];
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_act, sizeof(get_act), full_resp,
+                                                          sizeof(full_resp), &resp_len));
+    uint16_t act_plen = (uint16_t)(full_resp[5] | ((uint16_t)full_resp[6] << 8));
+    CFW_ASSERT_TRUE(act_plen > 200U && act_plen <= 360U);
+
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_rt, sizeof(get_rt), full_resp,
+                                                          sizeof(full_resp), &resp_len));
+    uint16_t rt_plen = (uint16_t)(full_resp[5] | ((uint16_t)full_resp[6] << 8));
+    CFW_ASSERT_TRUE(rt_plen > 80U && rt_plen <= 140U);
+
+    /* 驗證全鍵跟隨全域 RT 時，cmd=61 回傳空覆寫（0 bytes）且 OUT 0x11 field 7 同步 Continuous RT */
+    const uint8_t out_kbase_cont[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x11U,
+        0x01U,
+        0x0EU,
+        0x00U,
+        0x0AU,
+        0x0CU,
+        0x18U,
+        0x01U, /* enableRapidTrigger = 1 */
+        0x20U,
+        0xE6U,
+        0x8CU,
+        0x01U, /* 0.40 mm */
+        0x38U,
+        0x00U, /* strict = 0 => Continuous RT ON */
+        0x08U,
+        0xE6U,
+        0x8CU,
+        0x01U, /* actuation = 0.40 mm */
+    };
+    ctx.per_key_act_mask[0] = 0ULL;
+    ctx.per_key_rt_mask[0] = 0ULL;
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_kbase_cont, sizeof(out_kbase_cont),
+                                                    resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(40U, cfg.profiles[0].hall[16].actuation_cmm);
+    CFW_ASSERT_TRUE(cfg.profiles[0].hall[16].rapid_trigger_enable);
+    CFW_ASSERT_TRUE(cfg.profiles[0].hall[16].continuous_rt);
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_rt, sizeof(get_rt), full_resp,
+                                                          sizeof(full_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, full_resp[5]);
+
     /* GetCmdLog (0xB3) 應穩定回傳 <= 63 bytes 且不溢位 */
     const uint8_t log_req[7] = {
         CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_CMD_LOG, 1U, 0U, 0U, 0U};

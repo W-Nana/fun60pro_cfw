@@ -299,10 +299,12 @@ static void sync_profile_global_cache(cfw_woot_ctx_t *ctx) {
         uint16_t base_rtp = prof->hall[0].rt_press_cmm;
         uint16_t base_rtl = prof->hall[0].rt_release_cmm;
         bool base_rt_en = prof->hall[0].rapid_trigger_enable;
+        bool base_cont = prof->hall[0].continuous_rt;
         ctx->global_act_cmm[p] = base_act;
         ctx->global_rt_press_cmm[p] = base_rtp;
         ctx->global_rt_release_cmm[p] = base_rtl;
         ctx->global_rt_enable[p] = base_rt_en;
+        ctx->global_cont_rt[p] = base_cont;
         uint64_t act_mask = 0ULL;
         uint64_t rt_mask = 0ULL;
         for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
@@ -311,7 +313,8 @@ static void sync_profile_global_cache(cfw_woot_ctx_t *ctx) {
             }
             if (prof->hall[k].rapid_trigger_enable != base_rt_en ||
                 prof->hall[k].rt_press_cmm != base_rtp ||
-                prof->hall[k].rt_release_cmm != base_rtl || prof->hall[k].continuous_rt) {
+                prof->hall[k].rt_release_cmm != base_rtl ||
+                prof->hall[k].continuous_rt != base_cont) {
                 rt_mask |= (1ULL << k);
             }
         }
@@ -329,8 +332,9 @@ static size_t pb_encode_actuation_profile(const cfw_woot_ctx_t *ctx, uint8_t pro
     }
     const cfw_user_profile_t *prof = &ctx->config->profiles[prof_idx];
     uint16_t base_act = ctx->global_act_cmm[prof_idx];
-    uint8_t entries_pb[320];
-    size_t epos = 0U;
+    /* 以 packed varint 編碼（61 鍵最壞 305 B），避免 61 鍵全覆寫時超出緩衝區截斷 */
+    uint8_t packed[320];
+    size_t ppos = 0U;
     uint32_t diff_cnt = 0U;
     for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
         if (prof->hall[k].actuation_cmm == base_act) {
@@ -338,12 +342,17 @@ static size_t pb_encode_actuation_profile(const cfw_woot_ctx_t *ctx, uint8_t pro
         }
         uint32_t raw = cmm_to_woot_raw(prof->hall[k].actuation_cmm) & 0xFFFFU;
         uint32_t entry = (raw << 16) | (key_to_woot_key_index(k) & 0xFFU);
-        epos = pb_write_u32_field(entries_pb, epos, sizeof(entries_pb), 1U, entry);
+        if (ppos + 5U > sizeof(packed)) {
+            break;
+        }
+        ppos = pb_write_varint(packed, ppos, sizeof(packed), entry);
         diff_cnt++;
     }
     if (diff_cnt == 0U) {
         return 0U;
     }
+    uint8_t entries_pb[336];
+    size_t epos = pb_write_bytes_field(entries_pb, 0U, sizeof(entries_pb), 1U, packed, ppos);
     /* KeyMMPropertyProfile: field 4 = partialEncoded */
     return pb_write_bytes_field(dst, 0U, cap, 4U, entries_pb, epos);
 }
@@ -520,6 +529,19 @@ static void pb_decode_actuation_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, c
 
 /* ---- 每鍵 Rapid Trigger（cmd=61 / OUT 0x1D）Protobuf 雙向編解碼 ---- */
 
+static bool hall_rt_matches_global(const cfw_woot_ctx_t *ctx, uint8_t prof_idx,
+                                   const cfw_hall_config_t *h) {
+    if (h->rapid_trigger_enable != ctx->global_rt_enable[prof_idx]) {
+        return false;
+    }
+    if (!h->rapid_trigger_enable) {
+        return true;
+    }
+    return (h->rt_press_cmm == ctx->global_rt_press_cmm[prof_idx]) &&
+           (h->rt_release_cmm == ctx->global_rt_release_cmm[prof_idx]) &&
+           (h->continuous_rt == ctx->global_cont_rt[prof_idx]);
+}
+
 static size_t pb_encode_full_rt_profile(const cfw_woot_ctx_t *ctx, uint8_t prof_idx, uint8_t *dst,
                                         size_t cap) {
     if (ctx == NULL || ctx->config == NULL || prof_idx >= CFW_MAX_PROFILES) {
@@ -534,36 +556,53 @@ static size_t pb_encode_full_rt_profile(const cfw_woot_ctx_t *ctx, uint8_t prof_
             continue;
         }
         const cfw_hall_config_t *h = &prof->hall[k];
-        if (!h->rapid_trigger_enable) {
+        /* 與全域 KBase RT 完全一致的按鍵不需要放進 per-key 覆寫（對齊 Wootility 原廠行為） */
+        if (hall_rt_matches_global(ctx, prof_idx, h)) {
             continue;
         }
-        /* 將具有相同 RT 參數（press/release/continuous）的按鍵合併至同一個 group 節省空間 */
-        uint8_t grp_pb[120];
-        size_t gpos = 0U;
+        /* 以 packed varint 打包相同參數的按鍵（61 鍵最多僅 84 B，絕不截斷） */
+        uint8_t keys_pb[128];
+        size_t kpos = 0U;
         for (uint8_t j = k; j < CFW_MATRIX_KEY_COUNT; ++j) {
             if ((visited & (1ULL << j)) != 0ULL) {
                 continue;
             }
             const cfw_hall_config_t *hj = &prof->hall[j];
-            if (hj->rapid_trigger_enable && hj->rt_press_cmm == h->rt_press_cmm &&
-                hj->rt_release_cmm == h->rt_release_cmm && hj->continuous_rt == h->continuous_rt) {
+            if (hall_rt_matches_global(ctx, prof_idx, hj)) {
+                continue;
+            }
+            bool same = (hj->rapid_trigger_enable == h->rapid_trigger_enable);
+            if (same && h->rapid_trigger_enable) {
+                same = (hj->rt_press_cmm == h->rt_press_cmm) &&
+                       (hj->rt_release_cmm == h->rt_release_cmm) &&
+                       (hj->continuous_rt == h->continuous_rt);
+            }
+            if (same && kpos + 2U <= sizeof(keys_pb)) {
                 visited |= (1ULL << j);
-                gpos =
-                    pb_write_u32_field(grp_pb, gpos, sizeof(grp_pb), 1U, key_to_woot_key_index(j));
+                kpos = pb_write_varint(keys_pb, kpos, sizeof(keys_pb), key_to_woot_key_index(j));
             }
         }
-        uint8_t cfg_pb[24];
-        size_t cpos = 0U;
-        cpos =
-            pb_write_u32_field(cfg_pb, cpos, sizeof(cfg_pb), 1U, cmm_to_woot_raw(h->rt_press_cmm));
-        if (h->rt_release_cmm != h->rt_press_cmm) {
-            cpos = pb_write_u32_field(cfg_pb, cpos, sizeof(cfg_pb), 2U,
-                                      cmm_to_woot_raw(h->rt_release_cmm));
+        if (kpos == 0U) {
+            continue;
         }
-        if (h->continuous_rt) {
-            cpos = pb_write_u32_field(cfg_pb, cpos, sizeof(cfg_pb), 3U, 1U);
+        uint8_t grp_pb[180];
+        size_t gpos = pb_write_bytes_field(grp_pb, 0U, sizeof(grp_pb), 1U, keys_pb, kpos);
+        if (h->rapid_trigger_enable) {
+            uint8_t cfg_pb[24];
+            size_t cpos = 0U;
+            cpos = pb_write_u32_field(cfg_pb, cpos, sizeof(cfg_pb), 1U,
+                                      cmm_to_woot_raw(h->rt_press_cmm));
+            if (h->rt_release_cmm != h->rt_press_cmm) {
+                cpos = pb_write_u32_field(cfg_pb, cpos, sizeof(cfg_pb), 2U,
+                                          cmm_to_woot_raw(h->rt_release_cmm));
+            }
+            if (h->continuous_rt) {
+                cpos = pb_write_u32_field(cfg_pb, cpos, sizeof(cfg_pb), 3U, 1U);
+            }
+            gpos = pb_write_bytes_field(grp_pb, gpos, sizeof(grp_pb), 2U, cfg_pb, cpos);
+        } else {
+            gpos = pb_write_u32_field(grp_pb, gpos, sizeof(grp_pb), 3U, 0U);
         }
-        gpos = pb_write_bytes_field(grp_pb, gpos, sizeof(grp_pb), 2U, cfg_pb, cpos);
         if (pos + gpos + 4U > cap) {
             break;
         }
@@ -578,10 +617,10 @@ static void pb_decode_full_rt_profile(cfw_woot_ctx_t *ctx, uint8_t prof_idx, con
         return;
     }
     cfw_user_profile_t *prof = &ctx->config->profiles[prof_idx];
-    /* 先還原所有鍵為未啟用 RT（或跟隨全域基準），再套用每組 group */
+    /* 先還原所有鍵為跟隨全域基準，再套用本次每鍵覆寫 group */
     for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
-        prof->hall[k].rapid_trigger_enable = false;
-        prof->hall[k].continuous_rt = false;
+        prof->hall[k].rapid_trigger_enable = ctx->global_rt_enable[prof_idx];
+        prof->hall[k].continuous_rt = ctx->global_cont_rt[prof_idx];
         prof->hall[k].rt_press_cmm = ctx->global_rt_press_cmm[prof_idx];
         prof->hall[k].rt_release_cmm = ctx->global_rt_release_cmm[prof_idx];
     }
@@ -1611,6 +1650,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         uint16_t rtl_cmm =
             (ctx->global_rt_release_cmm[pidx] > 0U) ? ctx->global_rt_release_cmm[pidx] : 30U;
         uint32_t rt_en = ctx->global_rt_enable[pidx] ? 1U : 0U;
+        uint32_t strict_rt = ctx->global_cont_rt[pidx] ? 0U : 1U;
         uint32_t tach = (ctx->config != NULL && ctx->config->tachyon_mode != 0U) ? 1U : 0U;
         uint8_t kbase[48];
         size_t kpos = 0U;
@@ -1620,7 +1660,7 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 4U, cmm_to_woot_raw(rtp_cmm));
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 5U, tach);
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 6U, 1U);
-        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 7U, 0U);
+        kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 7U, strict_rt);
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 8U, cmm_to_woot_raw(rtl_cmm));
         kpos = pb_write_u32_field(kbase, kpos, sizeof(kbase), 9U, tach);
         uint8_t pb[56];
@@ -2322,6 +2362,7 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
             bool got_rt_en = false;
             bool got_rtp = false;
             bool got_rtl = false;
+            bool got_cont = false;
             size_t pos = 0U;
             while (pos < klen) {
                 uint32_t tag = 0U;
@@ -2349,6 +2390,10 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                         if (ctx->config != NULL) {
                             ctx->config->tachyon_mode = (val != 0U) ? 1U : 0U;
                         }
+                    } else if (fnum == 7U) {
+                        /* rapidTriggerStrictActuationRange: 0=Continuous RT 開啟, 1=關閉 */
+                        ctx->global_cont_rt[pidx] = (val == 0U);
+                        got_cont = true;
                     } else if (fnum == 8U) {
                         ctx->global_rt_release_cmm[pidx] = woot_raw_to_cmm(val);
                         got_rtl = true;
@@ -2376,6 +2421,9 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                     }
                     if (got_rtl) {
                         prof->hall[k].rt_release_cmm = ctx->global_rt_release_cmm[pidx];
+                    }
+                    if (got_cont) {
+                        prof->hall[k].continuous_rt = ctx->global_cont_rt[pidx];
                     }
                 }
             }
