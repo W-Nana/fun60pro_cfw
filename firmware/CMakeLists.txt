@@ -20,6 +20,7 @@ if(CFW_BUILD_HOST_TESTS OR CFW_BUILD_FIRMWARE)
         src/core/keymap.c
         src/core/rgb.c
         src/core/storage.c
+        src/core/usb_desc.c
         src/core/wootility.c
     )
 

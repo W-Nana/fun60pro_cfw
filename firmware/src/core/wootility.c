@@ -1,17 +1,86 @@
 #include "cfw/wootility.h"
 
 #include "cfw/board_config.h"
+#include "cfw/board_tables.h"
 #include "cfw/version.h"
 
 #include <string.h>
 
-void cfw_woot_init(cfw_woot_ctx_t *ctx, uint16_t vid, uint16_t pid) {
+/* Wootility 通道支援的 6 種 Input/Output Report 大小（不含 1-byte Report ID） */
+static const uint16_t k_report_sizes[6] = {32U, 62U, 254U, 510U, 1022U, 2046U};
+
+static cfw_woot_status_t encode_reply(uint8_t cmd, cfw_woot_wire_status_t status,
+                                      const uint8_t *payload, size_t payload_len, uint8_t *resp,
+                                      size_t resp_cap, size_t *resp_len) {
+    size_t frame_len = CFW_WOOT_REPLY_HDR_LEN + payload_len;
+    uint8_t report_id = 0U;
+    size_t report_payload_size = 0U;
+
+    for (uint8_t i = 0U; i < 6U; ++i) {
+        if (frame_len <= (size_t)k_report_sizes[i]) {
+            report_id = (uint8_t)(i + 1U);
+            report_payload_size = (size_t)k_report_sizes[i];
+            break;
+        }
+    }
+    if (report_id == 0U || (1U + report_payload_size) > resp_cap) {
+        return CFW_WOOT_ERR_BUF_TOO_SMALL;
+    }
+
+    memset(resp, 0, 1U + report_payload_size);
+    resp[0] = report_id;
+    resp[1] = CFW_WOOT_MAGIC_0;
+    resp[2] = CFW_WOOT_MAGIC_1;
+    resp[3] = cmd;
+    resp[4] = (uint8_t)status;
+    resp[5] = (uint8_t)(payload_len & 0xFFU);
+    resp[6] = (uint8_t)((payload_len >> 8) & 0xFFU);
+    if (payload != NULL && payload_len > 0U) {
+        memcpy(&resp[7], payload, payload_len);
+    }
+
+    *resp_len = 1U + report_payload_size;
+    return CFW_WOOT_OK;
+}
+
+static cfw_user_profile_t *active_user_profile(cfw_woot_ctx_t *ctx) {
+    if (ctx == NULL || ctx->config == NULL) {
+        return NULL;
+    }
+    uint8_t p = ctx->config->active_profile;
+    if (p >= CFW_MAX_PROFILES) {
+        p = 0U;
+    }
+    return &ctx->config->profiles[p];
+}
+
+void cfw_woot_init(cfw_woot_ctx_t *ctx, uint16_t vid, uint16_t pid, cfw_config_blob_t *config,
+                   cfw_keymap_runtime_t *keymap_rt, cfw_rgb_state_t *rgb_state) {
     if (ctx == NULL) {
         return;
     }
-    ctx->active_profile = 0U;
+    memset(ctx, 0, sizeof(*ctx));
     ctx->vid = vid;
     ctx->pid = pid;
+    ctx->config = config;
+    ctx->keymap_rt = keymap_rt;
+    ctx->rgb_state = rgb_state;
+}
+
+void cfw_woot_set_mcu_uid(cfw_woot_ctx_t *ctx, const uint8_t uid[12]) {
+    if (ctx == NULL || uid == NULL) {
+        return;
+    }
+    memcpy(ctx->mcu_uid, uid, 12U);
+}
+
+uint8_t cfw_woot_matrix_to_key(uint8_t row, uint8_t col) {
+    for (uint8_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
+        if (CFW_BOARD_WOOTING_ROW[i] == row && CFW_BOARD_WOOTING_COL[i] == col) {
+            return i;
+        }
+    }
+    return CFW_INVALID_INDEX;
 }
 
 cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req, size_t req_len,
@@ -19,41 +88,320 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     if (ctx == NULL || req == NULL || resp == NULL || resp_len == NULL) {
         return CFW_WOOT_ERR_INVALID_ARG;
     }
-
     *resp_len = 0U;
 
-    if (req_len < 3U) {
-        return CFW_WOOT_ERR_SHORT_PACKET;
+    /* 容許主機傳入帶前導 Feature Report ID (0x01) 或無前導 ID 的原始封包 */
+    const uint8_t *pkt = req;
+    size_t pkt_len = req_len;
+    if (pkt_len >= 4U && pkt[0] == CFW_WOOT_FEATURE_REPORT_ID && pkt[1] == CFW_WOOT_MAGIC_0 &&
+        pkt[2] == CFW_WOOT_MAGIC_1) {
+        pkt = &req[1];
+        pkt_len = req_len - 1U;
     }
 
-    if (req[0] != CFW_WOOT_MAGIC_0 || req[1] != CFW_WOOT_MAGIC_1) {
+    if (pkt_len < 3U) {
+        return CFW_WOOT_ERR_SHORT_PACKET;
+    }
+    if (pkt[0] != CFW_WOOT_MAGIC_0 || pkt[1] != CFW_WOOT_MAGIC_1) {
         return CFW_WOOT_ERR_BAD_MAGIC;
     }
 
-    if (resp_cap < 8U) {
-        return CFW_WOOT_ERR_INVALID_ARG;
+    ctx->host_confirmed_alive = true;
+
+    uint8_t cmd = pkt[2];
+    uint8_t a0 = (pkt_len > 3U) ? pkt[3] : 0U;
+    uint8_t a1 = (pkt_len > 4U) ? pkt[4] : 0U;
+    uint8_t a2 = (pkt_len > 5U) ? pkt[5] : 0U;
+    uint8_t a3 = (pkt_len > 6U) ? pkt[6] : 0U;
+    const uint8_t *ext = (pkt_len > 7U) ? &pkt[7] : NULL;
+    size_t ext_len = (pkt_len > 7U) ? (pkt_len - 7U) : 0U;
+
+    switch (cmd) {
+    case CFW_WOOT_CMD_PING: {
+        uint8_t inv = (uint8_t)(~a0);
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &inv, 1U, resp, resp_cap, resp_len);
     }
 
-    memset(resp, 0, resp_cap);
-    resp[0] = CFW_WOOT_MAGIC_0;
-    resp[1] = CFW_WOOT_MAGIC_1;
-    resp[2] = req[2];
+    case CFW_WOOT_CMD_GET_VERSION: {
+        /* 回報相容 Wooting 60HE+ v2.10.0（附加專案版本識別於後） */
+        const uint8_t ver[3] = {2U, 10U, 0U};
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, ver, sizeof(ver), resp, resp_cap, resp_len);
+    }
 
-    switch (req[2]) {
-    case CFW_WOOT_CMD_PING:
-        resp[3] = 0x01U;
-        *resp_len = 8U;
-        return CFW_WOOT_OK;
+    case CFW_WOOT_CMD_ENTER_UPDATE_MODE: {
+        ctx->enter_bootloader_requested = true;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
 
-    case CFW_WOOT_CMD_GET_VERSION:
-        resp[3] = (uint8_t)CFW_VERSION_MAJOR;
-        resp[4] = (uint8_t)CFW_VERSION_MINOR;
-        resp[5] = (uint8_t)CFW_VERSION_PATCH;
-        resp[6] = (uint8_t)CFW_MATRIX_KEY_COUNT;
-        *resp_len = 8U;
-        return CFW_WOOT_OK;
+    case CFW_WOOT_CMD_GET_SERIAL: {
+        if (a0 == 0U) {
+            /* Legacy 10-byte serial */
+            const uint8_t legacy[10] = {24U, 1U, 0U, 1U, 0U, 1U, 0x06U, 0U, 0U, 0U};
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, legacy, sizeof(legacy), resp, resp_cap,
+                                resp_len);
+        }
+        if (a0 == 1U) {
+            /* 12-byte MCU Unique ID */
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, ctx->mcu_uid, 12U, resp, resp_cap,
+                                resp_len);
+        }
+        if (a0 == 2U) {
+            const char *s = CFW_USB_SERIAL_DEFAULT;
+            size_t slen = strlen(s);
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, (const uint8_t *)s, slen, resp,
+                                resp_cap, resp_len);
+        }
+        if (a0 == 3U) {
+            /* Flash IDs（AT32 內嵌 Flash，佔位 10 bytes） */
+            const uint8_t fids[10] = {0x41U, 0x32U, 0x04U, 0x05U, 0U, 0U, 0U, 0U, 0U, 0U};
+            return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, fids, sizeof(fids), resp, resp_cap,
+                                resp_len);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_DEVICE_SETTINGS: {
+        /* 7-byte Wooting 60HE+ 裝置設定：NoGamepad(2), ANSI(0), NKRO/6KRO, ReadUnprotected(0x11) */
+        uint8_t flags = (uint8_t)(2U << 1); /* NoGamepad mode */
+        if (ctx->config != NULL && ctx->config->usb_nkro_enable == 0U) {
+            flags |= (uint8_t)(1U << 4); /* 6KRO Boot mode */
+        }
+        const uint8_t settings[7] = {
+            flags, 0x00U, /* Layout: ANSI */
+            0x11U,        /* Read unprotected */
+            0x00U, 0x00U, 0x00U, 0x00U,
+        };
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, settings, sizeof(settings), resp, resp_cap,
+                            resp_len);
+    }
+
+    case CFW_WOOT_CMD_DISABLE_KEY_REPORTS:
+        if (ctx->keymap_rt != NULL) {
+            ctx->keymap_rt->reports_disabled = true;
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+
+    case CFW_WOOT_CMD_ENABLE_KEY_REPORTS:
+        if (ctx->keymap_rt != NULL) {
+            ctx->keymap_rt->reports_disabled = false;
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+
+    case CFW_WOOT_CMD_SET_KEY_COLOR: {
+        uint8_t key_idx = cfw_woot_matrix_to_key(a0, a1);
+        if (key_idx == CFW_INVALID_INDEX) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        if (ctx->rgb_state != NULL) {
+            uint16_t rgb565 = (uint16_t)((uint16_t)a2 | ((uint16_t)a3 << 8));
+            cfw_rgb_host_set_key(ctx->rgb_state, key_idx, cfw_rgb_from_rgb565(rgb565));
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_RESET_KEY_COLOR: {
+        uint8_t key_idx = cfw_woot_matrix_to_key(a0, a1);
+        if (key_idx != CFW_INVALID_INDEX && ctx->rgb_state != NULL) {
+            cfw_rgb_host_reset_key(ctx->rgb_state, key_idx);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_LEAVE_HOST_CONTROL:
+        if (ctx->rgb_state != NULL) {
+            cfw_rgb_host_leave(ctx->rgb_state);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+
+    case CFW_WOOT_CMD_ENTER_HOST_CONTROL:
+        if (ctx->rgb_state != NULL) {
+            cfw_rgb_host_enter(ctx->rgb_state);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+
+    case CFW_WOOT_CMD_START_GAMEPAD_DETECTION:
+    case CFW_WOOT_CMD_STOP_GAMEPAD_DETECTION:
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+
+    case CFW_WOOT_CMD_GET_ACTIVE_PROFILE: {
+        uint8_t prof = (ctx->config != NULL) ? ctx->config->active_profile : 0U;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &prof, 1U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_ACTIVATE_PROFILE: {
+        if (ctx->config == NULL || a0 >= CFW_MAX_PROFILES) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        ctx->config->active_profile = a0;
+        ctx->config_dirty = true;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &a0, 1U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_SAVE_CONFIG: {
+        ctx->save_requested = true;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_KEY_HALL: {
+        cfw_user_profile_t *prof = active_user_profile(ctx);
+        if (prof == NULL || a0 >= CFW_MATRIX_KEY_COUNT) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        const cfw_hall_config_t *h = &prof->hall[a0];
+        uint8_t flags =
+            (uint8_t)((h->rapid_trigger_enable ? 1U : 0U) | (h->continuous_rt ? 2U : 0U));
+        uint8_t out[13];
+        out[0] = a0;
+        out[1] = (uint8_t)(h->actuation_cmm & 0xFFU);
+        out[2] = (uint8_t)((h->actuation_cmm >> 8) & 0xFFU);
+        out[3] = (uint8_t)(h->release_cmm & 0xFFU);
+        out[4] = (uint8_t)((h->release_cmm >> 8) & 0xFFU);
+        out[5] = (uint8_t)(h->rt_press_cmm & 0xFFU);
+        out[6] = (uint8_t)((h->rt_press_cmm >> 8) & 0xFFU);
+        out[7] = (uint8_t)(h->rt_release_cmm & 0xFFU);
+        out[8] = (uint8_t)((h->rt_release_cmm >> 8) & 0xFFU);
+        out[9] = (uint8_t)(h->top_deadzone_cmm & 0xFFU);
+        out[10] = (uint8_t)(h->bottom_deadzone_cmm & 0xFFU);
+        out[11] = flags;
+        out[12] = (uint8_t)CFW_VERSION_PATCH;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_SET_KEY_HALL: {
+        /* 參數：a0=key_idx, a1=flags(bit0=RT,bit1=CRT), a2..a3=actuation_cmm(u16 LE),
+         * 若附帶 ext[0..7]: rt_press(u16), rt_release(u16), release(u16), top_dz(u8), btm_dz(u8) */
+        cfw_user_profile_t *prof = active_user_profile(ctx);
+        if (prof == NULL || a0 >= CFW_MATRIX_KEY_COUNT) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        cfw_hall_config_t *h = &prof->hall[a0];
+        uint16_t act = (uint16_t)((uint16_t)a2 | ((uint16_t)a3 << 8));
+        if (act >= 10U && act <= h->full_travel_cmm) {
+            h->actuation_cmm = act;
+        }
+        h->rapid_trigger_enable = ((a1 & 0x01U) != 0U);
+        h->continuous_rt = ((a1 & 0x02U) != 0U);
+        if (ext != NULL && ext_len >= 8U) {
+            uint16_t rtp = (uint16_t)((uint16_t)ext[0] | ((uint16_t)ext[1] << 8));
+            uint16_t rtl = (uint16_t)((uint16_t)ext[2] | ((uint16_t)ext[3] << 8));
+            uint16_t rel = (uint16_t)((uint16_t)ext[4] | ((uint16_t)ext[5] << 8));
+            if (rtp >= 5U && rtp <= h->full_travel_cmm) {
+                h->rt_press_cmm = rtp;
+            }
+            if (rtl >= 5U && rtl <= h->full_travel_cmm) {
+                h->rt_release_cmm = rtl;
+            }
+            if (rel <= h->full_travel_cmm) {
+                h->release_cmm = rel;
+            }
+            h->top_deadzone_cmm = ext[6];
+            h->bottom_deadzone_cmm = ext[7];
+        }
+        ctx->config_dirty = true;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &a0, 1U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_KEY_BINDING: {
+        cfw_user_profile_t *prof = active_user_profile(ctx);
+        if (prof == NULL || a0 >= CFW_MATRIX_KEY_COUNT) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        const cfw_key_binding_t *b = &prof->keymap.keys[a0];
+        uint8_t out[7] = {
+            a0,
+            b->base_keycode,
+            b->fn_keycode,
+            b->hold_keycode,
+            (uint8_t)b->mode,
+            (uint8_t)(b->hold_delay_ms & 0xFFU),
+            (uint8_t)((b->hold_delay_ms >> 8) & 0xFFU),
+        };
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_SET_KEY_BINDING: {
+        cfw_user_profile_t *prof = active_user_profile(ctx);
+        if (prof == NULL || a0 >= CFW_MATRIX_KEY_COUNT) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        cfw_key_binding_t *b = &prof->keymap.keys[a0];
+        b->base_keycode = a1;
+        b->fn_keycode = a2;
+        b->mode = (cfw_key_mode_t)a3;
+        if (ext != NULL && ext_len >= 3U) {
+            b->hold_keycode = ext[0];
+            b->hold_delay_ms = (uint16_t)((uint16_t)ext[1] | ((uint16_t)ext[2] << 8));
+        }
+        ctx->config_dirty = true;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &a0, 1U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_SET_RGB_PROFILE: {
+        cfw_user_profile_t *prof = active_user_profile(ctx);
+        if (prof == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        prof->rgb.effect = (cfw_rgb_effect_t)a0;
+        prof->rgb.brightness = a1;
+        prof->rgb.speed = (a2 == 0U) ? 1U : a2;
+        if (ext != NULL && ext_len >= 3U) {
+            prof->rgb.primary_color.r = ext[0];
+            prof->rgb.primary_color.g = ext[1];
+            prof->rgb.primary_color.b = ext[2];
+        }
+        ctx->config_dirty = true;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, NULL, 0U, resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_SET_SOCD_PAIR: {
+        cfw_user_profile_t *prof = active_user_profile(ctx);
+        if (prof == NULL || a0 >= CFW_MAX_SOCD_PAIRS || a1 >= CFW_MATRIX_KEY_COUNT ||
+            a2 >= CFW_MATRIX_KEY_COUNT) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        prof->keymap.socd_pairs[a0].key_a = a1;
+        prof->keymap.socd_pairs[a0].key_b = a2;
+        prof->keymap.socd_pairs[a0].mode = (cfw_socd_mode_t)a3;
+        if (a0 >= prof->keymap.socd_pair_count) {
+            prof->keymap.socd_pair_count = (uint8_t)(a0 + 1U);
+        }
+        ctx->config_dirty = true;
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, &a0, 1U, resp, resp_cap, resp_len);
+    }
 
     default:
-        return CFW_WOOT_ERR_UNSUPPORTED_CMD;
+        if (cmd >= CFW_WOOT_FIRST_CURRENT_CMD && cmd < CFW_WOOT_COMMAND_COUNT) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_UNSUPPORTED, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_UNKNOWN, NULL, 0U, resp, resp_cap, resp_len);
     }
+}
+
+size_t cfw_woot_build_analog_report(const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
+                                    uint8_t out_report[CFW_WOOT_ANALOG_REPORT_SIZE]) {
+    if (out_report == NULL) {
+        return 0U;
+    }
+    memset(out_report, 0, CFW_WOOT_ANALOG_REPORT_SIZE);
+    if (states == NULL) {
+        return 0U;
+    }
+
+    /* Wooting Analog SDK 報表：每筆 3 bytes [0x00, row<<4 | col, depth_u8]，最多 21 鍵 */
+    size_t pos = 0U;
+    for (uint8_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
+        if (states[i].analog_u8 == 0U) {
+            continue;
+        }
+        if (pos + 3U > CFW_WOOT_ANALOG_REPORT_SIZE) {
+            break;
+        }
+        uint8_t row = CFW_BOARD_WOOTING_ROW[i] & 0x0FU;
+        uint8_t col = CFW_BOARD_WOOTING_COL[i] & 0x0FU;
+        out_report[pos] = 0x00U;
+        out_report[pos + 1U] = (uint8_t)((row << 4) | col);
+        out_report[pos + 2U] = states[i].analog_u8;
+        pos += 3U;
+    }
+    return pos;
 }

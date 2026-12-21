@@ -1,0 +1,479 @@
+#include "cfw/usb_desc.h"
+
+#include "cfw/board_config.h"
+
+/* 1. IF0 Placeholder HID Report Descriptor（Usage Page 0xFF00，8-byte Input） */
+static const uint8_t g_report_desc_placeholder[] = {
+    0x06U, 0x00U, 0xFFU, /* Usage Page (Vendor 0xFF00) */
+    0x09U, 0x01U,        /* Usage (0x01) */
+    0xA1U, 0x01U,        /* Collection (Application) */
+    0x09U, 0x02U,        /*   Usage (0x02) */
+    0x15U, 0x00U,        /*   Logical Minimum (0) */
+    0x26U, 0xFFU, 0x00U, /*   Logical Maximum (255) */
+    0x75U, 0x08U,        /*   Report Size (8) */
+    0x95U, 0x08U,        /*   Report Count (8) */
+    0x81U, 0x02U,        /*   Input (Data, Var, Abs) */
+    0xC0U,               /* End Collection */
+};
+
+/* 2. IF1 Keyboard NKRO HID Report Descriptor（1B Modifiers + 27B Bitmap = 28 bytes） */
+static const uint8_t g_report_desc_keyboard[] = {
+    0x05U,
+    0x01U, /* Usage Page (Generic Desktop) */
+    0x09U,
+    0x06U, /* Usage (Keyboard) */
+    0xA1U,
+    0x01U, /* Collection (Application) */
+    /* Modifiers (8 bits) */
+    0x05U,
+    0x07U, /*   Usage Page (Keyboard/Keypad) */
+    0x19U,
+    0xE0U, /*   Usage Minimum (Left Control) */
+    0x29U,
+    0xE7U, /*   Usage Maximum (Right GUI) */
+    0x15U,
+    0x00U, /*   Logical Minimum (0) */
+    0x25U,
+    0x01U, /*   Logical Maximum (1) */
+    0x75U,
+    0x01U, /*   Report Size (1) */
+    0x95U,
+    0x08U, /*   Report Count (8) */
+    0x81U,
+    0x02U, /*   Input (Data, Var, Abs) */
+    /* LED Output (5 bits + 3 bits padding) */
+    0x05U,
+    0x08U, /*   Usage Page (LEDs) */
+    0x19U,
+    0x01U, /*   Usage Minimum (Num Lock) */
+    0x29U,
+    0x05U, /*   Usage Maximum (Kana) */
+    0x95U,
+    0x05U, /*   Report Count (5) */
+    0x75U,
+    0x01U, /*   Report Size (1) */
+    0x91U,
+    0x02U, /*   Output (Data, Var, Abs) */
+    0x95U,
+    0x01U, /*   Report Count (1) */
+    0x75U,
+    0x03U, /*   Report Size (3) */
+    0x91U,
+    0x01U, /*   Output (Constant) */
+    /* NKRO Key Bitmap (216 keys = 27 bytes, Usage 0x00..0xD7) */
+    0x05U,
+    0x07U, /*   Usage Page (Keyboard/Keypad) */
+    0x19U,
+    0x00U, /*   Usage Minimum (0x00) */
+    0x29U,
+    0xD7U, /*   Usage Maximum (0xD7) */
+    0x15U,
+    0x00U, /*   Logical Minimum (0) */
+    0x25U,
+    0x01U, /*   Logical Maximum (1) */
+    0x75U,
+    0x01U, /*   Report Size (1) */
+    0x95U,
+    0xD8U, /*   Report Count (216) */
+    0x81U,
+    0x02U, /*   Input (Data, Var, Abs) */
+    0xC0U, /* End Collection */
+};
+
+/*
+ * 3. IF2 Wootility Configuration Channel HID Report Descriptor
+ *    Usage Page 0xFF55, Report IDs 1..6 (32, 62, 254, 510, 1022, 2046 B) + 7B Feature Report ID 1
+ */
+static const uint8_t g_report_desc_channel[] = {
+    0x06U,
+    0x55U,
+    0xFFU, /* Usage Page (Vendor 0xFF55) */
+    0x09U,
+    0x01U, /* Usage (0x01) */
+    0xA1U,
+    0x01U, /* Collection (Application) */
+    /* Report ID 1: 32B IN / 32B OUT / 7B FEATURE */
+    0x85U,
+    0x01U, /*   Report ID (1) */
+    0x09U,
+    0x0CU, /*   Usage (0x0C) */
+    0x15U,
+    0x00U, /*   Logical Minimum (0) */
+    0x26U,
+    0xFFU,
+    0x00U, /*   Logical Maximum (255) */
+    0x75U,
+    0x08U, /*   Report Size (8) */
+    0x95U,
+    0x20U, /*   Report Count (32) */
+    0x81U,
+    0x02U, /*   Input (Data, Var, Abs) */
+    0x09U,
+    0x0EU, /*   Usage (0x0E) */
+    0x91U,
+    0x02U, /*   Output (Data, Var, Abs) */
+    0x09U,
+    0x10U, /*   Usage (0x10) */
+    0x95U,
+    0x07U, /*   Report Count (7) */
+    0xB1U,
+    0x02U, /*   Feature (Data, Var, Abs) */
+    /* Report ID 2: 62B IN / OUT */
+    0x85U,
+    0x02U,
+    0x09U,
+    0x16U,
+    0x95U,
+    0x3EU,
+    0x81U,
+    0x02U,
+    0x09U,
+    0x18U,
+    0x91U,
+    0x02U,
+    /* Report ID 3: 254B IN / OUT */
+    0x85U,
+    0x03U,
+    0x09U,
+    0x20U,
+    0x95U,
+    0xFEU,
+    0x81U,
+    0x02U,
+    0x09U,
+    0x22U,
+    0x91U,
+    0x02U,
+    /* Report ID 4: 510B IN / OUT */
+    0x85U,
+    0x04U,
+    0x09U,
+    0x2AU,
+    0x96U,
+    0xFEU,
+    0x01U,
+    0x81U,
+    0x02U,
+    0x09U,
+    0x2CU,
+    0x91U,
+    0x02U,
+    /* Report ID 5: 1022B IN / OUT */
+    0x85U,
+    0x05U,
+    0x09U,
+    0x34U,
+    0x96U,
+    0xFEU,
+    0x03U,
+    0x81U,
+    0x02U,
+    0x09U,
+    0x36U,
+    0x91U,
+    0x02U,
+    /* Report ID 6: 2046B IN / OUT */
+    0x85U,
+    0x06U,
+    0x09U,
+    0x3EU,
+    0x96U,
+    0xFEU,
+    0x07U,
+    0x81U,
+    0x02U,
+    0x09U,
+    0x40U,
+    0x91U,
+    0x02U,
+    0xC0U, /* End Collection */
+};
+
+/* 4. IF3 Consumer Control HID Report Descriptor */
+static const uint8_t g_report_desc_controls[] = {
+    0x05U, 0x0CU,        /* Usage Page (Consumer) */
+    0x09U, 0x01U,        /* Usage (Consumer Control) */
+    0xA1U, 0x01U,        /* Collection (Application) */
+    0x85U, 0x01U,        /*   Report ID (1) */
+    0x15U, 0x00U,        /*   Logical Minimum (0) */
+    0x26U, 0xA2U, 0x02U, /*   Logical Maximum (0x02A2) */
+    0x19U, 0x00U,        /*   Usage Minimum (0) */
+    0x2AU, 0xA2U, 0x02U, /*   Usage Maximum (0x02A2) */
+    0x75U, 0x10U,        /*   Report Size (16) */
+    0x95U, 0x01U,        /*   Report Count (1) */
+    0x81U, 0x00U,        /*   Input (Data, Array) */
+    0xC0U,               /* End Collection */
+};
+
+/* 5. IF4 Wooting Analog SDK Key States HID Report Descriptor（Usage Page 0xFF53，64B IN） */
+static const uint8_t g_report_desc_analog[] = {
+    0x06U, 0x53U, 0xFFU, /* Usage Page (Vendor 0xFF53) */
+    0x09U, 0x01U,        /* Usage (0x01) */
+    0xA1U, 0x01U,        /* Collection (Application) */
+    0x09U, 0x02U,        /*   Usage (0x02) */
+    0x15U, 0x00U,        /*   Logical Minimum (0) */
+    0x26U, 0xFFU, 0x00U, /*   Logical Maximum (255) */
+    0x75U, 0x08U,        /*   Report Size (8) */
+    0x95U, 0x40U,        /*   Report Count (64) */
+    0x81U, 0x02U,        /*   Input (Data, Var, Abs) */
+    0xC0U,               /* End Collection */
+};
+
+/* 標準 USB Device Descriptor（18 bytes） */
+static const uint8_t g_device_desc[18] = {
+    18U,   /* bLength */
+    0x01U, /* bDescriptorType: DEVICE */
+    0x00U,
+    0x02U,                                        /* bcdUSB: 2.00 */
+    0x00U,                                        /* bDeviceClass (defined per interface) */
+    0x00U,                                        /* bDeviceSubClass */
+    0x00U,                                        /* bDeviceProtocol */
+    64U,                                          /* bMaxPacketSize0 */
+    (uint8_t)(CFW_USB_VID & 0xFFU),               /* idVendor LSB */
+    (uint8_t)((CFW_USB_VID >> 8) & 0xFFU),        /* idVendor MSB */
+    (uint8_t)(CFW_USB_PID & 0xFFU),               /* idProduct LSB */
+    (uint8_t)((CFW_USB_PID >> 8) & 0xFFU),        /* idProduct MSB */
+    (uint8_t)(CFW_USB_BCD_DEVICE & 0xFFU),        /* bcdDevice LSB */
+    (uint8_t)((CFW_USB_BCD_DEVICE >> 8) & 0xFFU), /* bcdDevice MSB */
+    1U,                                           /* iManufacturer */
+    2U,                                           /* iProduct */
+    3U,                                           /* iSerialNumber */
+    1U,                                           /* bNumConfigurations */
+};
+
+/*
+ * 5 介面複合 Configuration Descriptor 總長度：
+ *   9 (Config)
+ * + 25 (IF0: 9+9+7)
+ * + 25 (IF1: 9+9+7)
+ * + 32 (IF2: 9+9+7+7)
+ * + 25 (IF3: 9+9+7)
+ * + 25 (IF4: 9+9+7)
+ * = 141 bytes
+ */
+#define RDESC_LEN_LO(arr) ((uint8_t)(sizeof(arr) & 0xFFU))
+#define RDESC_LEN_HI(arr) ((uint8_t)((sizeof(arr) >> 8) & 0xFFU))
+
+static const uint8_t g_config_desc[CFW_USB_CONFIG_DESC_LEN] = {
+    /* Configuration Descriptor (9 bytes) */
+    9U,
+    0x02U,
+    (uint8_t)(CFW_USB_CONFIG_DESC_LEN & 0xFFU),
+    (uint8_t)((CFW_USB_CONFIG_DESC_LEN >> 8) & 0xFFU),
+    CFW_USB_INTERFACE_COUNT,
+    1U,    /* bConfigurationValue */
+    0U,    /* iConfiguration */
+    0xA0U, /* bmAttributes: Bus Powered + Remote Wakeup */
+    200U,  /* bMaxPower: 400 mA */
+
+    /* ---- Interface 0: Placeholder (offset 9) ---- */
+    9U,
+    0x04U,
+    CFW_USB_IF_PLACEHOLDER,
+    0U,
+    1U,
+    0x03U,
+    0x00U,
+    0x00U,
+    0U,
+    9U,
+    0x21U,
+    0x11U,
+    0x01U,
+    0U,
+    1U,
+    0x22U,
+    RDESC_LEN_LO(g_report_desc_placeholder),
+    RDESC_LEN_HI(g_report_desc_placeholder),
+    7U,
+    0x05U,
+    CFW_USB_EP_PLACEHOLDER_IN,
+    0x03U,
+    8U,
+    0U,
+    10U,
+
+    /* ---- Interface 1: Keyboard NKRO/Boot (offset 34) ---- */
+    9U,
+    0x04U,
+    CFW_USB_IF_KEYBOARD,
+    0U,
+    1U,
+    0x03U,
+    0x01U,
+    0x01U,
+    0U,
+    9U,
+    0x21U,
+    0x11U,
+    0x01U,
+    0U,
+    1U,
+    0x22U,
+    RDESC_LEN_LO(g_report_desc_keyboard),
+    RDESC_LEN_HI(g_report_desc_keyboard),
+    7U,
+    0x05U,
+    CFW_USB_EP_KEYBOARD_IN,
+    0x03U,
+    28U,
+    0U,
+    1U,
+
+    /* ---- Interface 2: Wootility Config Channel (offset 59) ---- */
+    9U,
+    0x04U,
+    CFW_USB_IF_CHANNEL,
+    0U,
+    2U,
+    0x03U,
+    0x00U,
+    0x00U,
+    0U,
+    9U,
+    0x21U,
+    0x11U,
+    0x01U,
+    0U,
+    1U,
+    0x22U,
+    RDESC_LEN_LO(g_report_desc_channel),
+    RDESC_LEN_HI(g_report_desc_channel),
+    7U,
+    0x05U,
+    CFW_USB_EP_CHANNEL_OUT,
+    0x03U,
+    64U,
+    0U,
+    1U,
+    7U,
+    0x05U,
+    CFW_USB_EP_CHANNEL_IN,
+    0x03U,
+    64U,
+    0U,
+    1U,
+
+    /* ---- Interface 3: Controls (offset 91) ---- */
+    9U,
+    0x04U,
+    CFW_USB_IF_CONTROLS,
+    0U,
+    1U,
+    0x03U,
+    0x00U,
+    0x00U,
+    0U,
+    9U,
+    0x21U,
+    0x11U,
+    0x01U,
+    0U,
+    1U,
+    0x22U,
+    RDESC_LEN_LO(g_report_desc_controls),
+    RDESC_LEN_HI(g_report_desc_controls),
+    7U,
+    0x05U,
+    CFW_USB_EP_CONTROLS_IN,
+    0x03U,
+    8U,
+    0U,
+    4U,
+
+    /* ---- Interface 4: Analog Key States (offset 116) ---- */
+    9U,
+    0x04U,
+    CFW_USB_IF_ANALOG,
+    0U,
+    1U,
+    0x03U,
+    0x00U,
+    0x00U,
+    0U,
+    9U,
+    0x21U,
+    0x11U,
+    0x01U,
+    0U,
+    1U,
+    0x22U,
+    RDESC_LEN_LO(g_report_desc_analog),
+    RDESC_LEN_HI(g_report_desc_analog),
+    7U,
+    0x05U,
+    CFW_USB_EP_ANALOG_IN,
+    0x03U,
+    64U,
+    0U,
+    1U,
+};
+
+const uint8_t *cfw_usb_get_device_desc(size_t *out_len) {
+    if (out_len != NULL) {
+        *out_len = sizeof(g_device_desc);
+    }
+    return g_device_desc;
+}
+
+const uint8_t *cfw_usb_get_config_desc(size_t *out_len) {
+    if (out_len != NULL) {
+        *out_len = sizeof(g_config_desc);
+    }
+    return g_config_desc;
+}
+
+const uint8_t *cfw_usb_get_hid_report_desc(uint8_t iface_num, size_t *out_len) {
+    switch (iface_num) {
+    case CFW_USB_IF_PLACEHOLDER:
+        if (out_len != NULL) {
+            *out_len = sizeof(g_report_desc_placeholder);
+        }
+        return g_report_desc_placeholder;
+    case CFW_USB_IF_KEYBOARD:
+        if (out_len != NULL) {
+            *out_len = sizeof(g_report_desc_keyboard);
+        }
+        return g_report_desc_keyboard;
+    case CFW_USB_IF_CHANNEL:
+        if (out_len != NULL) {
+            *out_len = sizeof(g_report_desc_channel);
+        }
+        return g_report_desc_channel;
+    case CFW_USB_IF_CONTROLS:
+        if (out_len != NULL) {
+            *out_len = sizeof(g_report_desc_controls);
+        }
+        return g_report_desc_controls;
+    case CFW_USB_IF_ANALOG:
+        if (out_len != NULL) {
+            *out_len = sizeof(g_report_desc_analog);
+        }
+        return g_report_desc_analog;
+    default:
+        if (out_len != NULL) {
+            *out_len = 0U;
+        }
+        return NULL;
+    }
+}
+
+const uint8_t *cfw_usb_get_hid_class_desc(uint8_t iface_num, size_t *out_len) {
+    static const uint16_t k_hid_offsets[CFW_USB_INTERFACE_COUNT] = {
+        18U,  /* IF0: 9 + 9 */
+        43U,  /* IF1: 34 + 9 */
+        68U,  /* IF2: 59 + 9 */
+        100U, /* IF3: 91 + 9 */
+        125U, /* IF4: 116 + 9 */
+    };
+    if (iface_num >= CFW_USB_INTERFACE_COUNT) {
+        if (out_len != NULL) {
+            *out_len = 0U;
+        }
+        return NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = 9U;
+    }
+    return &g_config_desc[k_hid_offsets[iface_num]];
+}

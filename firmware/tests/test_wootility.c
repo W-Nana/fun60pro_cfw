@@ -1,36 +1,166 @@
 #include "cfw/board_config.h"
-#include "cfw/version.h"
+#include "cfw/usb_desc.h"
 #include "cfw/wootility.h"
 #include "test_harness.h"
 
-static void test_woot_ping_and_version(void) {
-    cfw_woot_ctx_t ctx;
-    cfw_woot_init(&ctx, CFW_USB_VID, CFW_USB_PID);
+#include <string.h>
 
-    uint8_t resp[CFW_WOOT_REPORT_SIZE];
+static void test_woot_handshake_serial_and_update_mode(void) {
+    cfw_config_blob_t cfg;
+    cfw_keymap_runtime_t km_rt;
+    cfw_rgb_state_t rgb_st;
+    cfw_woot_ctx_t ctx;
+
+    cfw_config_load_defaults(&cfg);
+    cfw_keymap_runtime_init(&km_rt);
+    cfw_rgb_state_init(&rgb_st);
+    cfw_woot_init(&ctx, CFW_USB_VID, CFW_USB_PID, &cfg, &km_rt, &rgb_st);
+
+    const uint8_t uid[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    cfw_woot_set_mcu_uid(&ctx, uid);
+
+    uint8_t resp[64];
     size_t resp_len = 0U;
 
-    const uint8_t ping_req[3] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_PING};
+    /* Ping (cmd=0, arg0=0x5A) 應回傳 ~0x5A = 0xA5，Report ID=1（總長 33B） */
+    const uint8_t ping_req[8] = {
+        1U, CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_PING, 0x5AU, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, ping_req, sizeof(ping_req), resp,
                                                           sizeof(resp), &resp_len));
-    CFW_ASSERT_EQ_UINT(8U, resp_len);
-    CFW_ASSERT_EQ_UINT(CFW_WOOT_CMD_PING, resp[2]);
-    CFW_ASSERT_EQ_UINT(0x01U, resp[3]);
+    CFW_ASSERT_TRUE(ctx.host_confirmed_alive);
+    CFW_ASSERT_EQ_UINT(33U, resp_len);
+    CFW_ASSERT_EQ_UINT(1U, resp[0]);
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_EQ_UINT(1U, resp[5]);
+    CFW_ASSERT_EQ_UINT(0xA5U, resp[7]);
 
-    const uint8_t ver_req[3] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_VERSION};
+    /* Version (cmd=1) */
+    const uint8_t ver_req[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_VERSION, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, ver_req, sizeof(ver_req), resp,
                                                           sizeof(resp), &resp_len));
-    CFW_ASSERT_EQ_UINT(CFW_VERSION_MAJOR, resp[3]);
-    CFW_ASSERT_EQ_UINT(CFW_VERSION_MINOR, resp[4]);
-    CFW_ASSERT_EQ_UINT(CFW_VERSION_PATCH, resp[5]);
-    CFW_ASSERT_EQ_UINT(CFW_MATRIX_KEY_COUNT, resp[6]);
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_EQ_UINT(3U, resp[5]);
+    CFW_ASSERT_EQ_UINT(2U, resp[7]);
+    CFW_ASSERT_EQ_UINT(10U, resp[8]);
+
+    /* Serial MCU UID (cmd=3, selector=1) */
+    const uint8_t ser_req[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_SERIAL, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, ser_req, sizeof(ser_req), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(12U, resp[5]);
+    CFW_ASSERT_EQ_UINT(1U, resp[7]);
+    CFW_ASSERT_EQ_UINT(12U, resp[18]);
+
+    /* EnterUpdateMode (cmd=2) 應觸發安全退回 Bootloader 旗標 */
+    const uint8_t upd_req[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_ENTER_UPDATE_MODE, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, upd_req, sizeof(upd_req), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(ctx.enter_bootloader_requested);
 }
 
-static void test_woot_rejects_invalid_packets(void) {
+static void test_woot_rgb_hall_config_and_analog_report(void) {
+    cfw_config_blob_t cfg;
+    cfw_keymap_runtime_t km_rt;
+    cfw_rgb_state_t rgb_st;
     cfw_woot_ctx_t ctx;
-    cfw_woot_init(&ctx, CFW_USB_VID, CFW_USB_PID);
 
-    uint8_t resp[CFW_WOOT_REPORT_SIZE];
+    cfw_config_load_defaults(&cfg);
+    cfw_keymap_runtime_init(&km_rt);
+    cfw_rgb_state_init(&rgb_st);
+    cfw_woot_init(&ctx, CFW_USB_VID, CFW_USB_PID, &cfg, &km_rt, &rgb_st);
+
+    uint8_t resp[64];
+    size_t resp_len = 0U;
+
+    /* 進入主機 RGB 控制並設定 (row=0, col=0 -> Esc/key 0) 為純紅 0xF800 */
+    const uint8_t enter_rgb[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_ENTER_HOST_CONTROL, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, enter_rgb, sizeof(enter_rgb), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(rgb_st.host_control_active);
+
+    const uint8_t set_red[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SET_KEY_COLOR, 0U, 0U, 0x00U, 0xF8U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, set_red, sizeof(set_red), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(rgb_st.host_override[0]);
+    CFW_ASSERT_EQ_UINT(255U, rgb_st.host_colors[0].r);
+
+    /* 透過協定設定按鍵 16 (W) 觸發點為 0.30mm + RT 0.10mm + 連續 RT */
+    const uint8_t set_hall[15] = {
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        CFW_WOOT_CMD_SET_KEY_HALL,
+        16U,
+        0x03U,
+        30U,
+        0U,
+        10U,
+        0U,
+        10U,
+        0U,
+        30U,
+        0U,
+        5U,
+        20U,
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, set_hall, sizeof(set_hall), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(30U, cfg.profiles[0].hall[16].actuation_cmm);
+    CFW_ASSERT_EQ_UINT(10U, cfg.profiles[0].hall[16].rt_press_cmm);
+    CFW_ASSERT_TRUE(cfg.profiles[0].hall[16].rapid_trigger_enable);
+    CFW_ASSERT_TRUE(cfg.profiles[0].hall[16].continuous_rt);
+    CFW_ASSERT_TRUE(ctx.config_dirty);
+
+    /* 驗證 Wooting Analog SDK 64-byte 深度報表建構 */
+    cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT];
+    memset(states, 0, sizeof(states));
+    states[16].analog_u8 = 200U; /* W: row=1, col=2 -> 0x12 */
+
+    uint8_t analog_rep[CFW_WOOT_ANALOG_REPORT_SIZE];
+    size_t used = cfw_woot_build_analog_report(states, analog_rep);
+    CFW_ASSERT_EQ_UINT(3U, used);
+    CFW_ASSERT_EQ_UINT(0x12U, analog_rep[1]);
+    CFW_ASSERT_EQ_UINT(200U, analog_rep[2]);
+}
+
+static void test_woot_usb_descriptors_integrity(void) {
+    size_t dev_len = 0U;
+    const uint8_t *dev = cfw_usb_get_device_desc(&dev_len);
+    CFW_ASSERT_EQ_UINT(18U, dev_len);
+    CFW_ASSERT_EQ_UINT(0xE3U, dev[8]);  /* VID 0x31E3 LSB */
+    CFW_ASSERT_EQ_UINT(0x31U, dev[9]);  /* VID 0x31E3 MSB */
+    CFW_ASSERT_EQ_UINT(0x22U, dev[10]); /* PID 0x1322 LSB */
+    CFW_ASSERT_EQ_UINT(0x13U, dev[11]); /* PID 0x1322 MSB */
+
+    size_t cfg_len = 0U;
+    const uint8_t *cfg = cfw_usb_get_config_desc(&cfg_len);
+    CFW_ASSERT_EQ_UINT(CFW_USB_CONFIG_DESC_LEN, cfg_len);
+    uint16_t wTotalLength = (uint16_t)((uint16_t)cfg[2] | ((uint16_t)cfg[3] << 8));
+    CFW_ASSERT_EQ_UINT(cfg_len, wTotalLength);
+    CFW_ASSERT_EQ_UINT(CFW_USB_INTERFACE_COUNT, cfg[4]);
+
+    /* 確認 5 個介面的 HID Class Descriptor 長度欄位皆與 Report Descriptor 實際長度一致 */
+    for (uint8_t i = 0U; i < CFW_USB_INTERFACE_COUNT; ++i) {
+        size_t rlen = 0U;
+        size_t hlen = 0U;
+        const uint8_t *rdesc = cfw_usb_get_hid_report_desc(i, &rlen);
+        const uint8_t *hdesc = cfw_usb_get_hid_class_desc(i, &hlen);
+        CFW_ASSERT_TRUE(rdesc != NULL && rlen > 0U);
+        CFW_ASSERT_TRUE(hdesc != NULL && hlen == 9U);
+        uint16_t declared = (uint16_t)((uint16_t)hdesc[7] | ((uint16_t)hdesc[8] << 8));
+        CFW_ASSERT_EQ_UINT(rlen, declared);
+    }
+}
+
+static void test_woot_rejects_invalid_and_unsupported(void) {
+    cfw_woot_ctx_t ctx;
+    cfw_woot_init(&ctx, CFW_USB_VID, CFW_USB_PID, NULL, NULL, NULL);
+
+    uint8_t resp[64];
     size_t resp_len = 0U;
 
     const uint8_t bad_magic[3] = {0x00U, 0x00U, CFW_WOOT_CMD_PING};
@@ -38,20 +168,24 @@ static void test_woot_rejects_invalid_packets(void) {
         CFW_WOOT_ERR_BAD_MAGIC,
         cfw_woot_handle_packet(&ctx, bad_magic, sizeof(bad_magic), resp, sizeof(resp), &resp_len));
 
-    const uint8_t short_pkt[2] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1};
-    CFW_ASSERT_EQ_INT(
-        CFW_WOOT_ERR_SHORT_PACKET,
-        cfw_woot_handle_packet(&ctx, short_pkt, sizeof(short_pkt), resp, sizeof(resp), &resp_len));
+    /* 指令 60 落在現行 Wootility 指令區間 (38..88) 應乾淨回覆 0xAA Unsupported */
+    const uint8_t unsup_cmd[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 60U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, unsup_cmd, sizeof(unsup_cmd), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_UNSUPPORTED, resp[4]);
 
-    const uint8_t unknown_cmd[3] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0xFEU};
-    CFW_ASSERT_EQ_INT(CFW_WOOT_ERR_UNSUPPORTED_CMD,
-                      cfw_woot_handle_packet(&ctx, unknown_cmd, sizeof(unknown_cmd), resp,
-                                             sizeof(resp), &resp_len));
+    /* 指令 0xFE 落在區間外應回覆 0x66 Unknown */
+    const uint8_t unk_cmd[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 0xFEU, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, unk_cmd, sizeof(unk_cmd), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_UNKNOWN, resp[4]);
 }
 
 int main(void) {
-    printf("執行 Wootility 協定核心單元測試...\n");
-    CFW_RUN_TEST(test_woot_ping_and_version);
-    CFW_RUN_TEST(test_woot_rejects_invalid_packets);
+    printf("執行 Wootility 協定與 USB 描述子核心單元測試...\n");
+    CFW_RUN_TEST(test_woot_handshake_serial_and_update_mode);
+    CFW_RUN_TEST(test_woot_rgb_hall_config_and_analog_report);
+    CFW_RUN_TEST(test_woot_usb_descriptors_integrity);
+    CFW_RUN_TEST(test_woot_rejects_invalid_and_unsupported);
     CFW_TEST_SUMMARY();
 }
