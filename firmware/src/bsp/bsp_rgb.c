@@ -24,8 +24,19 @@ void bsp_rgb_init(void) {
     dma_init_type dma_cfg;
 
     crm_periph_clock_enable(CRM_GPIOA_PERIPH_CLOCK, TRUE);
+    crm_periph_clock_enable(CRM_GPIOB_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_SPI2_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_DMA1_PERIPH_CLOCK, TRUE);
+
+    /* PB13 拉高開啟 WS2812 RGB 5V 電源開關 MOSFET（對齊 2304_v309 0x12c32 / 0x14856） */
+    gpio_default_para_init(&gi);
+    gi.gpio_pins = GPIO_PINS_13;
+    gi.gpio_mode = GPIO_MODE_OUTPUT;
+    gi.gpio_out_type = GPIO_OUTPUT_PUSH_PULL;
+    gi.gpio_pull = GPIO_PULL_NONE;
+    gi.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
+    gpio_init(GPIOB, &gi);
+    GPIOB->scr = GPIO_PINS_13;
 
     /* PA10 -> SPI2 MOSI (AF5) */
     gpio_default_para_init(&gi);

@@ -21,10 +21,14 @@
 #define PA_RESET GPIO_PINS_4
 #define PA_CLOCK GPIO_PINS_5
 #define PA_STROBE GPIO_PINS_6
+#define PA_HALL_PWR_EN GPIO_PINS_7
 
+#define PC_PWR_EN_4 GPIO_PINS_4
+#define PC_PWR_EN_5 GPIO_PINS_5
 #define PC_A0 GPIO_PINS_6
 #define PC_A1 GPIO_PINS_7
 #define PC_A2 GPIO_PINS_8
+#define PC_PWR_EN_14 GPIO_PINS_14
 #define PC_MUX_ALL (PC_A0 | PC_A1 | PC_A2)
 
 #define PF_EN GPIO_PINS_7
@@ -83,27 +87,28 @@ void bsp_keyscan_init(void) {
     gi.gpio_pull = GPIO_PULL_NONE;
     gpio_init(GPIOA, &gi);
 
-    /* PA4/PA5/PA6 欄移位暫存器最強驅動推挽輸出 */
-    gi.gpio_pins = PA_RESET | PA_CLOCK | PA_STROBE;
+    /* PA4/PA5/PA6 欄移位暫存器 + PA7 板級類比電源使能推挽輸出（對齊 2304_v309 0x14866） */
+    gi.gpio_pins = PA_RESET | PA_CLOCK | PA_STROBE | PA_HALL_PWR_EN;
     gi.gpio_mode = GPIO_MODE_OUTPUT;
     gi.gpio_out_type = GPIO_OUTPUT_PUSH_PULL;
     gi.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
     gpio_init(GPIOA, &gi);
     GPIOA->clr = PA_RESET | PA_CLOCK;
-    GPIOA->scr = PA_STROBE;
+    GPIOA->scr = PA_STROBE | PA_HALL_PWR_EN;
 
-    /* PC6/PC7/PC8 列多工器推挽輸出 */
-    gi.gpio_pins = PC_MUX_ALL;
+    /* PC4/PC5/PC14 板級電源／類比開關使能拉高 + PC6/PC7/PC8 列多工器推挽輸出（對齊 2304_v309 0x14846） */
+    gi.gpio_pins = PC_PWR_EN_4 | PC_PWR_EN_5 | PC_PWR_EN_14 | PC_MUX_ALL;
     gpio_init(GPIOC, &gi);
     GPIOC->clr = PC_MUX_ALL;
+    GPIOC->scr = PC_PWR_EN_4 | PC_PWR_EN_5 | PC_PWR_EN_14;
 
-    /* PF7 感測器使能輸出高電位，並等待供電電容穩定 */
+    /* PF7 依 2304_v309 (0x12604) 設為推挽輸出並維持低電位（Active-Low 多工致能），等電源穩壓 20 ms */
     gi.gpio_pins = PF_EN;
     gpio_init(GPIOF, &gi);
-    GPIOF->scr = PF_EN;
-    bsp_delay_ms(10UL);
+    GPIOF->clr = PF_EN;
+    bsp_delay_ms(20UL);
 
-    /* ADC1 初始化：216 MHz / 8 = 27 MHz（嚴守 28 MHz 規格上限），13.5 週期採樣（0.96 µs） */
+    /* ADC1 初始化：216 MHz / 8 = 27 MHz（嚴守 28 MHz 規格上限），7.5 週期高速採樣（0.74 µs） */
     adc_clock_div_set(ADC_DIV_8);
 
     adc_base_default_para_init(&adc_base);
@@ -113,7 +118,7 @@ void bsp_keyscan_init(void) {
     adc_base.ordinary_channel_length = 1U;
     adc_base_config(ADC1, &adc_base);
 
-    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, ADC_SAMPLETIME_13_5);
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, ADC_SAMPLETIME_7_5);
     adc_ordinary_conversion_trigger_set(ADC1, ADC12_ORDINARY_TRIG_SOFTWARE, TRUE);
     adc_enable(ADC1, TRUE);
 
