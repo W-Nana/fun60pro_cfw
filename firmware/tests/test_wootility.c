@@ -354,7 +354,7 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     const uint8_t sw_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 83U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, sw_req, sizeof(sw_req), big_resp,
                                                           sizeof(big_resp), &resp_len));
-    CFW_ASSERT_EQ_UINT(38U, big_resp[5]);
+    CFW_ASSERT_EQ_UINT(218U, big_resp[5]);
     CFW_ASSERT_EQ_UINT(0x0AU, big_resp[7]);
 
     /* Output Report 0x14 寫入 Keymap Layer 0（profileExtended 標頭：flags, layer, add_u16, len_u16） */
@@ -896,10 +896,34 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_def_sc, sizeof(get_def_sc),
                                                           resp, sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, resp[10]); /* 出廠預設 Lekker type=0 */
-    const uint8_t get_sw_end[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 83U, 3U, 0U, 0U, 0U};
+    const uint8_t get_sw_end[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 83U, 49U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_sw_end, sizeof(get_sw_end),
                                                           resp, sizeof(resp), &resp_len));
-    CFW_ASSERT_EQ_UINT(2U, resp[5]); /* 僅含 field 2: totalItems=3 */
+    CFW_ASSERT_EQ_UINT(2U, resp[5]); /* 僅含 field 2: totalItems=49 */
+
+    /* 驗證 cmd=83 offset=0 分頁回傳（每頁 18 顆，放進 Report ID 3）與 Akko Astrolink(28 -> 3.40mm) */
+    const uint8_t get_sw_p0[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 83U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_sw_p0, sizeof(get_sw_p0),
+                                                          full_resp, sizeof(full_resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(3U, full_resp[0]); /* Report ID 3 (254B) */
+    CFW_ASSERT_TRUE(full_resp[5] >= 200U);
+    const uint8_t out_sc_akko[] = {1U,
+                                   CFW_WOOT_MAGIC_0,
+                                   CFW_WOOT_MAGIC_1,
+                                   0x28U,
+                                   0x01U,
+                                   0x06U,
+                                   0x00U,
+                                   0x12U,
+                                   0x04U,
+                                   0x08U,
+                                   28U,
+                                   0x18U,
+                                   2U}; /* Akko 星引力 + 0.10mm spacer */
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_sc_akko, sizeof(out_sc_akko), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(330U, cfg.profiles[0].hall[0].full_travel_cmm); /* 3.40 - 0.10 = 3.30 mm */
 
     /* 驗證 Heartbeat (cmd=73) 回傳真實 Protobuf（含 active_profile 與 rgb_sleeping） */
     cfg.active_profile = 2U;

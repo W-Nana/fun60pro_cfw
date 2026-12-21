@@ -1043,15 +1043,69 @@ static uint8_t dks_tick_rate_to_ms(uint8_t tick_rate) {
     return 34U; /* Tick30 (30 Hz，Wootility 預設) */
 }
 
+/* Wootility 官方全部 49 種支援磁軸規格表：{type, max_steps(每 step=0.05mm), sortOrder} */
+#define CFW_SUPPORTED_SWITCH_COUNT 49U
+#define CFW_SUPPORTED_SWITCH_PAGE_SIZE 18U
+static const uint8_t k_supported_switches[CFW_SUPPORTED_SWITCH_COUNT][3] = {
+    {0U, 80U, 0U},   /* Wooting Lekker V1/V2 (4.00 mm) */
+    {1U, 80U, 0U},   /* Wooting Lekker Tikken (4.00 mm) */
+    {2U, 66U, 0U},   /* Gateron Jade (3.30 mm) */
+    {3U, 68U, 7U},   /* Geon Raw HE (3.40 mm) */
+    {4U, 68U, 6U},   /* TTC x Woot KOM RGB (3.40 mm) */
+    {5U, 68U, 6U},   /* TTC x Woot KOM POM (3.40 mm) */
+    {6U, 70U, 6U},   /* TTC King / 萬磁王 (3.50 mm) */
+    {7U, 68U, 6U},   /* TTC KOM RGB (3.40 mm) */
+    {8U, 68U, 6U},   /* TTC KOM POM (3.40 mm) */
+    {9U, 66U, 2U},   /* Gateron Jade Gaming (3.30 mm) */
+    {10U, 68U, 3U},  /* Gateron Jade Pro (3.40 mm) */
+    {11U, 64U, 5U},  /* Gateron Spark (3.20 mm) */
+    {12U, 68U, 11U}, /* Owlab Ti HE (3.40 mm) */
+    {13U, 66U, 11U}, /* PHYLINA Thunder Flash White (3.30 mm) */
+    {14U, 70U, 14U}, /* UR Ice Ultra (3.50 mm) */
+    {15U, 70U, 16U}, /* WS Flux Deep Clacky (3.50 mm) */
+    {16U, 64U, 4U},  /* Gateron Jade Ultra (3.20 mm) */
+    {17U, 68U, 3U},  /* Gateron Jade Ruby (3.40 mm) */
+    {18U, 66U, 10U}, /* MMD C1 (3.30 mm) */
+    {19U, 68U, 7U},  /* Geon Raptor HE V2 (3.40 mm) */
+    {20U, 68U, 1U},  /* Gateron Jade Emerald (3.40 mm) */
+    {21U, 70U, 6U},  /* TTC KOM Flip (3.50 mm) */
+    {22U, 69U, 6U},  /* TTC Horse (3.45 mm) */
+    {23U, 64U, 13U}, /* Unionwell Xueyao (3.20 mm) */
+    {24U, 70U, 8U},  /* GravaStar UFO (3.50 mm) */
+    {25U, 68U, 9U},  /* KeyTok Nova (3.40 mm) */
+    {26U, 68U, 11U}, /* HMX SquisHE (3.40 mm) */
+    {27U, 70U, 15U}, /* WS Diamond (3.50 mm) */
+    {28U, 68U, 7U},  /* Akko Astrolink HE / 星引力磁軸 (3.40 mm) */
+    {29U, 68U, 8U},  /* HMX Gamer Fuel (3.40 mm) */
+    {30U, 66U, 4U},  /* Gateron Green Dragon (3.30 mm) */
+    {31U, 64U, 12U}, /* Unionwell BingYao (3.20 mm) */
+    {32U, 66U, 14U}, /* WS Dash (3.30 mm) */
+    {33U, 70U, 2U},  /* Gateron Jade Max (3.50 mm) */
+    {34U, 80U, 4U},  /* Gateron KS20 Dual Rail (4.00 mm) */
+    {35U, 76U, 10U}, /* Neo Lavender HE (3.80 mm) */
+    {36U, 68U, 7U},  /* Everglide Wukong (3.40 mm) */
+    {37U, 70U, 0U},  /* Gateron Jade Air (3.50 mm) */
+    {38U, 64U, 0U},  /* Gateron Jade Attraction (3.20 mm) */
+    {39U, 70U, 0U},  /* Gateron Jade Delta (3.50 mm) */
+    {40U, 64U, 0U},  /* Gateron Jade Dragon (3.20 mm) */
+    {41U, 80U, 7U},  /* Glorious Raptor HE (4.00 mm) */
+    {42U, 68U, 9U},  /* MelGeek TTC Zero 35 (3.40 mm) */
+    {43U, 68U, 6U},  /* TTC Lite KOM (3.40 mm) */
+    {44U, 68U, 6U},  /* TTC Pro KOM (3.40 mm) */
+    {45U, 70U, 10U}, /* SixRealms HiFi (3.50 mm) */
+    {46U, 70U, 11U}, /* UGAMING Mount Tai HE (3.50 mm) */
+    {47U, 68U, 11U}, /* UGAMING Mount Tai GT HE (3.40 mm) */
+    {48U, 68U, 11U}, /* UGAMING Berserk (3.40 mm) */
+};
+
 static uint16_t switch_type_to_travel_cmm(uint32_t sw_type, uint32_t spacer) {
     uint16_t travel = 400U;
-    if (sw_type == 2U) {
-        travel = 330U; /* Gateron Jade 3.3 mm */
-    } else if (sw_type == 3U) {
-        travel = 340U; /* Geon Raw HE 3.4 mm */
+    if (sw_type < CFW_SUPPORTED_SWITCH_COUNT) {
+        /* stepsPerMM = 20 -> 每 1 step = 0.05 mm = 5 cmm */
+        travel = (uint16_t)((uint32_t)k_supported_switches[sw_type][1] * 5U);
     }
-    if (spacer > 0U && spacer <= 20U) {
-        uint16_t cut = (uint16_t)(spacer * 10U);
+    if (spacer > 0U && spacer <= 40U) {
+        uint16_t cut = (uint16_t)(spacer * 5U);
         travel = (travel > (uint16_t)(150U + cut)) ? (uint16_t)(travel - cut) : 150U;
     }
     return travel;
@@ -2095,30 +2149,28 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
     }
 
     case CFW_WOOT_CMD_GET_SUPPORTED_SWITCHES: {
-        /* profiles.SupportedSwitches（a0=分頁起始 offset）：
-         *   field 1 (repeated SwitchProperties):
-         *     - WootingLekkerV1V2 (type=0, stepsPerMM=20, min=2[0.1mm], max=80[4.0mm], sort=0)
-         *     - GateronJade       (type=2, stepsPerMM=20, min=2[0.1mm], max=66[3.3mm], sort=1)
-         *     - GeonRawHE         (type=3, stepsPerMM=20, min=2[0.1mm], max=68[3.4mm], sort=2)
-         *   field 2 (totalItems = 3) */
-        static const uint8_t sw_table[3][5] = {
-            {0U, 20U, 2U, 80U, 0U},
-            {2U, 20U, 2U, 66U, 1U},
-            {3U, 20U, 2U, 68U, 2U},
-        };
-        uint8_t pb[48];
+        /* profiles.SupportedSwitches（a0=分頁起始 offset，每頁最多 18 顆穩放進 Report ID 3 254B）：
+         * 涵蓋 Wootility 全部 49 種支援磁軸（含 Akko Astrolink HE 星引力磁軸） */
+        uint8_t pb[246];
         size_t pos = 0U;
-        for (uint32_t i = a0; i < 3U; ++i) {
-            uint8_t item[12];
+        uint32_t end_i = (uint32_t)a0 + CFW_SUPPORTED_SWITCH_PAGE_SIZE;
+        if (end_i > CFW_SUPPORTED_SWITCH_COUNT) {
+            end_i = CFW_SUPPORTED_SWITCH_COUNT;
+        }
+        for (uint32_t i = a0; i < end_i; ++i) {
+            uint8_t item[14];
             size_t ipos = 0U;
-            ipos = pb_write_u32_field(item, ipos, sizeof(item), 1U, sw_table[i][0]);
-            ipos = pb_write_u32_field(item, ipos, sizeof(item), 2U, sw_table[i][1]);
-            ipos = pb_write_u32_field(item, ipos, sizeof(item), 3U, sw_table[i][2]);
-            ipos = pb_write_u32_field(item, ipos, sizeof(item), 4U, sw_table[i][3]);
-            ipos = pb_write_u32_field(item, ipos, sizeof(item), 5U, sw_table[i][4]);
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 1U, k_supported_switches[i][0]);
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 2U, 20U); /* stepsPerMM = 20 */
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 3U, 2U);  /* min = 0.10 mm */
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 4U, k_supported_switches[i][1]);
+            ipos = pb_write_u32_field(item, ipos, sizeof(item), 5U, k_supported_switches[i][2]);
+            if (pos + ipos + 6U > sizeof(pb)) {
+                break;
+            }
             pos = pb_write_bytes_field(pb, pos, sizeof(pb), 1U, item, ipos);
         }
-        pos = pb_write_u32_field(pb, pos, sizeof(pb), 2U, 3U);
+        pos = pb_write_u32_field(pb, pos, sizeof(pb), 2U, CFW_SUPPORTED_SWITCH_COUNT);
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, pb, pos, resp, resp_cap, resp_len);
     }
 
