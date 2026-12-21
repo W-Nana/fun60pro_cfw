@@ -144,6 +144,7 @@ void cfw_rgb_profile_default(cfw_rgb_profile_t *profile) {
     }
     memset(profile, 0, sizeof(*profile));
     profile->effect = CFW_RGB_EFFECT_WAVE;
+    profile->overlay_effect = CFW_RGB_EFFECT_OFF;
     profile->brightness = 180U;
     profile->speed = 5U;
     profile->direction = 0U;
@@ -156,6 +157,9 @@ void cfw_rgb_profile_default(cfw_rgb_profile_t *profile) {
     profile->primary_color.r = 74U;
     profile->primary_color.g = 144U;
     profile->primary_color.b = 226U;
+    profile->secondary_color.r = 255U;
+    profile->secondary_color.g = 90U;
+    profile->secondary_color.b = 180U;
     profile->use_per_key = false;
     for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
         profile->per_key_colors[i] = profile->primary_color;
@@ -460,9 +464,107 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
             break;
         }
 
+        case CFW_RGB_EFFECT_ANALOG_JELLY:
+        case CFW_RGB_EFFECT_ANALOG_BOMB: {
+            /* 依周圍各鍵類比按壓深度產生即時波紋／能量擴散（Jelly 柔和鄰鍵，Bomb 大半徑爆發） */
+            uint8_t peak = base_dim;
+            uint8_t max_dist = (profile->effect == CFW_RGB_EFFECT_ANALOG_BOMB) ? 6U : 3U;
+            if (key_analog_u8 != NULL) {
+                for (uint32_t j = 0U; j < CFW_RGB_LED_COUNT; ++j) {
+                    if (key_analog_u8[j] == 0U) {
+                        continue;
+                    }
+                    uint8_t d = (uint8_t)(abs_diff_u8(r_pos, CFW_BOARD_WOOTING_ROW[j]) +
+                                          abs_diff_u8(c_pos, CFW_BOARD_WOOTING_COL[j]));
+                    if (d <= max_dist) {
+                        uint8_t falloff =
+                            (uint8_t)(((uint32_t)key_analog_u8[j] * (uint32_t)(max_dist + 1U - d)) /
+                                      (uint32_t)(max_dist + 1U));
+                        if (falloff > peak) {
+                            peak = falloff;
+                        }
+                    }
+                }
+            } else if (pressed) {
+                peak = 255U;
+            }
+            c.r = scale_u8(base.r, peak);
+            c.g = scale_u8(base.g, peak);
+            c.b = scale_u8(base.b, peak);
+            break;
+        }
+
+        case CFW_RGB_EFFECT_ANALOG_MIXING: {
+            /* 按壓深度將主色平滑混合至次要色 */
+            c = lerp_color(base, profile->secondary_color, analog);
+            break;
+        }
+
+        case CFW_RGB_EFFECT_SNAKE: {
+            /* 蛇形燈帶依實體走線順序流動（支援正反方向） */
+            uint8_t head = (uint8_t)((phase * CFW_RGB_LED_COUNT) >> 8);
+            if (profile->direction == 1U || profile->direction == 3U) {
+                head = (uint8_t)(CFW_RGB_LED_COUNT - 1U - head);
+            }
+            uint8_t dist = (i >= head) ? (uint8_t)(i - head) : (uint8_t)(head - i);
+            uint8_t level =
+                (dist == 0U) ? 255U : ((dist <= 4U) ? (uint8_t)(220U - dist * 40U) : base_dim);
+            c.r = scale_u8(base.r, level);
+            c.g = scale_u8(base.g, level);
+            c.b = scale_u8(base.b, level);
+            break;
+        }
+
         default:
             c = base;
             break;
+        }
+
+        /* 若設定多層 RGB 特效（overlay_effect != OFF），疊加上層互動亮點（飽和加色） */
+        if (profile->overlay_effect != CFW_RGB_EFFECT_OFF) {
+            uint8_t ov_lvl = 0U;
+            if (profile->overlay_effect == CFW_RGB_EFFECT_REACTIVE ||
+                profile->overlay_effect == CFW_RGB_EFFECT_HEATMAP) {
+                ov_lvl = state->reactive_heat[i];
+            } else if (profile->overlay_effect == CFW_RGB_EFFECT_ANALOG_TOUCH ||
+                       profile->overlay_effect == CFW_RGB_EFFECT_ANALOG_MIXING) {
+                ov_lvl = analog;
+            } else if (profile->overlay_effect == CFW_RGB_EFFECT_RAPID_TRIGGER) {
+                ov_lvl = pressed ? 255U : state->reactive_heat[i];
+            } else if (profile->overlay_effect == CFW_RGB_EFFECT_RIPPLE ||
+                       profile->overlay_effect == CFW_RGB_EFFECT_ANALOG_JELLY ||
+                       profile->overlay_effect == CFW_RGB_EFFECT_ANALOG_BOMB) {
+                for (uint8_t s = 0U; s < CFW_RGB_MAX_RIPPLES; ++s) {
+                    if (!state->ripples[s].active) {
+                        continue;
+                    }
+                    uint32_t age = now_ms - state->ripples[s].start_ms;
+                    uint32_t radius = (age * (speed + 2U)) >> 7;
+                    if (radius > 18U) {
+                        continue;
+                    }
+                    uint8_t d = (uint8_t)(abs_diff_u8(r_pos, state->ripples[s].row) * 2U +
+                                          abs_diff_u8(c_pos, state->ripples[s].col));
+                    uint8_t ring = abs_diff_u8(d, (uint8_t)radius);
+                    if (ring <= 2U) {
+                        uint8_t val = (uint8_t)(255U - ring * 90U);
+                        if (val > ov_lvl) {
+                            ov_lvl = val;
+                        }
+                    }
+                }
+            }
+            if (ov_lvl > 0U) {
+                uint16_t rr =
+                    (uint16_t)c.r + (uint16_t)scale_u8(profile->secondary_color.r, ov_lvl);
+                uint16_t gg =
+                    (uint16_t)c.g + (uint16_t)scale_u8(profile->secondary_color.g, ov_lvl);
+                uint16_t bb =
+                    (uint16_t)c.b + (uint16_t)scale_u8(profile->secondary_color.b, ov_lvl);
+                c.r = (rr > 255U) ? 255U : (uint8_t)rr;
+                c.g = (gg > 255U) ? 255U : (uint8_t)gg;
+                c.b = (bb > 255U) ? 255U : (uint8_t)bb;
+            }
         }
 
         state->frame_keys[i].r = scale_u8(c.r, profile->brightness);

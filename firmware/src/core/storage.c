@@ -2,6 +2,11 @@
 
 #include <string.h>
 
+/* 編譯期硬體紅線斷言：持久化設定檔絕不可侵入 0x08032000 出廠磁軸校準保護區 */
+_Static_assert(sizeof(cfw_config_blob_t) <=
+                   (CFW_STORAGE_CAL_PROTECT_START - CFW_MEM_CONFIG_SECTOR_ADDR),
+               "cfw_config_blob_t exceeds protected Flash budget before 0x08032000");
+
 uint32_t cfw_crc32(const uint8_t *data, size_t len) {
     if (data == NULL) {
         return 0U;

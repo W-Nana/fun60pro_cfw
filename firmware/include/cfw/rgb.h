@@ -39,6 +39,10 @@ typedef enum {
     CFW_RGB_EFFECT_SPIRAL = 10,
     CFW_RGB_EFFECT_NOISE = 11,
     CFW_RGB_EFFECT_HEATMAP = 12,
+    CFW_RGB_EFFECT_ANALOG_JELLY = 13,
+    CFW_RGB_EFFECT_ANALOG_BOMB = 14,
+    CFW_RGB_EFFECT_ANALOG_MIXING = 15,
+    CFW_RGB_EFFECT_SNAKE = 16,
 } cfw_rgb_effect_t;
 
 #define CFW_RGB_WOOT_EFFECTS_MAX 96U
@@ -46,9 +50,10 @@ typedef enum {
 
 typedef struct {
     cfw_rgb_effect_t effect;
-    uint8_t brightness;      /* 0..255 */
-    uint8_t speed;           /* 1..20 */
-    uint8_t direction;       /* 0=Left, 1=Right, 2=Up, 3=Down */
+    cfw_rgb_effect_t overlay_effect; /* 第 2+ 層疊加互動特效（OFF = 無疊加） */
+    uint8_t brightness;              /* 0..255 */
+    uint8_t speed;                   /* 1..20 */
+    uint8_t direction;               /* 0=Left, 1=Right, 2=Up, 3=Down */
     uint8_t palette;         /* 0=Rainbow, 1=Navy, 2=Fire, 3=Summer, 4=Hot, 5=BlueSpectrum */
     uint8_t base_brightness; /* 互動特效底色亮度百分比 0..100 */
     uint16_t caps_color_565; /* CapsLock 指示燈色 (0xFFFF = 跟隨主燈效) */
@@ -56,6 +61,7 @@ typedef struct {
     uint16_t scroll_color_565;
     uint16_t num_color_565;
     cfw_rgb_color_t primary_color;
+    cfw_rgb_color_t secondary_color; /* Spiral / Noise / AnalogMixing 次要色 */
     cfw_rgb_color_t per_key_colors[CFW_RGB_LED_COUNT];
     bool use_per_key;
     uint8_t woot_effects_len;

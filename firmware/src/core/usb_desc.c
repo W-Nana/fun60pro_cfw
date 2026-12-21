@@ -57,7 +57,7 @@ static const uint8_t g_report_desc_placeholder[] = {
     0x01U, /*   Report Count (1) */
     0x81U,
     0x01U, /*   Input (Const) */
-    /* 6 Analog Axes: X, Y, Z, Rx, Ry, Rz (6 bytes, 0..255) */
+    /* 7 Analog Axes: X, Y, Z, Rx, Ry, Rz, Slider(Rudder) (7 bytes, 0..255) */
     0x09U,
     0x30U, /*   Usage (X) */
     0x09U,
@@ -70,6 +70,8 @@ static const uint8_t g_report_desc_placeholder[] = {
     0x34U, /*   Usage (Ry) */
     0x09U,
     0x35U, /*   Usage (Rz) */
+    0x09U,
+    0x36U, /*   Usage (Slider / Rudder) */
     0x15U,
     0x00U, /*   Logical Minimum (0) */
     0x26U,
@@ -78,14 +80,14 @@ static const uint8_t g_report_desc_placeholder[] = {
     0x75U,
     0x08U, /*   Report Size (8) */
     0x95U,
-    0x06U, /*   Report Count (6) */
+    0x07U, /*   Report Count (7) */
     0x81U,
     0x02U, /*   Input (Data, Var, Abs) */
-    /* 3 bytes padding -> 12 bytes total */
+    /* 2 bytes padding -> 12 bytes total */
     0x75U,
     0x08U, /*   Report Size (8) */
     0x95U,
-    0x03U, /*   Report Count (3) */
+    0x02U, /*   Report Count (2) */
     0x81U,
     0x01U, /*   Input (Const) */
     0xC0U, /* End Collection */

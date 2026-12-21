@@ -3218,9 +3218,10 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
         return CFW_WOOT_OK;
     }
 
-    case 0x16U: { /* Output 0x16: RgbProfileCore 寫入（Base 亮度 + effectsV2 15 種動態燈效） */
+    case 0x16U: { /* Output 0x16: RgbProfileCore 寫入（Base 亮度 + effectsV2 15 種特效與多層疊加） */
         if (prof != NULL) {
             bool got_effects = false;
+            prof->rgb.overlay_effect = CFW_RGB_EFFECT_OFF;
             size_t pos = 0U;
             while (pos < (size_t)body_len) {
                 uint32_t tag = 0U;
@@ -3300,49 +3301,63 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                         lp + plen > lend) {
                                         break;
                                     }
-                                    got_effects = true;
-                                    /* 將 Wootility RgbEffectLayer oneof (1..15) 映射至核心燈效引擎 */
+                                    cfw_rgb_effect_t mapped_eff = CFW_RGB_EFFECT_STATIC;
+                                    /* 將 Wootility RgbEffectLayer oneof (1..15) 精確映射至 15 種核心特效 */
                                     switch (ef) {
                                     case 1U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_WAVE;
+                                        mapped_eff = CFW_RGB_EFFECT_WAVE;
                                         break;
                                     case 2U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_SCAN;
+                                        mapped_eff = CFW_RGB_EFFECT_SCAN;
                                         break;
                                     case 3U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_BREATHING;
+                                        mapped_eff = CFW_RGB_EFFECT_BREATHING;
                                         break;
                                     case 4U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_RAINBOW;
+                                        mapped_eff = CFW_RGB_EFFECT_RAINBOW;
                                         break;
                                     case 5U:
-                                    case 8U:
-                                    case 9U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_RIPPLE;
+                                        mapped_eff = CFW_RGB_EFFECT_RIPPLE;
                                         break;
                                     case 6U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_REACTIVE;
+                                        mapped_eff = CFW_RGB_EFFECT_REACTIVE;
                                         break;
                                     case 7U:
+                                        mapped_eff = CFW_RGB_EFFECT_ANALOG_TOUCH;
+                                        break;
+                                    case 8U:
+                                        mapped_eff = CFW_RGB_EFFECT_ANALOG_JELLY;
+                                        break;
+                                    case 9U:
+                                        mapped_eff = CFW_RGB_EFFECT_ANALOG_BOMB;
+                                        break;
                                     case 10U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_ANALOG_TOUCH;
+                                        mapped_eff = CFW_RGB_EFFECT_ANALOG_MIXING;
                                         break;
                                     case 11U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_RAPID_TRIGGER;
+                                        mapped_eff = CFW_RGB_EFFECT_RAPID_TRIGGER;
                                         break;
                                     case 12U:
-                                    case 15U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_SPIRAL;
+                                        mapped_eff = CFW_RGB_EFFECT_SNAKE;
                                         break;
                                     case 13U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_HEATMAP;
+                                        mapped_eff = CFW_RGB_EFFECT_HEATMAP;
                                         break;
                                     case 14U:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_NOISE;
+                                        mapped_eff = CFW_RGB_EFFECT_NOISE;
+                                        break;
+                                    case 15U:
+                                        mapped_eff = CFW_RGB_EFFECT_SPIRAL;
                                         break;
                                     default:
-                                        prof->rgb.effect = CFW_RGB_EFFECT_STATIC;
+                                        mapped_eff = CFW_RGB_EFFECT_STATIC;
                                         break;
+                                    }
+                                    if (!got_effects) {
+                                        prof->rgb.effect = mapped_eff;
+                                        got_effects = true;
+                                    } else {
+                                        prof->rgb.overlay_effect = mapped_eff;
                                     }
                                     /* 解析各特效常用參數（色盤、速度、方向、底色亮度） */
                                     size_t pp = lp;
@@ -3432,9 +3447,13 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                                 } else if (pf == 3U) {
                                                     prof->rgb.direction = (uint8_t)(pv & 0x03U);
                                                 }
-                                            } else if (ef == 14U) { /* noise: 1=primary, 3=speed */
+                                            } else if (ef ==
+                                                       14U) { /* noise: 1=primary, 2=sec, 3=speed */
                                                 if (pf == 1U && pv != 0xFFFFU) {
                                                     prof->rgb.primary_color =
+                                                        cfw_rgb_from_rgb565((uint16_t)pv);
+                                                } else if (pf == 2U && pv != 0xFFFFU) {
+                                                    prof->rgb.secondary_color =
                                                         cfw_rgb_from_rgb565((uint16_t)pv);
                                                 } else if (pf == 3U) {
                                                     uint32_t sp = (pv + 9U) / 10U;
@@ -3443,9 +3462,13 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                                                       ? 1U
                                                                       : ((sp > 20U) ? 20U : sp));
                                                 }
-                                            } else if (ef == 15U) { /* spiral: 1=primary, 3=speed */
+                                            } else if (
+                                                ef == 15U) { /* spiral: 1=primary, 2=sec, 3=speed */
                                                 if (pf == 1U && pv != 0xFFFFU) {
                                                     prof->rgb.primary_color =
+                                                        cfw_rgb_from_rgb565((uint16_t)pv);
+                                                } else if (pf == 2U && pv != 0xFFFFU) {
+                                                    prof->rgb.secondary_color =
                                                         cfw_rgb_from_rgb565((uint16_t)pv);
                                                 } else if (pf == 3U) {
                                                     /* sint32 zigzag 解碼取絕對值作為速度 */
@@ -3475,9 +3498,6 @@ cfw_woot_status_t cfw_woot_handle_output_packet(cfw_woot_ctx_t *ctx, const uint8
                                 }
                             }
                             epos = lend;
-                            if (got_effects) {
-                                break;
-                            }
                         } else if (!pb_skip_field(body, eend, &epos, (uint8_t)(ltag & 0x07U))) {
                             break;
                         }
@@ -4035,6 +4055,7 @@ void cfw_woot_build_gamepad_report_ex(const cfw_gamepad_profile_t *gp,
     out_report[6] = 128U;  /* Rx 中立 */
     out_report[7] = 128U;  /* Ry 中立 */
     out_report[8] = 0U;    /* Rz / RightTrigger 歸零 */
+    out_report[9] = 0U;    /* Slider / Rudder 歸零 */
 
     if (gp == NULL || states == NULL) {
         return;
@@ -4053,8 +4074,15 @@ void cfw_woot_build_gamepad_report_ex(const cfw_gamepad_profile_t *gp,
     uint8_t rx_pos = 0U;
     uint8_t ry_neg = 0U;
     uint8_t ry_pos = 0U;
+    uint8_t z_neg = 0U;
+    uint8_t z_pos = 0U;
+    uint8_t rz_neg = 0U;
+    uint8_t rz_pos = 0U;
     uint8_t lt_val = 0U;
     uint8_t rt_val = 0U;
+    uint8_t slider_val = 0U;
+    bool has_z_bidir = false;
+    bool has_rz_bidir = false;
 
     for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
         uint8_t code = gp->map[k];
@@ -4104,10 +4132,24 @@ void cfw_woot_build_gamepad_report_ex(const cfw_gamepad_profile_t *gp,
             rx_neg = max_u8(rx_neg, val);
         } else if (off == 20U) { /* RS_Right / RX2 */
             rx_pos = max_u8(rx_pos, val);
-        } else if (off == 23U || off == 28U || off == 29U) { /* LT / Throttle / Z1 / Z2 */
+        } else if (off == 23U || off == 25U) { /* LT / Throttle / Accelerator */
             lt_val = max_u8(lt_val, val);
-        } else if (off == 24U || off == 30U || off == 31U) { /* RT / Elevator / RZ1 / RZ2 */
+        } else if (off == 24U || off == 27U) { /* RT / Elevator / Trigger */
             rt_val = max_u8(rt_val, val);
+        } else if (off == 26U) { /* Rudder -> Slider 軸 */
+            slider_val = max_u8(slider_val, val);
+        } else if (off == 28U) { /* Z1 (Z 軸負向) */
+            z_neg = max_u8(z_neg, val);
+            has_z_bidir = true;
+        } else if (off == 29U) { /* Z2 (Z 軸正向) */
+            z_pos = max_u8(z_pos, val);
+            has_z_bidir = true;
+        } else if (off == 30U) { /* RZ1 (Rz 軸負向) */
+            rz_neg = max_u8(rz_neg, val);
+            has_rz_bidir = true;
+        } else if (off == 31U) { /* RZ2 (Rz 軸正向) */
+            rz_pos = max_u8(rz_pos, val);
+            has_rz_bidir = true;
         } else if (off == 32U && dig) { /* HatUp */
             hat_u = true;
         } else if (off == 33U && dig) { /* HatDown */
@@ -4153,10 +4195,11 @@ void cfw_woot_build_gamepad_report_ex(const cfw_gamepad_profile_t *gp,
     out_report[2] = hat;
     out_report[3] = lx;
     out_report[4] = ly;
-    out_report[5] = lt_val;
+    out_report[5] = has_z_bidir ? combine_axis(z_neg, z_pos, gp->snappy_joystick) : lt_val;
     out_report[6] = rx;
     out_report[7] = ry;
-    out_report[8] = rt_val;
+    out_report[8] = has_rz_bidir ? combine_axis(rz_neg, rz_pos, gp->snappy_joystick) : rt_val;
+    out_report[9] = slider_val;
 }
 
 void cfw_woot_build_gamepad_report(const cfw_gamepad_profile_t *gp,

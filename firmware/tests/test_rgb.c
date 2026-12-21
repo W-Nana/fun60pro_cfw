@@ -129,6 +129,23 @@ static void test_rgb_wootility_effects_and_analog_touch(void) {
     state.active_layer_mask = 0U;
     cfw_rgb_render_analog(&state, &prof, pressed, analog, 5000U, false);
     CFW_ASSERT_TRUE(!state.ripples[0].active);
+
+    /* Analog Mixing（依類比深度由主色混合至次要色）與多層特效疊加 (Static + Analog Touch) */
+    prof.effect = CFW_RGB_EFFECT_ANALOG_MIXING;
+    prof.primary_color = (cfw_rgb_color_t){0U, 0U, 255U};
+    prof.secondary_color = (cfw_rgb_color_t){255U, 0U, 0U};
+    prof.brightness = 255U;
+    analog[16] = 255U;
+    cfw_rgb_render_analog(&state, &prof, pressed, analog, 5100U, false);
+    CFW_ASSERT_TRUE(state.frame_keys[16].r >= 250U && state.frame_keys[0].b >= 250U);
+
+    prof.effect = CFW_RGB_EFFECT_STATIC;
+    prof.overlay_effect = CFW_RGB_EFFECT_ANALOG_TOUCH;
+    prof.primary_color = (cfw_rgb_color_t){0U, 0U, 100U};
+    prof.secondary_color = (cfw_rgb_color_t){200U, 0U, 0U};
+    cfw_rgb_render_analog(&state, &prof, pressed, analog, 5200U, false);
+    CFW_ASSERT_TRUE(state.frame_keys[16].r >= 190U && state.frame_keys[16].b >= 95U);
+    CFW_ASSERT_EQ_UINT(0U, state.frame_keys[0].r);
 }
 
 int main(void) {

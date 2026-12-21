@@ -980,6 +980,46 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
     CFW_ASSERT_EQ_UINT(1U, cfg.profiles[0].keymap.socd_pairs[0].layer);
     CFW_ASSERT_TRUE(cfg.profiles[0].keymap.socd_pairs[0].input_both_bottom_out);
 
+    /* 驗證 OUT 0x16 多層 RGB 特效（Layer 1=Wave + Layer 2=AnalogTouch 疊加） */
+    const uint8_t out_rgb_multi[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x16U,
+        0x01U,
+        0x0EU,
+        0x00U,
+        0x22U,
+        0x0CU, /* f4: effectsV2 (len 12) */
+        0x0AU,
+        0x04U,
+        0x0AU,
+        0x02U,
+        0x08U,
+        0x01U, /* layer 1: wave(Navy) */
+        0x0AU,
+        0x04U,
+        0x3AU,
+        0x02U,
+        0x08U,
+        0x0AU, /* layer 2: analog_touch(base=10) */
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_rgb_multi, sizeof(out_rgb_multi),
+                                                    resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT((uint32_t)CFW_RGB_EFFECT_WAVE, (uint32_t)cfg.profiles[0].rgb.effect);
+    CFW_ASSERT_EQ_UINT((uint32_t)CFW_RGB_EFFECT_ANALOG_TOUCH,
+                       (uint32_t)cfg.profiles[0].rgb.overlay_effect);
+
+    /* 驗證 Gamepad Rudder(0x78+26) -> Slider(byte 9) 與 Z1/Z2 雙向軸 */
+    cfg.profiles[0].gamepad.map[0] = (uint8_t)(0x78U + 26U); /* Rudder */
+    cfg.profiles[0].gamepad.map[1] = (uint8_t)(0x78U + 29U); /* Z2 (+) */
+    gp_states[0].travel_cmm = 400U;
+    gp_states[1].travel_cmm = 400U;
+    cfw_woot_build_gamepad_report(&cfg.profiles[0].gamepad, gp_states, gp_pressed, gp_rep);
+    CFW_ASSERT_EQ_UINT(255U, gp_rep[9]); /* Slider = Rudder 255 */
+    CFW_ASSERT_EQ_UINT(255U, gp_rep[5]); /* Z 軸正向滿推 255 */
+
     /* 驗證 cmd=38 (RELOAD_PROFILE / Discard) 應標記 reload_requested */
     const uint8_t reload_req[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 38U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, reload_req, sizeof(reload_req),
