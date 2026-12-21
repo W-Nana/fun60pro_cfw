@@ -102,8 +102,8 @@ SECTIONS
         _edata = .;
     } >RAM AT> FLASH
 
-    /* 未初始化資料區段（開機清零） */
-    .bss :
+    /* 未初始化資料區段（開機清零，不佔用 FLASH 映像空間） */
+    .bss (NOLOAD) :
     {
         . = ALIGN(4);
         _sbss = .;
@@ -116,8 +116,8 @@ SECTIONS
         __bss_end__ = _ebss;
     } >RAM
 
-    /* 確保 RAM 足夠容納最小 Heap 與 Stack */
-    ._user_heap_stack :
+    /* 確保 RAM 足夠容納最小 Heap 與 Stack（不佔用 FLASH 映像空間） */
+    ._user_heap_stack (NOLOAD) :
     {
         . = ALIGN(8);
         PROVIDE(end = .);

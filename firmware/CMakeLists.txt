@@ -14,24 +14,55 @@ target_compile_options(cfw_warnings INTERFACE
 )
 
 # 1. 硬體無關核心函式庫（可於主機原生測試，也可直接連結進 AT32F405 韌體）
-add_library(cfw_core STATIC
-    src/core/hall.c
-    src/core/wootility.c
-)
+if(CFW_BUILD_HOST_TESTS OR CFW_BUILD_FIRMWARE)
+    add_library(cfw_core STATIC
+        src/core/hall.c
+        src/core/wootility.c
+    )
 
-add_dependencies(cfw_core cfw_generate_board)
+    add_dependencies(cfw_core cfw_generate_board)
 
-target_include_directories(cfw_core
-    PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/include"
-        "${CFW_GENERATED_DIR}"
-)
+    target_include_directories(cfw_core
+        PUBLIC
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CFW_GENERATED_DIR}"
+    )
 
-target_link_libraries(cfw_core PRIVATE cfw_warnings)
+    target_link_libraries(cfw_core PRIVATE cfw_warnings)
+endif()
 
 # 2. 主機端單元測試
 if(CFW_BUILD_HOST_TESTS)
     add_subdirectory(tests)
+endif()
+
+# 2.5 AT32F405 最小 Auto-Fallback 安全寫入探針韌體（無外部 BSP 與 libc 相依）
+if(CFW_BUILD_SAFE_PROBE)
+    set(CFW_PROBE_LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/src/bsp/linker/at32f405_app.ld")
+    set(CFW_PROBE_ELF "fun60pro_safe_probe.elf")
+    set(CFW_PROBE_BIN "${CMAKE_CURRENT_BINARY_DIR}/fun60pro_safe_probe.bin")
+
+    add_executable(${CFW_PROBE_ELF}
+        src/bsp/safe_probe.c
+    )
+
+    target_link_libraries(${CFW_PROBE_ELF} PRIVATE cfw_warnings)
+
+    target_link_options(${CFW_PROBE_ELF} PRIVATE
+        "-T${CFW_PROBE_LINKER_SCRIPT}"
+        "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/fun60pro_safe_probe.map"
+    )
+
+    set_target_properties(${CFW_PROBE_ELF} PROPERTIES
+        LINK_DEPENDS "${CFW_PROBE_LINKER_SCRIPT}"
+    )
+
+    add_custom_command(TARGET ${CFW_PROBE_ELF} POST_BUILD
+        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CFW_PROBE_ELF}> "${CFW_PROBE_BIN}"
+        COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${CFW_PROBE_ELF}>
+        COMMENT "正在產生安全寫入探針二進位映像檔 ${CFW_PROBE_BIN}..."
+        VERBATIM
+    )
 endif()
 
 # 3. Artery AT32F405 ARM 韌體映像檔目標

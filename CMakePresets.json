@@ -62,6 +62,20 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug"
       }
+    },
+    {
+      "name": "arm-safe-probe",
+      "displayName": "ARM Safe Probe（AT32F405 最小 Auto-Fallback 測試韌體，Clang+LLD）",
+      "generator": "Ninja",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/clang-arm-none-eabi.cmake",
+      "binaryDir": "${sourceDir}/build/arm-safe-probe",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "CFW_BUILD_HOST_TESTS": "OFF",
+        "CFW_BUILD_FIRMWARE": "OFF",
+        "CFW_BUILD_SAFE_PROBE": "ON",
+        "CFW_BOARD": "fun60pro"
+      }
     }
   ],
   "buildPresets": [
@@ -80,6 +94,10 @@
     {
       "name": "arm-fun60pro-debug",
       "configurePreset": "arm-fun60pro-debug"
+    },
+    {
+      "name": "arm-safe-probe",
+      "configurePreset": "arm-safe-probe"
     }
   ],
   "testPresets": [

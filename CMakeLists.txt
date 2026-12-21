@@ -14,6 +14,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # 建置選項
 option(CFW_BUILD_HOST_TESTS "建置主機端原生 C 單元測試（不需要 ARM 工具鏈與 BSP）" ON)
 option(CFW_BUILD_FIRMWARE "建置 AT32F405 ARM 韌體映像檔" OFF)
+option(CFW_BUILD_SAFE_PROBE "建置 AT32F405 最小 Auto-Fallback 安全寫入探針映像檔（免 BSP）" OFF)
 set(CFW_BOARD "fun60pro" CACHE STRING "目標鍵盤板級設定名稱（對應 boards/<name>.toml）")
 set(CFW_BSP_DIR "${CMAKE_SOURCE_DIR}/vendor/AT32F402_405_Firmware_Library" CACHE PATH "Artery AT32F402_405 官方 BSP 路徑")
 
