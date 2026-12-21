@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .gen_board import generate_board_files
 from .image_check import verify_firmware_image
+from .probe import find_ry5088_devices, parse_get_infor, read_only_query
 
 ARTERY_BSP_REPO = "https://github.com/ArteryTek/AT32F402_405_Firmware_Library.git"
 
@@ -80,6 +81,42 @@ def _cmd_check_env(args: argparse.Namespace) -> int:
     return 1 if missing_required else 0
 
 
+def _cmd_probe(_args: argparse.Namespace) -> int:
+    devices = find_ry5088_devices()
+    if not devices:
+        print("未偵測到連接中的 RY5088 / MonsGeek 裝置（3151:502D / 5030 / 502A）。")
+        return 1
+
+    print(f"偵測到 {len(devices)} 個 RY5088 裝置（純唯讀模式，未寫入任何資料）：")
+    for dev in devices:
+        print(
+            f"  - {dev.hidraw_path} | {dev.vid:04X}:{dev.pid:04X}"
+            f" | 模式={dev.mode} | 名稱={dev.hid_name}"
+        )
+        if dev.mode == "normal":
+            try:
+                raw_infor = read_only_query(dev.hidraw_path, 0x8F)
+                parsed = parse_get_infor(raw_infor)
+                if parsed is not None:
+                    dev_id, version = parsed
+                    print(
+                        f"      GET_INFOR -> dev_id={dev_id} (0x{dev_id:04X}), 韌體版本={version}"
+                    )
+                else:
+                    print(f"      GET_INFOR -> 無法解析回應：{raw_infor[:12].hex(' ')}")
+
+                raw_prof = read_only_query(dev.hidraw_path, 0x84)
+                raw_rate = read_only_query(dev.hidraw_path, 0x83)
+                print(
+                    f"      GET_PROFILE -> {raw_prof[1]}"
+                    f" | GET_REPORT -> {raw_rate[1]:02X} {raw_rate[2]:02X}"
+                )
+            except OSError as exc:
+                print(f"      查詢失敗（請確認 udev 權限）：{exc}", file=sys.stderr)
+                return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """建立命令列參數解析器。"""
     parser = argparse.ArgumentParser(
@@ -109,6 +146,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_env = sub.add_parser("check-env", help="檢查本機建置與刷機工具鏈狀態")
     p_env.add_argument("--repo-root", type=Path, default=Path("."), help="專案根目錄")
     p_env.set_defaults(func=_cmd_check_env)
+
+    p_probe = sub.add_parser("probe", help="以純唯讀模式探測本機連接的 RY5088 鍵盤資訊")
+    p_probe.set_defaults(func=_cmd_probe)
 
     return parser
 

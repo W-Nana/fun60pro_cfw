@@ -9,6 +9,7 @@ import pytest
 
 from fun60pro_tools.gen_board import generate_board_files, load_board_config
 from fun60pro_tools.image_check import APP_MAX_SIZE, APP_ORIGIN, SRAM_END, verify_firmware_image
+from fun60pro_tools.probe import build_vendor_cmd_bit7, parse_get_infor, read_only_query
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -95,3 +96,18 @@ def test_verify_firmware_image_valid_and_invalid(tmp_path: Path) -> None:
     res_bad = verify_firmware_image(bad_bin)
     assert res_bad.ok is False
     assert len(res_bad.errors) >= 3
+
+
+def test_probe_protocol_helpers(tmp_path: Path) -> None:
+    """確認 Bit7 校驗和、GET_INFOR 解析與唯讀指令防護正常運作。"""
+    cmd = build_vendor_cmd_bit7(0x8F)
+    assert len(cmd) == 64
+    assert (sum(cmd[:8]) & 0xFF) == 0xFF
+
+    sample_infor = bytes.fromhex("8f0009000000000903" + "00" * 55)
+    assert parse_get_infor(sample_infor) == (2304, "v309")
+
+    # 寫入類指令（bit7=0，例如 0x7F ENTER_BOOTLOADER）必須被唯讀介面直接拒絕
+    with pytest.raises(ValueError, match="僅允許 GET 唯讀指令"):
+        read_only_query(tmp_path / "fake_hidraw", 0x7F, b"\x55\xaa\x55\xaa")
+

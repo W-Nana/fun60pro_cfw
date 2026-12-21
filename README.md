@@ -62,6 +62,7 @@ uv run fun60pro verify-image build/arm-fun60pro-release/firmware/fun60pro_cfw_fu
 
 ## 技術文件
 
+- [AGENTS.md（開發與硬體安全約束）](AGENTS.md)
 - [系統架構設計](docs/architecture.md)
 - [FUN60 Pro / AT32F405 硬體規格與記憶體配置](docs/hardware.md)
 - [Wootility 協定相容層設計](docs/wootility-protocol.md)
