@@ -1383,6 +1383,81 @@ static void test_woot_linked_profiles_and_events(void) {
     CFW_ASSERT_EQ_UINT(100U, ctx.global_act_cmm[0]); /* 全域快取同步更新 */
 }
 
+static void test_woot_bench_stats_and_all_raw_adc(void) {
+    cfw_config_blob_t cfg;
+    cfw_keymap_runtime_t km_rt;
+    cfw_rgb_state_t rgb_st;
+    cfw_woot_ctx_t ctx;
+    uint16_t raw_adc[CFW_MATRIX_SITES];
+    cfw_hall_calibration_t cal[CFW_MATRIX_KEY_COUNT];
+    cfw_hall_key_state_t hall[CFW_MATRIX_KEY_COUNT];
+
+    cfw_config_load_defaults(&cfg);
+    cfw_keymap_runtime_init(&km_rt);
+    cfw_rgb_state_init(&rgb_st);
+    cfw_woot_init(&ctx, CFW_USB_VID, CFW_USB_PID, &cfg, &km_rt, &rgb_st);
+
+    memset(raw_adc, 0, sizeof(raw_adc));
+    for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        cfw_hall_cal_init(&cal[k], true);
+        cfw_hall_state_init(&hall[k]);
+        cal[k].baseline_adc = (uint16_t)(2200U + k);
+        cal[k].bottom_adc = (uint16_t)(1200U + k);
+        hall[k].travel_cmm = (uint16_t)(k * 5U);
+        raw_adc[k] = (uint16_t)(2100U + k);
+    }
+    cfw_woot_bind_diagnostics(&ctx, raw_adc, cal, hall);
+
+    /* 餵入不同耗時樣本驗證拆解與 8 區間直方圖 */
+    cfw_woot_record_scan_breakdown_us(&ctx, 95UL, 80UL, 15UL);
+    cfw_woot_record_scan_breakdown_us(&ctx, 115UL, 95UL, 20UL);
+    cfw_woot_record_scan_breakdown_us(&ctx, 180UL, 130UL, 50UL);
+    cfw_woot_record_scan_breakdown_us(&ctx, 280UL, 175UL, 105UL);
+    cfw_woot_record_scan_breakdown_us(&ctx, 320UL, 180UL, 140UL);
+
+    uint8_t resp[260];
+    size_t resp_len = 0U;
+    const uint8_t req_bench[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_BENCH_STATS, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_bench, sizeof(req_bench), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_EQ_UINT(56U, resp[5]);
+    /* min=95, max=320, window_frames=5 */
+    uint32_t min_us = (uint32_t)resp[7] | ((uint32_t)resp[8] << 8) | ((uint32_t)resp[9] << 16) |
+                      ((uint32_t)resp[10] << 24);
+    uint32_t max_us = (uint32_t)resp[11] | ((uint32_t)resp[12] << 8) | ((uint32_t)resp[13] << 16) |
+                      ((uint32_t)resp[14] << 24);
+    uint32_t win_frames = (uint32_t)resp[27] | ((uint32_t)resp[28] << 8) |
+                          ((uint32_t)resp[29] << 16) | ((uint32_t)resp[30] << 24);
+    CFW_ASSERT_EQ_UINT(95UL, min_us);
+    CFW_ASSERT_EQ_UINT(320UL, max_us);
+    CFW_ASSERT_EQ_UINT(5UL, win_frames);
+    /* a0=1 後視窗應已歸零 */
+    CFW_ASSERT_EQ_UINT(0UL, ctx.perf.window_frames);
+    CFW_ASSERT_EQ_UINT(0UL, ctx.perf.window_max_scan_us);
+
+    /* 測試 GET_ALL_RAW_ADC (0xB5) 回傳 61*2 = 122 bytes：baseline(a0=1) 與 travel(a0=2) */
+    const uint8_t req_base[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_ALL_RAW_ADC, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_base, sizeof(req_base), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_EQ_UINT(CFW_MATRIX_KEY_COUNT * 2U, resp[5]);
+    uint16_t b0 = (uint16_t)resp[7] | (uint16_t)((uint16_t)resp[8] << 8);
+    uint16_t b10 = (uint16_t)resp[7 + 20] | (uint16_t)((uint16_t)resp[8 + 20] << 8);
+    CFW_ASSERT_EQ_UINT(2200U, b0);
+    CFW_ASSERT_EQ_UINT(2210U, b10);
+
+    const uint8_t req_trv[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_ALL_RAW_ADC, 2U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_trv, sizeof(req_trv), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    uint16_t t5 = (uint16_t)resp[7 + 10] | (uint16_t)((uint16_t)resp[8 + 10] << 8);
+    CFW_ASSERT_EQ_UINT(25U, t5);
+}
+
 int main(void) {
     printf("執行 Wootility 60HE (v2) 協定與 USB 描述子核心單元測試...\n");
     CFW_RUN_TEST(test_woot_handshake_serial_and_update_mode);
@@ -1391,5 +1466,6 @@ int main(void) {
     CFW_RUN_TEST(test_woot_rejects_invalid_and_unsupported);
     CFW_RUN_TEST(test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf);
     CFW_RUN_TEST(test_woot_linked_profiles_and_events);
+    CFW_RUN_TEST(test_woot_bench_stats_and_all_raw_adc);
     CFW_TEST_SUMMARY();
 }

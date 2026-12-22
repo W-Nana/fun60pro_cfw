@@ -1922,6 +1922,7 @@ void cfw_woot_init(cfw_woot_ctx_t *ctx, uint16_t vid, uint16_t pid, cfw_config_b
     ctx->keymap_rt = keymap_rt;
     ctx->rgb_state = rgb_state;
     ctx->save_tracker = 1UL;
+    ctx->perf.min_scan_us = 0xFFFFFFFFUL;
     sync_profile_global_cache(ctx);
 }
 
@@ -1936,23 +1937,82 @@ void cfw_woot_set_mcu_uid(cfw_woot_ctx_t *ctx, const uint8_t uid[12]) {
     memcpy(ctx->mcu_uid, uid, 12U);
 }
 
-void cfw_woot_record_scan_us(cfw_woot_ctx_t *ctx, uint32_t scan_us) {
+static uint32_t ema_u32_shift3(uint32_t current, uint32_t sample) {
+    int32_t diff = (int32_t)sample - (int32_t)current;
+    int32_t step = (diff >= 0) ? (diff >> 3) : -((-diff) >> 3);
+    if (step == 0 && diff != 0) {
+        step = (diff > 0) ? 1 : -1;
+    }
+    int32_t next = (int32_t)current + step;
+    return (next < 0) ? 0UL : (uint32_t)next;
+}
+
+static uint8_t perf_hist_bucket_index(uint32_t us) {
+    if (us < 100UL) {
+        return 0U;
+    }
+    if (us < 125UL) {
+        return 1U;
+    }
+    if (us < 150UL) {
+        return 2U;
+    }
+    if (us < 175UL) {
+        return 3U;
+    }
+    if (us < 200UL) {
+        return 4U;
+    }
+    if (us < 250UL) {
+        return 5U;
+    }
+    if (us < 300UL) {
+        return 6U;
+    }
+    return 7U;
+}
+
+void cfw_woot_reset_bench_window(cfw_woot_ctx_t *ctx) {
     if (ctx == NULL) {
         return;
     }
-    ctx->perf.last_scan_us = scan_us;
-    if (scan_us > ctx->perf.peak_scan_us) {
-        ctx->perf.peak_scan_us = scan_us;
+    ctx->perf.min_scan_us = 0xFFFFFFFFUL;
+    ctx->perf.window_max_scan_us = 0UL;
+    ctx->perf.window_frames = 0UL;
+    memset(ctx->perf.hist_buckets, 0, sizeof(ctx->perf.hist_buckets));
+}
+
+void cfw_woot_record_scan_breakdown_us(cfw_woot_ctx_t *ctx, uint32_t total_us, uint32_t hw_us,
+                                       uint32_t sw_us) {
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->perf.last_scan_us = total_us;
+    if (total_us > ctx->perf.peak_scan_us) {
+        ctx->perf.peak_scan_us = total_us;
+    }
+    if (total_us < ctx->perf.min_scan_us) {
+        ctx->perf.min_scan_us = total_us;
+    }
+    if (total_us > ctx->perf.window_max_scan_us) {
+        ctx->perf.window_max_scan_us = total_us;
     }
     if (ctx->perf.scan_frames == 0UL) {
-        ctx->perf.avg_scan_us = scan_us;
+        ctx->perf.avg_scan_us = total_us;
+        ctx->perf.hw_scan_avg_us = hw_us;
+        ctx->perf.sw_post_avg_us = sw_us;
     } else {
-        /* 零除法指數平滑平均（alpha = 1/8） */
-        int32_t diff = (int32_t)scan_us - (int32_t)ctx->perf.avg_scan_us;
-        int32_t step = (diff >= 0) ? (diff >> 3) : -((-diff) >> 3);
-        ctx->perf.avg_scan_us = (uint32_t)((int32_t)ctx->perf.avg_scan_us + step);
+        ctx->perf.avg_scan_us = ema_u32_shift3(ctx->perf.avg_scan_us, total_us);
+        ctx->perf.hw_scan_avg_us = ema_u32_shift3(ctx->perf.hw_scan_avg_us, hw_us);
+        ctx->perf.sw_post_avg_us = ema_u32_shift3(ctx->perf.sw_post_avg_us, sw_us);
     }
+    ctx->perf.hist_buckets[perf_hist_bucket_index(total_us)]++;
+    ctx->perf.window_frames++;
     ctx->perf.scan_frames++;
+}
+
+void cfw_woot_record_scan_us(cfw_woot_ctx_t *ctx, uint32_t scan_us) {
+    cfw_woot_record_scan_breakdown_us(ctx, scan_us, scan_us, 0UL);
 }
 
 void cfw_woot_bind_diagnostics(cfw_woot_ctx_t *ctx, const uint16_t *raw_adc,
@@ -3091,6 +3151,51 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         }
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, (size_t)(2U + page_cnt * 4U), resp,
                             resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_BENCH_STATS: {
+        /* 讀取 56B 基準統計（min, window_max, avg, hw_avg, sw_avg, window_frames, hist[8]）；
+         * a0 == 1 時於讀取後立即重置統計視窗 */
+        uint8_t out[24U + CFW_PERF_HIST_BUCKETS * 4U];
+        uint32_t min_us = (ctx->perf.window_frames > 0UL) ? ctx->perf.min_scan_us : 0UL;
+        write_u32_le(&out[0], min_us);
+        write_u32_le(&out[4], ctx->perf.window_max_scan_us);
+        write_u32_le(&out[8], ctx->perf.avg_scan_us);
+        write_u32_le(&out[12], ctx->perf.hw_scan_avg_us);
+        write_u32_le(&out[16], ctx->perf.sw_post_avg_us);
+        write_u32_le(&out[20], ctx->perf.window_frames);
+        for (uint32_t b = 0U; b < CFW_PERF_HIST_BUCKETS; ++b) {
+            write_u32_le(&out[24U + b * 4U], ctx->perf.hist_buckets[b]);
+        }
+        if (a0 == 1U) {
+            cfw_woot_reset_bench_window(ctx);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_ALL_RAW_ADC: {
+        /* 單次快照回傳全盤 61 鍵 16-bit 陣列（122B）：
+         *   a0=0: raw_adc | a0=1: baseline_adc | a0=2: travel_cmm | a0=3: bottom_adc */
+        if (ctx->diag_raw_adc == NULL || ctx->diag_cal == NULL || ctx->diag_hall == NULL ||
+            a0 > 3U) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        uint8_t out[CFW_MATRIX_KEY_COUNT * 2U];
+        for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+            uint16_t val = 0U;
+            if (a0 == 0U) {
+                uint8_t site = CFW_BOARD_KEY_TO_SITE[k];
+                val = (site < CFW_MATRIX_SITES) ? ctx->diag_raw_adc[site] : 0U;
+            } else if (a0 == 1U) {
+                val = ctx->diag_cal[k].baseline_adc;
+            } else if (a0 == 2U) {
+                val = ctx->diag_hall[k].travel_cmm;
+            } else {
+                val = ctx->diag_cal[k].bottom_adc;
+            }
+            write_u16_le(&out[k * 2U], val);
+        }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
     }
 
     default: {

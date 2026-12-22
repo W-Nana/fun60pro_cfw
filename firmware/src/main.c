@@ -258,6 +258,7 @@ int main(void) {
             .filter_shift = g_config.adc_filter_shift,
         };
         bsp_keyscan_scan_pipelined(g_raw_adc, process_column_hall_cb, &pctx);
+        uint32_t hw_done_cyc = bsp_cycles();
 
         /* 若關閉 Digital Keystroke 或啟用手把覆寫鍵盤，遮罩對應按鍵不送出普通鍵盤字元 */
         const bool *kb_in = g_pressed;
@@ -314,9 +315,12 @@ int main(void) {
             }
         }
 
-        /* 記錄本幀純掃描 + 運算 + 報表送出微秒延遲（DWT 硬體計數） */
-        uint32_t frame_us = bsp_cycles_to_us(bsp_cycles() - frame_start_cyc);
-        cfw_woot_record_scan_us(&g_woot_ctx, frame_us);
+        /* 記錄本幀純掃描 + 運算 + 報表送出微秒延遲（DWT 硬體計數拆解） */
+        uint32_t frame_end_cyc = bsp_cycles();
+        uint32_t hw_us = bsp_cycles_to_us(hw_done_cyc - frame_start_cyc);
+        uint32_t sw_us = bsp_cycles_to_us(frame_end_cyc - hw_done_cyc);
+        uint32_t frame_us = bsp_cycles_to_us(frame_end_cyc - frame_start_cyc);
+        cfw_woot_record_scan_breakdown_us(&g_woot_ctx, frame_us, hw_us, sw_us);
 
         /* ===== 次要任務：快捷切換、多媒體控制、Wootility 通道、Analog SDK、RGB 與落盤 ===== */
         if (g_keymap_rt.profile_select_event >= 0 &&

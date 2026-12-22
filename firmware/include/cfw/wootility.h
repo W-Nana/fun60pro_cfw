@@ -126,6 +126,8 @@ typedef enum {
     CFW_WOOT_CMD_SET_KEY_LAYERS = 0xB1U,
     CFW_WOOT_CMD_GET_KEY_RAW_ADC = 0xB2U,
     CFW_WOOT_CMD_GET_CMD_LOG = 0xB3U,
+    CFW_WOOT_CMD_GET_BENCH_STATS = 0xB4U,
+    CFW_WOOT_CMD_GET_ALL_RAW_ADC = 0xB5U,
 } cfw_woot_cmd_t;
 
 typedef enum {
@@ -137,12 +139,22 @@ typedef enum {
 } cfw_woot_status_t;
 
 /* 實機掃描與低延遲效能遙測（由主迴圈透過 DWT 週期計數器即時更新） */
+#define CFW_PERF_HIST_BUCKETS 8U
+
 typedef struct {
     uint32_t last_scan_us;  /* 最近一次全鍵掃描 + 核心運算耗時（µs） */
     uint32_t peak_scan_us;  /* 歷史峰值掃描耗時（µs） */
     uint32_t avg_scan_us;   /* 指數平滑平均掃描耗時（µs） */
     uint32_t scan_frames;   /* 累計完成全鍵掃描幀數 */
     uint32_t usb_kb_tx_cnt; /* 累計送出鍵盤報表數 */
+    /* Phase 0 基準診斷視窗遙測（可透過 GET_BENCH_STATS 重置視窗，零影響既有 0xAF 格式） */
+    uint32_t min_scan_us;        /* 視窗內最小整幀耗時（µs，無樣本時為 0xFFFFFFFF） */
+    uint32_t window_max_scan_us; /* 視窗內最大整幀耗時（µs） */
+    uint32_t hw_scan_avg_us;     /* 純硬體掃描 + 欄回呼平均耗時（µs） */
+    uint32_t sw_post_avg_us;     /* 後段鍵位/手把/USB 報表建構平均耗時（µs） */
+    uint32_t window_frames;      /* 視窗內累計幀數 */
+    /* 8 區間耗時直方圖：<100, 100..124, 125..149, 150..174, 175..199, 200..249, 250..299, >=300 */
+    uint32_t hist_buckets[CFW_PERF_HIST_BUCKETS];
 } cfw_perf_stats_t;
 
 #define CFW_WOOT_CMD_LOG_CAP 48U
@@ -221,8 +233,15 @@ bool cfw_woot_pop_event_packet(cfw_woot_ctx_t *ctx, uint8_t *out_report, size_t 
 /* 設定 12-byte MCU 唯一識別碼（由 AT32F405 UID 暫存器填入） */
 void cfw_woot_set_mcu_uid(cfw_woot_ctx_t *ctx, const uint8_t uid[12]);
 
-/* 更新單幀掃描微秒耗時遙測 */
+/* 更新單幀掃描微秒耗時遙測（向後相容包裝） */
 void cfw_woot_record_scan_us(cfw_woot_ctx_t *ctx, uint32_t scan_us);
+
+/* 更新單幀完整拆解微秒耗時（總耗時、硬體掃描+欄回呼、後段軟體報表）與直方圖 */
+void cfw_woot_record_scan_breakdown_us(cfw_woot_ctx_t *ctx, uint32_t total_us, uint32_t hw_us,
+                                       uint32_t sw_us);
+
+/* 重置基準診斷視窗統計（min/max/window_frames/直方圖） */
+void cfw_woot_reset_bench_window(cfw_woot_ctx_t *ctx);
 
 /* 綁定唯讀硬體 ADC／校準／磁軸診斷指標（供 GetKeyRawAdc 即時回傳） */
 void cfw_woot_bind_diagnostics(cfw_woot_ctx_t *ctx, const uint16_t *raw_adc,

@@ -8,6 +8,12 @@ from pathlib import Path
 import pytest
 
 from fun60pro_tools.backup import collect_readonly_backup, format_backup_summary
+from fun60pro_tools.bench import (
+    analyze_crosstalk,
+    compute_noise_summary,
+    parse_all_u16_snapshot,
+    parse_bench_stats,
+)
 from fun60pro_tools.flash import (
     CHIP_ID_MAGIC,
     build_app_slice,
@@ -252,6 +258,60 @@ def test_woot_reply_and_perf_stats_parser() -> None:
     assert stats.polling_hz == 8000
     assert stats.tachyon_mode is True
     assert stats.approx_scan_hz == pytest.approx(12500.0)
+
+
+def test_bench_stats_noise_and_crosstalk_analysis() -> None:
+    """確認 Phase 0 基準直方圖解析、RMS 雜訊換算與單鍵串擾偵測皆正確。"""
+    bench_payload = struct.pack(
+        "<6I8I",
+        98,
+        240,
+        118,
+        102,
+        16,
+        1000,
+        100,
+        800,
+        60,
+        30,
+        5,
+        5,
+        0,
+        0,
+    )
+    bs = parse_bench_stats(bench_payload)
+    assert bs is not None
+    assert bs.min_scan_us == 98
+    assert bs.hw_scan_avg_us == 102
+    assert bs.sw_post_avg_us == 16
+    assert bs.percentile_upper_us(0.50) == 124
+    assert bs.percentile_upper_us(0.95) == 149
+    assert bs.percentile_upper_us(0.99) == 174
+
+    snap_raw = struct.pack("<61H", *[2200 + i for i in range(61)])
+    snap = parse_all_u16_snapshot(snap_raw)
+    assert snap is not None
+    assert len(snap) == 61
+    assert snap[0] == 2200 and snap[60] == 2260
+
+    frames = [
+        (2200, 2100, 2000),
+        (2202, 2100, 2004),
+        (2198, 2100, 1996),
+        (2200, 2100, 2000),
+    ]
+    noise = compute_noise_summary(frames, baselines=(2200, 2100, 2000), bottoms=(1200, 1100, 1000))
+    assert noise.key_count == 3
+    assert noise.worst_keys[0].key_index == 2
+    assert noise.max_p2p_lsb == 8
+    assert noise.per_key[1].rms_lsb == 0.0
+
+    # 模擬按壓 key 1 下降 400 LSB，同時 key 2 出現 6 LSB 串擾
+    ct_frames = [(2200, 2100, 2000), (2201, 1700, 2006), (2200, 2099, 2000)]
+    pressed_key, peak_delta, shifts = analyze_crosstalk(ct_frames, (2200.0, 2100.0, 2000.0))
+    assert pressed_key == 1
+    assert peak_delta == pytest.approx(400.0)
+    assert shifts[0] == (2, 6.0)
 
 
 

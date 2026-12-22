@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .backup import backup_device_to_file, format_backup_summary
+from .bench import run_hardware_bench
 from .flash import (
     build_app_slice,
     compute_transfer_checksum,
@@ -693,6 +694,28 @@ def _cmd_woot_verify(_args: argparse.Namespace) -> int:
     return 0 if failures == 0 else 1
 
 
+def _cmd_bench(args: argparse.Namespace) -> int:
+    """對運行中的自定義韌體執行純唯讀掃描頻率、微秒直方圖與全盤磁軸雜訊基準量測。"""
+    dev = find_woot_device()
+    if dev is None or dev.channel_hidraw is None:
+        print("找不到運行中的 Wooting 相容自定義韌體 (31E3:1321/1322/1342)。", file=sys.stderr)
+        return 1
+    print(
+        f"正在對 {dev.vid:04X}:{dev.pid:04X} ({dev.speed_mbps} Mbps, {dev.product}) "
+        "執行純唯讀效能與磁軸雜訊基準量測..."
+    )
+    ok, lines = run_hardware_bench(
+        dev.channel_hidraw,
+        duration_s=args.duration,
+        noise_samples=args.noise_samples,
+        crosstalk_sec=args.crosstalk_sec,
+        json_output=args.json_out,
+    )
+    for line in lines:
+        print(line)
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     """建立命令列參數解析器。"""
     parser = argparse.ArgumentParser(
@@ -783,6 +806,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="對運行中的自定義韌體執行完整 Wootility 60HE+ V5 ARM 協議自動化驗證",
     )
     p_wver.set_defaults(func=_cmd_woot_verify)
+
+    p_bench = sub.add_parser(
+        "bench",
+        help="純唯讀量測掃描頻率、微秒耗時直方圖、全盤 61 鍵 RMS 雜訊與串擾",
+    )
+    p_bench.add_argument("--duration", type=float, default=3.0, help="掃描頻率量測秒數（預設 3s）")
+    p_bench.add_argument(
+        "--noise-samples",
+        type=int,
+        default=120,
+        help="全盤 61 鍵靜止雜訊採樣幀數（0 表跳過，預設 120）",
+    )
+    p_bench.add_argument(
+        "--crosstalk-sec",
+        type=float,
+        default=0.0,
+        help="選配單鍵串擾監測秒數（0 表關閉）",
+    )
+    p_bench.add_argument("--json-out", type=Path, default=None, help="匯出 JSON 基準報表路徑")
+    p_bench.set_defaults(func=_cmd_bench)
 
     p_rt = sub.add_parser(
         "test-roundtrip",
