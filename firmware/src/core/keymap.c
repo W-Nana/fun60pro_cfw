@@ -365,6 +365,37 @@ void cfw_keymap_runtime_on_profile_change(cfw_keymap_runtime_t *rt) {
     rt->consumer_usage = 0U;
     rt->mouse_buttons = 0U;
     rt->system_control = 0U;
+    rt->has_active_timers = false;
+}
+
+void cfw_keymap_profile_scan_features(const cfw_keymap_profile_t *profile, bool *out_has_rappy,
+                                      bool *out_has_dks) {
+    bool has_rappy = false;
+    bool has_dks = false;
+    if (profile != NULL) {
+        uint8_t rp_cnt = profile->rappy_pair_count;
+        if (rp_cnt > CFW_MAX_RAPPY_PAIRS) {
+            rp_cnt = CFW_MAX_RAPPY_PAIRS;
+        }
+        for (uint8_t r = 0U; r < rp_cnt; ++r) {
+            if (profile->rappy_pairs[r].enabled) {
+                has_rappy = true;
+                break;
+            }
+        }
+        for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
+            if (profile->keys[i].mode == CFW_KEY_MODE_DKS) {
+                has_dks = true;
+                break;
+            }
+        }
+    }
+    if (out_has_rappy != NULL) {
+        *out_has_rappy = has_rappy;
+    }
+    if (out_has_dks != NULL) {
+        *out_has_dks = has_dks;
+    }
 }
 
 void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_profile_t *profile,
@@ -596,6 +627,7 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
     }
 
     if (rt->reports_disabled) {
+        rt->has_active_timers = false;
         return;
     }
 
@@ -605,6 +637,7 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
     uint16_t consumer = 0U;
     uint8_t mouse_btns = 0U;
     uint8_t sys_ctrl = 0U;
+    bool active_timers = false;
 
     for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         const cfw_key_binding_t *bind = &profile->keys[i];
@@ -617,6 +650,16 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
             process_dks_key(rt, i, &profile->dks_slots[bind->dks_slot], travel_cmm[i], now_ms,
                             boot_report, nkro_report, &boot_idx, &boot_overflow, &consumer,
                             &mouse_btns, &sys_ctrl);
+            if (rt->dks_stage[i] != DKS_STAGE_IDLE || rt->dks_hold_mask[i] != 0U) {
+                active_timers = true;
+            } else {
+                for (uint32_t a = 0U; a < CFW_DKS_ACTIONS_PER_SLOT; ++a) {
+                    if (rt->dks_pulse_until_ms[i][a] != 0UL) {
+                        active_timers = true;
+                        break;
+                    }
+                }
+            }
             continue;
         }
 
@@ -663,6 +706,9 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
                 }
             }
             rt->modtap_state[i] = st;
+            if (st == MODTAP_PENDING || st == MODTAP_TAP_PULSE) {
+                active_timers = true;
+            }
             continue;
         }
 
@@ -709,6 +755,7 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
     rt->consumer_usage = consumer;
     rt->mouse_buttons = mouse_btns;
     rt->system_control = sys_ctrl;
+    rt->has_active_timers = active_timers;
 
     /* Boot 協定規範：超過 6 鍵時填入 RollOver Error (0x01) */
     if (boot_overflow) {

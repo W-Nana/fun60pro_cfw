@@ -6,6 +6,14 @@
 
 /* 計算 0..400 cmm -> 0..255 之快速零除法常數：round(255 * 65536 / 400) = 41779 */
 #define CFW_INV_400_TO_255_Q16 41780U
+/* 零除法倒數常數：ceil(65536 / 25) = 2622（對 0..400 整數 100% 精確等於 x / 25） */
+#define CFW_INV_25_Q16 2622U
+/* 零除法倒數常數：round(65536 / 25) = 2621（供 0..25 餘數插值） */
+#define CFW_INV_25_ROUND_Q16 2621U
+/* 零除法倒數常數：ceil(1048576 / 400) = 2622（供非 400mm 軸體反縮放，零溢位） */
+#define CFW_INV_400_Q20 2622U
+/* 零除法倒數常數：round(64 * 65536 / 400) = 10486（供 65 點曲線 LUT 索引） */
+#define CFW_INV_400_TO_64_Q16 10486U
 
 static uint16_t calc_span(const cfw_hall_calibration_t *cal) {
     if (cal->press_decreases) {
@@ -59,8 +67,8 @@ void cfw_hall_curves_load_defaults(cfw_analog_curve_t curves[CFW_MAX_ANALOG_CURV
     curves[CFW_CURVE_CUSTOM] = curves[CFW_CURVE_LINEAR];
 }
 
-uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_t travel_cmm,
-                            uint16_t full_travel_cmm) {
+CFW_RAMFUNC uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_t travel_cmm,
+                                        uint16_t full_travel_cmm) {
     if (full_travel_cmm == 0U || travel_cmm == 0U) {
         return 0U;
     }
@@ -103,6 +111,62 @@ uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_t travel_cmm
     return pts[CFW_ANALOG_CURVE_POINTS - 1U].y_u8;
 }
 
+void cfw_hall_curve_bake_lut(const cfw_analog_curve_t *curve, uint16_t full_travel_cmm,
+                             cfw_analog_curve_lut_t *out_lut) {
+    if (out_lut == NULL) {
+        return;
+    }
+    uint16_t eff_full = (full_travel_cmm > 0U) ? full_travel_cmm : CFW_HALL_FULL_TRAVEL_CMM;
+    for (uint32_t i = 0U; i < CFW_ANALOG_CURVE_LUT_SIZE; ++i) {
+        uint16_t x = (uint16_t)((i * (uint32_t)eff_full + 32UL) >> 6);
+        if (x > eff_full) {
+            x = eff_full;
+        }
+        out_lut->y[i] = cfw_hall_eval_curve(curve, x, eff_full);
+    }
+    out_lut->baked_full_cmm = eff_full;
+    out_lut->valid = true;
+}
+
+CFW_RAMFUNC uint8_t cfw_hall_eval_curve_lut(const cfw_analog_curve_lut_t *lut, uint16_t travel_cmm,
+                                            uint16_t full_travel_cmm, uint32_t inv_full_400_q16) {
+    if (lut == NULL || !lut->valid || full_travel_cmm == 0U || travel_cmm == 0U) {
+        return 0U;
+    }
+    if (travel_cmm >= full_travel_cmm) {
+        return lut->y[CFW_ANALOG_CURVE_LUT_SIZE - 1U];
+    }
+    /* 將 travel_cmm 歸一化至 0..400 再映射到 Q8 (0..64*256 = 16384)，全程 0 次除法 */
+    uint32_t norm400 = (uint32_t)travel_cmm;
+    if (full_travel_cmm != 400U) {
+        if (inv_full_400_q16 != 0U) {
+            norm400 = ((uint32_t)travel_cmm * inv_full_400_q16 + 32768U) >> 16;
+        } else {
+            norm400 = ((uint32_t)travel_cmm * 400U) / (uint32_t)full_travel_cmm;
+        }
+        if (norm400 > 400U) {
+            norm400 = 400U;
+        }
+    }
+    /* pos_q8 = norm400 * (64 * 256 / 400) = norm400 * 40.96 ≈ (norm400 * 10486) >> 8 */
+    uint32_t pos_q8 = (norm400 * CFW_INV_400_TO_64_Q16) >> 8;
+    uint32_t idx = pos_q8 >> 8;
+    if (idx >= (CFW_ANALOG_CURVE_LUT_SIZE - 1U)) {
+        return lut->y[CFW_ANALOG_CURVE_LUT_SIZE - 1U];
+    }
+    uint32_t frac = pos_q8 & 0xFFU;
+    int32_t y0 = (int32_t)lut->y[idx];
+    int32_t y1 = (int32_t)lut->y[idx + 1U];
+    int32_t val = y0 + (((y1 - y0) * (int32_t)frac + 128) >> 8);
+    if (val < 0) {
+        return 0U;
+    }
+    if (val > 255) {
+        return 255U;
+    }
+    return (uint8_t)val;
+}
+
 void cfw_hall_state_init(cfw_hall_key_state_t *state) {
     if (state == NULL) {
         return;
@@ -123,8 +187,12 @@ void cfw_hall_cal_init(cfw_hall_calibration_t *cal, bool press_decreases) {
     cal->baseline_adc = 0U;
     cal->bottom_adc = 0U;
     cal->inv_span_q16 = 0UL;
+    cal->inv_full_400_q16 = 0UL;
+    cal->inv_eff_span_q16 = 0UL;
     cal->cached_span = 0U;
     cal->cached_full_cmm = 0U;
+    cal->cached_top_dz = 0xFFFFU;
+    cal->cached_bottom_dz = 0xFFFFU;
     cal->press_decreases = press_decreases;
     cal->initialized = false;
 }
@@ -150,9 +218,13 @@ void cfw_hall_cal_refresh_cache(cfw_hall_calibration_t *cal, uint16_t full_trave
     if (cal == NULL || full_travel_cmm == 0U) {
         return;
     }
+    cal->inv_full_400_q16 =
+        (full_travel_cmm == 400U)
+            ? (1U << 16)
+            : (((400U << 16) + (uint32_t)(full_travel_cmm >> 1)) / (uint32_t)full_travel_cmm);
     uint16_t span = calc_span(cal);
     if (span >= 64U) {
-        /* 進位防截斷：((full_travel << 16) + span - 1) / span，避免 32-bit 溢位 */
+        /* 進位防截斷：((full_travel << 16) + span / 2) / span，避免 32-bit 溢位 */
         cal->inv_span_q16 = (((uint32_t)full_travel_cmm << 16) + (uint32_t)(span >> 1)) / span;
         cal->cached_span = span;
         cal->cached_full_cmm = full_travel_cmm;
@@ -161,10 +233,14 @@ void cfw_hall_cal_refresh_cache(cfw_hall_calibration_t *cal, uint16_t full_trave
         cal->cached_span = 0U;
         cal->cached_full_cmm = 0U;
     }
+    /* 滿行程變動時使死區倒數快取失效，於下次處理自動重建 */
+    cal->inv_eff_span_q16 = 0UL;
+    cal->cached_top_dz = 0xFFFFU;
+    cal->cached_bottom_dz = 0xFFFFU;
 }
 
-void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_adc, uint16_t assumed_span,
-                        uint16_t noise_band) {
+CFW_RAMFUNC void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_adc,
+                                    uint16_t assumed_span, uint16_t noise_band) {
     if (cal == NULL) {
         return;
     }
@@ -220,8 +296,8 @@ void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_adc, uint16_t 
     }
 }
 
-uint16_t cfw_hall_filter_adc(cfw_hall_key_state_t *state, uint16_t raw_adc, uint8_t filter_shift,
-                             uint16_t noise_band) {
+CFW_RAMFUNC uint16_t cfw_hall_filter_adc(cfw_hall_key_state_t *state, uint16_t raw_adc,
+                                         uint8_t filter_shift, uint16_t noise_band) {
     if (state == NULL) {
         return raw_adc;
     }
@@ -259,8 +335,8 @@ uint16_t cfw_hall_filter_adc(cfw_hall_key_state_t *state, uint16_t raw_adc, uint
     return state->filtered_adc;
 }
 
-uint16_t cfw_hall_adc_to_travel_cmm(uint16_t raw_adc, const cfw_hall_calibration_t *cal,
-                                    uint16_t full_travel_cmm) {
+CFW_RAMFUNC uint16_t cfw_hall_adc_to_travel_cmm(uint16_t raw_adc, const cfw_hall_calibration_t *cal,
+                                                uint16_t full_travel_cmm) {
     if (cal == NULL || full_travel_cmm == 0U) {
         return 0U;
     }
@@ -335,20 +411,45 @@ uint16_t cfw_hall_apply_deadzone(uint16_t travel_cmm, const cfw_hall_config_t *c
     return (scaled > full) ? cfg->full_travel_cmm : (uint16_t)scaled;
 }
 
-bool cfw_hall_update_with_curve(cfw_hall_key_state_t *state, uint16_t travel_cmm,
-                                const cfw_hall_config_t *cfg, const cfw_analog_curve_t *curve) {
-    if (state == NULL || cfg == NULL) {
-        return false;
-    }
+static CFW_RAMFUNC uint16_t apply_deadzone_fast(uint16_t travel_cmm, const cfw_hall_config_t *cfg,
+                                                cfw_hall_calibration_t *cal) {
+    uint32_t full = (uint32_t)cfg->full_travel_cmm;
+    uint32_t top = (uint32_t)cfg->top_deadzone_cmm;
+    uint32_t bottom = (uint32_t)cfg->bottom_deadzone_cmm;
 
+    if (full == 0U) {
+        return 0U;
+    }
+    if ((top == 0U && bottom == 0U) || (top + bottom >= full)) {
+        return (travel_cmm > cfg->full_travel_cmm) ? cfg->full_travel_cmm : travel_cmm;
+    }
+    if ((uint32_t)travel_cmm <= top) {
+        return 0U;
+    }
+    uint32_t upper = full - bottom;
+    if ((uint32_t)travel_cmm >= upper) {
+        return cfg->full_travel_cmm;
+    }
+    if (cal->inv_eff_span_q16 == 0UL || cal->cached_top_dz != cfg->top_deadzone_cmm ||
+        cal->cached_bottom_dz != cfg->bottom_deadzone_cmm ||
+        cal->cached_full_cmm != cfg->full_travel_cmm) {
+        uint32_t effective_span = upper - top;
+        cal->inv_eff_span_q16 = ((full << 16) + (effective_span >> 1)) / effective_span;
+        cal->cached_top_dz = cfg->top_deadzone_cmm;
+        cal->cached_bottom_dz = cfg->bottom_deadzone_cmm;
+    }
+    uint32_t scaled = (((uint32_t)travel_cmm - top) * cal->inv_eff_span_q16) >> 16;
+    return (scaled > full) ? cfg->full_travel_cmm : (uint16_t)scaled;
+}
+
+static CFW_RAMFUNC bool update_hall_state_core(cfw_hall_key_state_t *state, uint16_t travel_cmm,
+                                               const cfw_hall_config_t *cfg, uint8_t analog_u8) {
     uint16_t clamped = travel_cmm;
     if (clamped > cfg->full_travel_cmm) {
         clamped = cfg->full_travel_cmm;
     }
     state->travel_cmm = clamped;
-
-    /* 同步透過類比曲線更新 0..255 正規化類比深度（供 Wooting Analog SDK / 手把） */
-    state->analog_u8 = cfw_hall_eval_curve(curve, clamped, cfg->full_travel_cmm);
+    state->analog_u8 = analog_u8;
 
     /* 非 Rapid Trigger 模式：固定觸發點與遲滯釋放點 */
     if (!cfg->rapid_trigger_enable) {
@@ -414,6 +515,16 @@ bool cfw_hall_update_with_curve(cfw_hall_key_state_t *state, uint16_t travel_cmm
     return state->pressed;
 }
 
+bool cfw_hall_update_with_curve(cfw_hall_key_state_t *state, uint16_t travel_cmm,
+                                const cfw_hall_config_t *cfg, const cfw_analog_curve_t *curve) {
+    if (state == NULL || cfg == NULL) {
+        return false;
+    }
+    uint16_t clamped = (travel_cmm > cfg->full_travel_cmm) ? cfg->full_travel_cmm : travel_cmm;
+    uint8_t analog_u8 = cfw_hall_eval_curve(curve, clamped, cfg->full_travel_cmm);
+    return update_hall_state_core(state, clamped, cfg, analog_u8);
+}
+
 bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
                      const cfw_hall_config_t *cfg) {
     return cfw_hall_update_with_curve(state, travel_cmm, cfg, NULL);
@@ -421,42 +532,54 @@ bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
 
 /*
  * 物理磁偶極反平方霍爾線性化查表（d0=5.0 mm, L=4.0 mm，17 點步距 25 cmm）：
- * 補償霍爾磁軸前段磁通變化較平緩、後段陡降之物理非線性，使 0.1..4.0 mm 皆貼合真實鍵程。
+ * 置於 SRAM (.data) 避免 216 MHz 下的 Flash Wait States，並以 Q16 倒數乘法完全消滅除法。
  */
-static const uint16_t k_hall_linearize_lut[17] = {
+static uint16_t k_hall_linearize_lut[17] = {
     0U,   57U,  105U, 145U, 179U, 210U, 237U, 260U, 282U,
     301U, 319U, 335U, 350U, 364U, 377U, 389U, 400U,
 };
 
-static uint16_t linearize_hall_travel(uint16_t raw_cmm, uint16_t full_travel_cmm) {
+static CFW_RAMFUNC uint16_t linearize_hall_travel_fast(uint16_t raw_cmm, uint16_t full_travel_cmm,
+                                                       uint32_t inv_full_400_q16) {
     if (raw_cmm == 0U || full_travel_cmm == 0U) {
         return 0U;
     }
     if (raw_cmm >= full_travel_cmm) {
         return full_travel_cmm;
     }
-    /* 將任意滿行程歸一化至 0..400 cmm 查表並分段線性插值（400 mm 為常數快路徑） */
-    uint32_t norm = (full_travel_cmm == 400U)
-                        ? (uint32_t)raw_cmm
-                        : (((uint32_t)raw_cmm * 400U) / (uint32_t)full_travel_cmm);
-    uint32_t idx = norm / 25U;
+    /* 將任意滿行程歸一化至 0..400 cmm（全程 0 次 32-bit 除法） */
+    uint32_t norm = (uint32_t)raw_cmm;
+    if (full_travel_cmm != 400U) {
+        if (inv_full_400_q16 != 0U) {
+            norm = ((uint32_t)raw_cmm * inv_full_400_q16 + 32768U) >> 16;
+        } else {
+            norm = ((uint32_t)raw_cmm * 400U) / (uint32_t)full_travel_cmm;
+        }
+        if (norm > 400U) {
+            norm = 400U;
+        }
+    }
+    uint32_t idx = (norm * CFW_INV_25_Q16) >> 16;
     if (idx >= 16U) {
         return full_travel_cmm;
     }
     uint32_t rem = norm - idx * 25U;
     uint32_t y0 = k_hall_linearize_lut[idx];
     uint32_t y1 = k_hall_linearize_lut[idx + 1U];
-    uint32_t lin = y0 + (((y1 - y0) * rem) / 25U);
+    uint32_t lin = y0 + ((((y1 - y0) * rem) * CFW_INV_25_ROUND_Q16 + 32768U) >> 16);
     if (full_travel_cmm != 400U) {
-        lin = (lin * (uint32_t)full_travel_cmm) / 400U;
+        lin = ((lin * (uint32_t)full_travel_cmm) * CFW_INV_400_Q20 + 524288U) >> 20;
     }
     return (lin > full_travel_cmm) ? full_travel_cmm : (uint16_t)lin;
 }
 
-bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,
-                                uint16_t raw_adc, const cfw_hall_config_t *cfg,
-                                const cfw_analog_curve_t *curve, uint16_t assumed_span,
-                                uint16_t noise_band, uint8_t filter_shift) {
+CFW_RAMFUNC bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state,
+                                              cfw_hall_calibration_t *cal, uint16_t raw_adc,
+                                              const cfw_hall_config_t *cfg,
+                                              const cfw_analog_curve_t *curve,
+                                              const cfw_analog_curve_lut_t *curve_lut,
+                                              uint16_t assumed_span, uint16_t noise_band,
+                                              uint8_t filter_shift) {
     if (state == NULL || cal == NULL || cfg == NULL) {
         return false;
     }
@@ -466,12 +589,42 @@ bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state, cfw_hall_calibratio
         cfw_hall_cal_refresh_cache(cal, cfg->full_travel_cmm);
     }
     uint16_t raw_travel = cfw_hall_adc_to_travel_cmm(sample, cal, cfg->full_travel_cmm);
-    uint16_t phys_travel = linearize_hall_travel(raw_travel, cfg->full_travel_cmm);
-    uint16_t effective = cfw_hall_apply_deadzone(phys_travel, cfg);
-    /* Linear 預設曲線直接走零除法快速路徑 */
-    const cfw_analog_curve_t *eff_curve =
-        (cfg->curve_id == (uint8_t)CFW_CURVE_LINEAR) ? NULL : curve;
-    return cfw_hall_update_with_curve(state, effective, cfg, eff_curve);
+    uint16_t phys_travel =
+        linearize_hall_travel_fast(raw_travel, cfg->full_travel_cmm, cal->inv_full_400_q16);
+    uint16_t effective = apply_deadzone_fast(phys_travel, cfg, cal);
+
+    uint8_t analog_u8 = 0U;
+    if (effective == 0U) {
+        analog_u8 = 0U;
+    } else if (effective >= cfg->full_travel_cmm) {
+        analog_u8 = 255U;
+    } else if (cfg->curve_id == (uint8_t)CFW_CURVE_LINEAR || curve == NULL) {
+        uint32_t norm400 = (uint32_t)effective;
+        if (cfg->full_travel_cmm != 400U && cal->inv_full_400_q16 != 0U) {
+            norm400 = ((uint32_t)effective * cal->inv_full_400_q16 + 32768U) >> 16;
+            if (norm400 > 400U) {
+                norm400 = 400U;
+            }
+        }
+        uint32_t fast = (norm400 * CFW_INV_400_TO_255_Q16) >> 16;
+        analog_u8 = (fast > 255U) ? 255U : (uint8_t)fast;
+    } else if (curve_lut != NULL && curve_lut->valid &&
+               curve_lut->baked_full_cmm == cfg->full_travel_cmm) {
+        analog_u8 = cfw_hall_eval_curve_lut(curve_lut, effective, cfg->full_travel_cmm,
+                                            cal->inv_full_400_q16);
+    } else {
+        analog_u8 = cfw_hall_eval_curve(curve, effective, cfg->full_travel_cmm);
+    }
+    return update_hall_state_core(state, effective, cfg, analog_u8);
+}
+
+CFW_RAMFUNC bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state,
+                                            cfw_hall_calibration_t *cal, uint16_t raw_adc,
+                                            const cfw_hall_config_t *cfg,
+                                            const cfw_analog_curve_t *curve, uint16_t assumed_span,
+                                            uint16_t noise_band, uint8_t filter_shift) {
+    return cfw_hall_process_sample_fast(state, cal, raw_adc, cfg, curve, NULL, assumed_span,
+                                        noise_band, filter_shift);
 }
 
 bool cfw_hall_process_sample(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,

@@ -156,6 +156,60 @@ static void test_q16_fast_path_filter_and_analog_curves(void) {
     CFW_ASSERT_TRUE(y_lin > y_slow);
     CFW_ASSERT_EQ_UINT(0U, cfw_hall_eval_curve(&curves[CFW_CURVE_AGGRESSIVE], 0U, 400U));
     CFW_ASSERT_EQ_UINT(255U, cfw_hall_eval_curve(&curves[CFW_CURVE_SLOW], 400U, 400U));
+
+    /* 65 點預烘焙 LUT：對全部 4 條曲線與多種滿行程，0 除法查表與精確值誤差 <= 2 */
+    const uint16_t travels[4] = {400U, 380U, 340U, 300U};
+    for (uint32_t ti = 0U; ti < 4U; ++ti) {
+        uint16_t full = travels[ti];
+        uint32_t inv_400_q16 =
+            (full == 400U) ? (1U << 16) : ((400U << 16) + (uint32_t)(full >> 1)) / full;
+        for (uint32_t c = 0U; c < CFW_MAX_ANALOG_CURVES; ++c) {
+            cfw_analog_curve_lut_t lut;
+            cfw_hall_curve_bake_lut(&curves[c], full, &lut);
+            CFW_ASSERT_TRUE(lut.valid);
+            for (uint16_t t = 0U; t <= full; t = (uint16_t)(t + 10U)) {
+                uint8_t exact = cfw_hall_eval_curve(&curves[c], t, full);
+                uint8_t fast = cfw_hall_eval_curve_lut(&lut, t, full, inv_400_q16);
+                uint8_t d = (exact >= fast) ? (uint8_t)(exact - fast) : (uint8_t)(fast - exact);
+                CFW_ASSERT_TRUE(d <= 2U);
+            }
+        }
+    }
+
+    /* 驗證非 400mm 軸體 + 死區在 cfw_hall_process_sample_fast 下零除法端對端精度 */
+    cfw_hall_config_t cfg340;
+    cfw_hall_config_default(&cfg340);
+    cfg340.full_travel_cmm = 340U;
+    cfg340.top_deadzone_cmm = 15U;
+    cfg340.bottom_deadzone_cmm = 20U;
+    cfg340.actuation_cmm = 100U;
+    cfg340.curve_id = (uint8_t)CFW_CURVE_AGGRESSIVE;
+
+    cfw_analog_curve_lut_t agg_lut;
+    cfw_hall_curve_bake_lut(&curves[CFW_CURVE_AGGRESSIVE], 340U, &agg_lut);
+
+    cfw_hall_calibration_t cal340;
+    cfw_hall_key_state_t st340;
+    cfw_hall_cal_init(&cal340, true);
+    cfw_hall_state_init(&st340);
+    cfw_hall_cal_seed_baseline(&cal340, 2400U, 1000U, 340U);
+
+    CFW_ASSERT_TRUE(!cfw_hall_process_sample_fast(
+        &st340, &cal340, 2400U, &cfg340, &curves[CFW_CURVE_AGGRESSIVE], &agg_lut, 1000U, 16U, 0U));
+    CFW_ASSERT_EQ_UINT(0U, st340.travel_cmm);
+    CFW_ASSERT_EQ_UINT(0U, st340.analog_u8);
+
+    CFW_ASSERT_TRUE(cfw_hall_process_sample_fast(
+        &st340, &cal340, 1400U, &cfg340, &curves[CFW_CURVE_AGGRESSIVE], &agg_lut, 1000U, 16U, 0U));
+    CFW_ASSERT_EQ_UINT(340U, st340.travel_cmm);
+    CFW_ASSERT_EQ_UINT(255U, st340.analog_u8);
+    CFW_ASSERT_TRUE(cal340.inv_eff_span_q16 == 0UL || cal340.inv_full_400_q16 > 0UL);
+
+    /* 中間點觸發並建置死區快取 */
+    CFW_ASSERT_TRUE(cfw_hall_process_sample_fast(
+        &st340, &cal340, 1900U, &cfg340, &curves[CFW_CURVE_AGGRESSIVE], &agg_lut, 1000U, 16U, 0U));
+    CFW_ASSERT_TRUE(cal340.inv_eff_span_q16 > 0UL);
+    CFW_ASSERT_TRUE(st340.travel_cmm >= 200U && st340.travel_cmm <= 260U);
 }
 
 int main(void) {

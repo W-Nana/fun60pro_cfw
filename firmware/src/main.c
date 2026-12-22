@@ -53,15 +53,21 @@ static uint8_t g_nkro_report[CFW_HID_NKRO_REPORT_SIZE];
 static uint8_t g_prev_nkro_report[CFW_HID_NKRO_REPORT_SIZE];
 static uint8_t g_analog_report[CFW_WOOT_ANALOG_REPORT_SIZE];
 static uint8_t g_ws2812_buf[CFW_WS2812_FRAME_BYTES];
+static cfw_analog_curve_lut_t g_active_curve_luts[CFW_MAX_ANALOG_CURVES];
 
 typedef struct {
     const cfw_user_profile_t *active_prof;
+    const cfw_analog_curve_lut_t *curve_luts;
     uint8_t filter_shift;
+    bool any_pressed;
+    bool pressed_changed;
+    bool travel_changed;
 } cfw_pipeline_ctx_t;
 
-static void process_column_hall_cb(uint8_t col, void *ctx) {
-    const cfw_pipeline_ctx_t *pctx = (const cfw_pipeline_ctx_t *)ctx;
+static CFW_RAMFUNC void process_column_hall_cb(uint8_t col, void *ctx) {
+    cfw_pipeline_ctx_t *pctx = (cfw_pipeline_ctx_t *)ctx;
     const cfw_user_profile_t *prof = pctx->active_prof;
+    const cfw_analog_curve_lut_t *luts = pctx->curve_luts;
     uint8_t filter_shift = pctx->filter_shift;
 
     uint32_t base_site = (uint32_t)col * CFW_MATRIX_ROWS;
@@ -78,10 +84,23 @@ static void process_column_hall_cb(uint8_t col, void *ctx) {
         const cfw_hall_config_t *hcfg = &prof->hall[k];
         const cfw_analog_curve_t *curve =
             (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &prof->curves[hcfg->curve_id] : NULL;
-        g_pressed[k] =
-            cfw_hall_process_sample_ex(&g_hall_state[k], &g_cal[k], g_raw_adc[site], hcfg, curve,
-                                       CFW_HALL_ASSUMED_SPAN, CFW_HALL_NOISE_BAND, filter_shift);
-        g_travel_cmm[k] = g_hall_state[k].travel_cmm;
+        const cfw_analog_curve_lut_t *lut =
+            (luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &luts[hcfg->curve_id] : NULL;
+        bool new_pressed = cfw_hall_process_sample_fast(
+            &g_hall_state[k], &g_cal[k], g_raw_adc[site], hcfg, curve, lut, CFW_HALL_ASSUMED_SPAN,
+            CFW_HALL_NOISE_BAND, filter_shift);
+        if (new_pressed != g_pressed[k]) {
+            g_pressed[k] = new_pressed;
+            pctx->pressed_changed = true;
+        }
+        if (new_pressed) {
+            pctx->any_pressed = true;
+        }
+        uint16_t new_travel = g_hall_state[k].travel_cmm;
+        if (new_travel != g_travel_cmm[k]) {
+            g_travel_cmm[k] = new_travel;
+            pctx->travel_changed = true;
+        }
         g_analog_u8[k] = g_hall_state[k].analog_u8;
     }
 }
@@ -198,6 +217,17 @@ int main(void) {
     bool prev_analog_active = false;
     bool rgb_sleep_locked = false;
     bool tachyon_rgb_synced = false;
+    bool prof_cache_valid = false;
+    bool prof_has_gp_map = false;
+    bool prof_has_rappy = false;
+    bool prof_has_dks = false;
+    bool force_keymap_rebuild = true;
+    bool force_gp_rebuild = true;
+    bool gp_is_neutral = false;
+    bool prev_reports_disabled = false;
+    bool prev_digital_enabled = true;
+    bool prev_gp_override = false;
+    bool prev_use_boot = false;
 
     for (;;) {
         uint32_t frame_start_cyc = bsp_cycles();
@@ -231,6 +261,7 @@ int main(void) {
                 g_woot_ctx.linked_profile_ns = 0U;
             }
             tachyon_rgb_synced = false;
+            prof_cache_valid = false;
         }
 
         /* ===== 熱路徑第一優先：管線化 61 鍵掃描 + 零除法磁軸（藏於 5 µs 欄穩壓空檔） ===== */
@@ -245,6 +276,21 @@ int main(void) {
             cfw_keymap_runtime_on_profile_change(&g_keymap_rt);
             prev_keymap_prof = active_prof_idx;
             tachyon_rgb_synced = false;
+            prof_cache_valid = false;
+        }
+        if (!prof_cache_valid) {
+            prof_has_gp_map = cfw_woot_gamepad_has_mapping(&active_prof->gamepad);
+            cfw_keymap_profile_scan_features(&active_prof->keymap, &prof_has_rappy, &prof_has_dks);
+            uint16_t bake_full = (active_prof->hall[0].full_travel_cmm > 0U)
+                                     ? active_prof->hall[0].full_travel_cmm
+                                     : CFW_HALL_FULL_TRAVEL_CMM;
+            for (uint32_t c = 0U; c < CFW_MAX_ANALOG_CURVES; ++c) {
+                cfw_hall_curve_bake_lut(&active_prof->curves[c], bake_full,
+                                        &g_active_curve_luts[c]);
+            }
+            prof_cache_valid = true;
+            force_keymap_rebuild = true;
+            force_gp_rebuild = true;
         }
         if (!g_woot_ctx.linked_profile_active && active_prof_idx >= 1U &&
             active_prof_idx < CFW_MAX_PROFILES) {
@@ -255,63 +301,105 @@ int main(void) {
 
         cfw_pipeline_ctx_t pctx = {
             .active_prof = active_prof,
+            .curve_luts = g_active_curve_luts,
             .filter_shift = g_config.adc_filter_shift,
+            .any_pressed = false,
+            .pressed_changed = false,
+            .travel_changed = false,
         };
         bsp_keyscan_scan_pipelined(g_raw_adc, process_column_hall_cb, &pctx);
         uint32_t hw_done_cyc = bsp_cycles();
 
-        /* 若關閉 Digital Keystroke 或啟用手把覆寫鍵盤，遮罩對應按鍵不送出普通鍵盤字元 */
-        const bool *kb_in = g_pressed;
-        bool any_pressed = false;
-        for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
-            if (g_pressed[k]) {
-                any_pressed = true;
-                break;
-            }
-        }
-        if (any_pressed) {
+        if (pctx.any_pressed) {
             last_activity_ms = now_ms;
             rgb_sleep_locked = false;
         }
-        if (!active_prof->digital_enabled) {
-            memset(g_kb_pressed, 0, sizeof(g_kb_pressed));
-            kb_in = g_kb_pressed;
-        } else if (gamepad_enabled && active_prof->gamepad.override_keyboard) {
-            for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
-                g_kb_pressed[k] = (active_prof->gamepad.map[k] != 0U) ? false : g_pressed[k];
-            }
-            kb_in = g_kb_pressed;
-        }
 
-        /* 建構 60HE v2 全功能報表（DKS / Rappy Snappy / SOCD / Mod-Tap / Toggle / 4 層 Fn） */
-        cfw_keymap_build_reports_ex(&g_keymap_rt, &active_prof->keymap, kb_in, g_travel_cmm, now_ms,
-                                    g_boot_report, g_nkro_report);
-
-        /* 建構並即時送出標準 12-byte USB HID 手把報表（關閉手把模式時輸出中立狀態） */
-        cfw_woot_build_gamepad_report_ex(gamepad_enabled ? &active_prof->gamepad : NULL,
-                                         active_prof->hall, g_hall_state, g_pressed,
-                                         g_gamepad_report);
-        if (memcmp(g_gamepad_report, g_prev_gamepad_report, sizeof(g_gamepad_report)) != 0) {
-            if (bsp_usb_send_gamepad(g_gamepad_report)) {
-                memcpy(g_prev_gamepad_report, g_gamepad_report, sizeof(g_gamepad_report));
-            }
-        }
-
-        /* 立即送出鍵盤報表（依主機協議自動切換 8B Boot 6KRO 或 28B NKRO） */
+        /* Dirty-Driven 鍵盤報表管線：穩態無狀態變動、無計時器時 O(1) 跳過完整 61 鍵重建 */
+        bool digital_enabled = (active_prof->digital_enabled != 0U);
+        bool gp_override = (gamepad_enabled && active_prof->gamepad.override_keyboard);
         bool use_boot = bsp_usb_is_boot_protocol() || (g_config.usb_nkro_enable == 0U);
-        if (use_boot) {
-            if (memcmp(g_boot_report, g_prev_boot_report, sizeof(g_boot_report)) != 0) {
-                if (bsp_usb_send_keyboard(g_boot_report, sizeof(g_boot_report))) {
-                    memcpy(g_prev_boot_report, g_boot_report, sizeof(g_boot_report));
-                    g_woot_ctx.perf.usb_kb_tx_cnt++;
+        if (g_keymap_rt.reports_disabled != prev_reports_disabled ||
+            digital_enabled != prev_digital_enabled || gp_override != prev_gp_override ||
+            use_boot != prev_use_boot) {
+            prev_reports_disabled = g_keymap_rt.reports_disabled;
+            prev_digital_enabled = digital_enabled;
+            prev_gp_override = gp_override;
+            prev_use_boot = use_boot;
+            force_keymap_rebuild = true;
+        }
+
+        bool need_keymap = force_keymap_rebuild || pctx.pressed_changed ||
+                           g_keymap_rt.has_active_timers || (prof_has_dks && pctx.travel_changed) ||
+                           (prof_has_rappy && pctx.any_pressed && pctx.travel_changed);
+
+        if (need_keymap) {
+            const bool *kb_in = g_pressed;
+            if (!digital_enabled) {
+                memset(g_kb_pressed, 0, sizeof(g_kb_pressed));
+                kb_in = g_kb_pressed;
+            } else if (gp_override) {
+                for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                    g_kb_pressed[k] = (active_prof->gamepad.map[k] != 0U) ? false : g_pressed[k];
+                }
+                kb_in = g_kb_pressed;
+            }
+
+            /* 建構 60HE v2 全功能報表（DKS / Rappy Snappy / SOCD / Mod-Tap / Toggle / 4 層 Fn） */
+            cfw_keymap_build_reports_ex(&g_keymap_rt, &active_prof->keymap, kb_in, g_travel_cmm,
+                                        now_ms, g_boot_report, g_nkro_report);
+            force_keymap_rebuild = false;
+
+            /* 立即送出鍵盤報表（依主機協議自動切換 8B Boot 6KRO 或 28B NKRO） */
+            if (use_boot) {
+                if (memcmp(g_boot_report, g_prev_boot_report, sizeof(g_boot_report)) != 0) {
+                    if (bsp_usb_send_keyboard(g_boot_report, sizeof(g_boot_report))) {
+                        memcpy(g_prev_boot_report, g_boot_report, sizeof(g_boot_report));
+                        g_woot_ctx.perf.usb_kb_tx_cnt++;
+                    } else {
+                        force_keymap_rebuild = true;
+                    }
+                }
+            } else {
+                if (memcmp(g_nkro_report, g_prev_nkro_report, sizeof(g_nkro_report)) != 0) {
+                    if (bsp_usb_send_keyboard(g_nkro_report, sizeof(g_nkro_report))) {
+                        memcpy(g_prev_nkro_report, g_nkro_report, sizeof(g_nkro_report));
+                        g_woot_ctx.perf.usb_kb_tx_cnt++;
+                    } else {
+                        force_keymap_rebuild = true;
+                    }
                 }
             }
-        } else {
-            if (memcmp(g_nkro_report, g_prev_nkro_report, sizeof(g_nkro_report)) != 0) {
-                if (bsp_usb_send_keyboard(g_nkro_report, sizeof(g_nkro_report))) {
-                    memcpy(g_prev_nkro_report, g_nkro_report, sizeof(g_nkro_report));
-                    g_woot_ctx.perf.usb_kb_tx_cnt++;
+        }
+
+        /* Dirty-Driven 手把報表管線：未啟用手把或無映射且已歸中時 O(1) 零開銷跳過 */
+        if (gamepad_enabled && prof_has_gp_map) {
+            bool need_gp =
+                force_gp_rebuild || gp_is_neutral || pctx.pressed_changed || pctx.travel_changed;
+            if (need_gp) {
+                cfw_woot_build_gamepad_report_ex(&active_prof->gamepad, active_prof->hall,
+                                                 g_hall_state, g_pressed, g_gamepad_report);
+                gp_is_neutral = false;
+                force_gp_rebuild = false;
+                if (memcmp(g_gamepad_report, g_prev_gamepad_report, sizeof(g_gamepad_report)) !=
+                    0) {
+                    if (bsp_usb_send_gamepad(g_gamepad_report)) {
+                        memcpy(g_prev_gamepad_report, g_gamepad_report, sizeof(g_gamepad_report));
+                    } else {
+                        force_gp_rebuild = true;
+                    }
                 }
+            }
+        } else if (!gp_is_neutral) {
+            cfw_woot_build_gamepad_report_ex(NULL, active_prof->hall, g_hall_state, g_pressed,
+                                             g_gamepad_report);
+            if (memcmp(g_gamepad_report, g_prev_gamepad_report, sizeof(g_gamepad_report)) != 0) {
+                if (bsp_usb_send_gamepad(g_gamepad_report)) {
+                    memcpy(g_prev_gamepad_report, g_gamepad_report, sizeof(g_gamepad_report));
+                    gp_is_neutral = true;
+                }
+            } else {
+                gp_is_neutral = true;
             }
         }
 
@@ -326,25 +414,33 @@ int main(void) {
         if (g_keymap_rt.profile_select_event >= 0 &&
             (uint8_t)g_keymap_rt.profile_select_event < CFW_MAX_PROFILES) {
             g_config.active_profile = (uint8_t)g_keymap_rt.profile_select_event;
+            g_keymap_rt.profile_select_event = -1;
             cfw_woot_notify_profile_changed(&g_woot_ctx);
             g_woot_ctx.config_dirty = true;
             tachyon_rgb_synced = false;
+            prof_cache_valid = false;
         } else if (g_keymap_rt.mode_toggle_event) {
+            g_keymap_rt.mode_toggle_event = false;
             g_config.active_profile = (g_config.active_profile == 0U) ? last_gaming_profile : 0U;
             cfw_woot_notify_profile_changed(&g_woot_ctx);
             g_woot_ctx.config_dirty = true;
             tachyon_rgb_synced = false;
+            prof_cache_valid = false;
         } else if (g_keymap_rt.profile_next_event) {
+            g_keymap_rt.profile_next_event = false;
             g_config.active_profile = (uint8_t)((g_config.active_profile + 1U) % CFW_MAX_PROFILES);
             cfw_woot_notify_profile_changed(&g_woot_ctx);
             g_woot_ctx.config_dirty = true;
             tachyon_rgb_synced = false;
+            prof_cache_valid = false;
         }
         if (g_keymap_rt.brightness_delta_event != 0) {
+            int8_t delta = g_keymap_rt.brightness_delta_event;
+            g_keymap_rt.brightness_delta_event = 0;
             cfw_user_profile_t *cur_mut = cfw_woot_get_effective_profile_mut(&g_woot_ctx, NULL);
             if (cur_mut != NULL) {
                 cfw_rgb_profile_t *rp = &cur_mut->rgb;
-                if (g_keymap_rt.brightness_delta_event > 0) {
+                if (delta > 0) {
                     rp->brightness =
                         (rp->brightness <= 230U) ? (uint8_t)(rp->brightness + 25U) : 255U;
                 } else {
@@ -359,6 +455,7 @@ int main(void) {
             }
         }
         if (g_keymap_rt.tachyon_toggle_event) {
+            g_keymap_rt.tachyon_toggle_event = false;
             cfw_user_profile_t *cur_p = cfw_woot_get_effective_profile_mut(&g_woot_ctx, NULL);
             if (cur_p != NULL) {
                 cur_p->tachyon_mode = (cur_p->tachyon_mode == 0U) ? 1U : 0U;
@@ -401,13 +498,14 @@ int main(void) {
             }
         }
 
-        /* 偵測來自 Wootility 的寫入：更新落盤計時器、喚醒休眠並強制 Tachyon 同步新燈效 */
+        /* 偵測來自 Wootility 的寫入：更新落盤計時器、喚醒休眠、失效快取並強制 Tachyon 同步新燈效 */
         if (g_woot_ctx.write_seq != prev_write_seq) {
             prev_write_seq = g_woot_ctx.write_seq;
             last_write_ms = now_ms;
             last_activity_ms = now_ms;
             rgb_sleep_locked = false;
             tachyon_rgb_synced = false;
+            prof_cache_valid = false;
         }
 
         /* RGB 燈效：標準模式 60 Hz；Tachyon 靜止 250 ms，狀態變更或主機控制時 16 ms 即時同步 */

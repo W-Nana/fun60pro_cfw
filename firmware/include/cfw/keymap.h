@@ -184,6 +184,7 @@ typedef struct {
     bool mode_toggle_event;        /* 單次邊緣事件：Wooting Mode 鍵 (P0 <-> Gaming) */
     bool tachyon_toggle_event;     /* 單次邊緣事件：切換 Tachyon Mode */
     bool reports_disabled;
+    bool has_active_timers; /* 本幀仍有執行中之 Mod-Tap / DKS 計時狀態機，不可走跳過快路徑 */
 } cfw_keymap_runtime_t;
 
 /* 載入板級預設 60% ANSI 鍵位（含 4 層 Fn、多媒體與快捷控制鍵預設） */
@@ -194,6 +195,10 @@ void cfw_keymap_runtime_init(cfw_keymap_runtime_t *rt);
 
 /* 切換 Profile 時安全清空動態鎖存與狀態機（保留 prev_raw 與 reports_disabled 防幽靈鍵） */
 void cfw_keymap_runtime_on_profile_change(cfw_keymap_runtime_t *rt);
+
+/* 掃描 Profile 是否啟用 Rappy Snappy 或 DKS（供主迴圈 Dirty-Driven 快路徑安全判斷） */
+void cfw_keymap_profile_scan_features(const cfw_keymap_profile_t *profile, bool *out_has_rappy,
+                                      bool *out_has_dks);
 
 /* 完整 60HE v2 報表建構（帶實體深度陣列供 Rappy Snappy 與 DKS，並更新 consumer_usage 與事件） */
 void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_profile_t *profile,

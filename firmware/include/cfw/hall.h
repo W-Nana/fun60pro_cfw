@@ -18,8 +18,18 @@ extern "C" {
  *   - 400 cmm = 4.00 mm（標準滿行程）
  */
 
+/* 熱路徑 SRAM 零等待執行巨集（僅於 AT32F405 目標板啟用，主機測試保持空白） */
+#ifndef CFW_RAMFUNC
+#if defined(CFW_USE_RAMFUNC)
+#define CFW_RAMFUNC __attribute__((section(".RamFunc")))
+#else
+#define CFW_RAMFUNC
+#endif
+#endif
+
 #define CFW_ANALOG_CURVE_POINTS 4U
 #define CFW_MAX_ANALOG_CURVES 4U
+#define CFW_ANALOG_CURVE_LUT_SIZE 65U
 
 /* 預設類比曲線編號（對應 Wooting 60HE v2 / Wootility 類比曲線槽位） */
 typedef enum {
@@ -39,6 +49,13 @@ typedef struct {
     cfw_analog_curve_point_t points[CFW_ANALOG_CURVE_POINTS];
 } cfw_analog_curve_t;
 
+/* 預烘焙 65 點類比曲線查表（覆蓋 0..full_travel，每格 1/64 滿行程，熱路徑 O(1) 零除法） */
+typedef struct {
+    uint8_t y[CFW_ANALOG_CURVE_LUT_SIZE];
+    uint16_t baked_full_cmm;
+    bool valid;
+} cfw_analog_curve_lut_t;
+
 typedef struct {
     uint16_t full_travel_cmm;     /* 滿行程（cmm，預設 400） */
     uint16_t actuation_cmm;       /* 觸發深度（cmm，10..400） */
@@ -53,13 +70,17 @@ typedef struct {
 } cfw_hall_config_t;
 
 typedef struct {
-    uint16_t baseline_adc;    /* 未按下時的基準 ADC 讀值 */
-    uint16_t bottom_adc;      /* 壓到底時的極值 ADC 讀值 */
-    uint32_t inv_span_q16;    /* 快取：(full_travel << 16) / span，供零除法熱路徑 */
-    uint16_t cached_span;     /* 快取時對應的 ADC span */
-    uint16_t cached_full_cmm; /* 快取時對應的滿行程 */
-    bool press_decreases;     /* true 表示按下時 ADC 讀值下降 */
-    bool initialized;         /* 是否已由實機首筆樣本完成動態基準初始化 */
+    uint16_t baseline_adc;     /* 未按下時的基準 ADC 讀值 */
+    uint16_t bottom_adc;       /* 壓到底時的極值 ADC 讀值 */
+    uint32_t inv_span_q16;     /* 快取：(full_travel << 16) / span，供零除法熱路徑 */
+    uint32_t inv_full_400_q16; /* 快取：(400 << 16) / full_travel，供非 400mm 軸線性化零除法 */
+    uint32_t inv_eff_span_q16; /* 快取：(full_travel << 16) / (full - top - bottom)，供死區零除法 */
+    uint16_t cached_span;      /* 快取時對應的 ADC span */
+    uint16_t cached_full_cmm;  /* 快取時對應的滿行程 */
+    uint16_t cached_top_dz;    /* 死區快取對應的頂部死區 */
+    uint16_t cached_bottom_dz; /* 死區快取對應的底部死區 */
+    bool press_decreases;      /* true 表示按下時 ADC 讀值下降 */
+    bool initialized;          /* 是否已由實機首筆樣本完成動態基準初始化 */
 } cfw_hall_calibration_t;
 
 typedef struct {
@@ -81,6 +102,14 @@ void cfw_hall_curves_load_defaults(cfw_analog_curve_t curves[CFW_MAX_ANALOG_CURV
 /* 依 4 控制點分段線性曲線將行程（cmm）映射為 0..255 類比值 */
 uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_t travel_cmm,
                             uint16_t full_travel_cmm);
+
+/* 預烘焙 65 點類比曲線查表（於切換 Profile 或更新曲線時呼叫一次） */
+void cfw_hall_curve_bake_lut(const cfw_analog_curve_t *curve, uint16_t full_travel_cmm,
+                             cfw_analog_curve_lut_t *out_lut);
+
+/* 使用預烘焙 65 點查表執行 O(1) 零除法類比曲線映射 */
+uint8_t cfw_hall_eval_curve_lut(const cfw_analog_curve_lut_t *lut, uint16_t travel_cmm,
+                                uint16_t full_travel_cmm, uint32_t inv_full_400_q16);
 
 /* 初始化單鍵狀態結構 */
 void cfw_hall_state_init(cfw_hall_key_state_t *state);
@@ -128,6 +157,13 @@ bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state, cfw_hall_calibratio
                                 uint16_t raw_adc, const cfw_hall_config_t *cfg,
                                 const cfw_analog_curve_t *curve, uint16_t assumed_span,
                                 uint16_t noise_band, uint8_t filter_shift);
+
+/* 極速熱路徑整合介面：接受預烘焙 65 點曲線查表，全管線 0 次 32-bit 除法 */
+bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,
+                                  uint16_t raw_adc, const cfw_hall_config_t *cfg,
+                                  const cfw_analog_curve_t *curve,
+                                  const cfw_analog_curve_lut_t *curve_lut, uint16_t assumed_span,
+                                  uint16_t noise_band, uint8_t filter_shift);
 
 #ifdef __cplusplus
 }

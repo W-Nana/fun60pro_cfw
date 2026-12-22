@@ -17,6 +17,7 @@
 #include "at32f402_405.h"
 #include "bsp.h"
 #include "cfw/board_tables.h"
+#include "cfw/hall.h"
 
 #define PA_RESET GPIO_PINS_4
 #define PA_CLOCK GPIO_PINS_5
@@ -33,8 +34,8 @@
 
 #define PF_EN GPIO_PINS_7
 
-/* 預編碼 GPIOC->scr 查表：低 16 位設 1、高 16 位清 0，單條 STR 指令切換列多工器 */
-static const uint32_t k_row_mux_scr[6] = {
+/* 預編碼 GPIOC->scr 查表置於 SRAM（.data）：零 Flash 等待，單條 STR 指令切換列多工器 */
+static uint32_t k_row_mux_scr[6] = {
     ((uint32_t)PC_MUX_ALL << 16),
     (uint32_t)PC_A0 | ((uint32_t)(PC_A1 | PC_A2) << 16),
     (uint32_t)PC_A1 | ((uint32_t)(PC_A0 | PC_A2) << 16),
@@ -42,6 +43,13 @@ static const uint32_t k_row_mux_scr[6] = {
     (uint32_t)PC_A2 | ((uint32_t)(PC_A0 | PC_A1) << 16),
     (uint32_t)(PC_A0 | PC_A2) | ((uint32_t)PC_A1 << 16),
 };
+
+static inline void delay_cycles_inline(uint32_t cycles) {
+    uint32_t start = DWT->CYCCNT;
+    while ((DWT->CYCCNT - start) < cycles) {
+        __NOP();
+    }
+}
 
 static inline void clock_pulse_shift_reg(bool clear_reset) {
     /* 滿足外接移位暫存器最小高電位脈寬與穩定保持（對齊 2304_v309 0x64f0） */
@@ -142,8 +150,8 @@ void bsp_keyscan_init(void) {
     }
 }
 
-void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES], bsp_col_ready_cb_t on_col_ready,
-                                void *ctx) {
+CFW_RAMFUNC void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
+                                            bsp_col_ready_cb_t on_col_ready, void *ctx) {
     if (out_raw == NULL) {
         return;
     }
@@ -172,7 +180,7 @@ void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES], bsp_col_read
             /* 預先切換第一個有效列並開啟本欄供電 */
             GPIOC->scr = k_row_mux_scr[first_row];
             GPIOA->clr = PA_STROBE;
-            uint32_t settle_start = bsp_cycles();
+            uint32_t settle_start = DWT->CYCCNT;
 
             /* 管線化重疊：利用本欄 5.0 µs 穩壓空檔運算上一欄按鍵的磁軸核心引擎 */
             if (pending_col >= 0 && on_col_ready != NULL) {
@@ -180,8 +188,8 @@ void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES], bsp_col_read
                 pending_col = -1;
             }
 
-            /* 補足剩餘欄穩壓時間（確保絕對滿足 5.0 µs 硬體上電穩定） */
-            while ((bsp_cycles() - settle_start) < CFW_MATRIX_SETTLE_COL_CYCLES) {
+            /* 補足剩餘欄穩壓時間（直接讀 DWT->CYCCNT 零函式呼叫開銷） */
+            while ((DWT->CYCCNT - settle_start) < CFW_MATRIX_SETTLE_COL_CYCLES) {
                 __NOP();
             }
 
@@ -192,7 +200,7 @@ void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES], bsp_col_read
                 }
                 if (row != first_row) {
                     GPIOC->scr = k_row_mux_scr[row];
-                    bsp_delay_cycles(CFW_MATRIX_SETTLE_MUX_CYCLES);
+                    delay_cycles_inline(CFW_MATRIX_SETTLE_MUX_CYCLES);
                 }
                 out_raw[base_site + row] = sample_adc1_ch2_fast();
             }

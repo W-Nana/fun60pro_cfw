@@ -4656,6 +4656,18 @@ static uint8_t max_u8(uint8_t a, uint8_t b) {
     return (a > b) ? a : b;
 }
 
+bool cfw_woot_gamepad_has_mapping(const cfw_gamepad_profile_t *gp) {
+    if (gp == NULL) {
+        return false;
+    }
+    for (uint8_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        if (gp->map[k] >= 0x78U) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void cfw_woot_build_gamepad_report_ex(const cfw_gamepad_profile_t *gp,
                                       const cfw_hall_config_t hall_cfg[CFW_MATRIX_KEY_COUNT],
                                       const cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT],
@@ -4706,6 +4718,10 @@ void cfw_woot_build_gamepad_report_ex(const cfw_gamepad_profile_t *gp,
         if (code < 0x78U) {
             continue;
         }
+        bool is_pressed = (pressed != NULL && pressed[k]);
+        if (states[k].travel_cmm == 0U && !is_pressed && gp->main_curve.points[0].y_u8 == 0U) {
+            continue;
+        }
         uint16_t full_cmm = (hall_cfg != NULL && hall_cfg[k].full_travel_cmm > 0U)
                                 ? hall_cfg[k].full_travel_cmm
                                 : CFW_HALL_FULL_TRAVEL_CMM;
@@ -4718,7 +4734,7 @@ void cfw_woot_build_gamepad_report_ex(const cfw_gamepad_profile_t *gp,
             scaled_travel = 400U;
         }
         uint8_t val = cfw_hall_eval_curve(&gp->main_curve, scaled_travel, 400U);
-        bool dig = (pressed != NULL && pressed[k]) || (val >= 128U);
+        bool dig = is_pressed || (val >= 128U);
         uint8_t off = (uint8_t)(code - 0x78U);
 
         if (off <= 12U) { /* 0x78..0x84: Buttons 1..13 (A/B/X/Y/Start/Select/DPad/LB/RB/Home) */

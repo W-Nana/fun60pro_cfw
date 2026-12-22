@@ -403,6 +403,38 @@ static void test_keymap_review_regressions(void) {
     cfw_keymap_runtime_on_profile_change(&rt);
     CFW_ASSERT_TRUE(!rt.toggle_latched[16]);
     CFW_ASSERT_EQ_UINT(0U, rt.toggled_layer_mask);
+    CFW_ASSERT_TRUE(!rt.has_active_timers);
+
+    /* 7. Dirty-Driven 快路徑特徵掃描與 has_active_timers 狀態機追蹤 */
+    bool has_rappy = true;
+    bool has_dks = true;
+    cfw_keymap_profile_t clean_prof;
+    cfw_keymap_profile_load_default(&clean_prof);
+    cfw_keymap_profile_scan_features(&clean_prof, &has_rappy, &has_dks);
+    CFW_ASSERT_TRUE(!has_rappy);
+    CFW_ASSERT_TRUE(!has_dks);
+
+    clean_prof.rappy_pair_count = 1U;
+    clean_prof.rappy_pairs[0].enabled = true;
+    clean_prof.keys[5].mode = CFW_KEY_MODE_DKS;
+    cfw_keymap_profile_scan_features(&clean_prof, &has_rappy, &has_dks);
+    CFW_ASSERT_TRUE(has_rappy);
+    CFW_ASSERT_TRUE(has_dks);
+
+    clean_prof.keys[28].mode = CFW_KEY_MODE_MOD_TAP;
+    clean_prof.keys[28].base_keycode = 0x29U;
+    clean_prof.keys[28].hold_keycode = 0xE0U;
+    clean_prof.keys[28].hold_delay_ms = 100U;
+    memset(pressed, 0, sizeof(pressed));
+    cfw_keymap_runtime_init(&rt);
+    pressed[28] = true;
+    cfw_keymap_build_reports_ex(&rt, &clean_prof, pressed, travel, 1000U, boot, nkro);
+    CFW_ASSERT_TRUE(rt.has_active_timers); /* MODTAP_PENDING */
+    pressed[28] = false;
+    cfw_keymap_build_reports_ex(&rt, &clean_prof, pressed, travel, 1020U, boot, nkro);
+    CFW_ASSERT_TRUE(rt.has_active_timers); /* MODTAP_TAP_PULSE */
+    cfw_keymap_build_reports_ex(&rt, &clean_prof, pressed, travel, 1060U, boot, nkro);
+    CFW_ASSERT_TRUE(!rt.has_active_timers); /* 脈衝過期回復 IDLE */
 }
 
 int main(void) {

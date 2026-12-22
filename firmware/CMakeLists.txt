@@ -35,6 +35,12 @@ if(CFW_BUILD_HOST_TESTS OR CFW_BUILD_FIRMWARE)
     target_link_libraries(cfw_core PRIVATE cfw_warnings)
     if(CFW_BUILD_FIRMWARE)
         target_compile_options(cfw_core PRIVATE -O2)
+        target_compile_definitions(cfw_core PRIVATE CFW_USE_RAMFUNC=1)
+        set_source_files_properties(
+            src/core/hall.c
+            src/core/keymap.c
+            PROPERTIES COMPILE_OPTIONS "-O3"
+        )
         if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             target_include_directories(cfw_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/bsp/freestanding")
         endif()
@@ -133,7 +139,12 @@ if(CFW_BUILD_FIRMWARE)
 
     target_compile_definitions(${CFW_ELF_TARGET} PRIVATE
         CFW_TARGET_AT32F405=1
+        CFW_USE_RAMFUNC=1
         CFW_AUTO_FALLBACK_TIMEOUT_MS=${CFW_AUTO_FALLBACK_TIMEOUT_MS}UL
+    )
+    set_source_files_properties(
+        src/bsp/bsp_keyscan.c
+        PROPERTIES COMPILE_OPTIONS "-O3"
     )
 
     target_include_directories(${CFW_ELF_TARGET} PRIVATE

@@ -1456,6 +1456,11 @@ static void test_woot_bench_stats_and_all_raw_adc(void) {
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
     uint16_t t5 = (uint16_t)resp[7 + 10] | (uint16_t)((uint16_t)resp[8 + 10] << 8);
     CFW_ASSERT_EQ_UINT(25U, t5);
+
+    /* 驗證 cfw_woot_gamepad_has_mapping 快路徑偵測 */
+    CFW_ASSERT_TRUE(!cfw_woot_gamepad_has_mapping(&cfg.profiles[0].gamepad));
+    cfg.profiles[0].gamepad.map[16] = 0x85U; /* W -> LS_Up */
+    CFW_ASSERT_TRUE(cfw_woot_gamepad_has_mapping(&cfg.profiles[0].gamepad));
 }
 
 int main(void) {
