@@ -209,7 +209,26 @@ static void test_q16_fast_path_filter_and_analog_curves(void) {
     CFW_ASSERT_TRUE(cfw_hall_process_sample_fast(
         &st340, &cal340, 1900U, &cfg340, &curves[CFW_CURVE_AGGRESSIVE], &agg_lut, 1000U, 16U, 0U));
     CFW_ASSERT_TRUE(cal340.inv_eff_span_q16 > 0UL);
+    CFW_ASSERT_TRUE(cal340.rest_zero_delta > 0U);
     CFW_ASSERT_TRUE(st340.travel_cmm >= 200U && st340.travel_cmm <= 260U);
+
+    /* 驗證靜止快路徑絕對不吃掉 0.10 mm 極淺觸發點（400mm 軸體，top_dz=5 cmm） */
+    cfw_hall_config_t cfg_ultra;
+    cfw_hall_config_default(&cfg_ultra);
+    cfg_ultra.top_deadzone_cmm = 5U;
+    cfg_ultra.actuation_cmm = 10U;
+    cfg_ultra.release_cmm = 5U;
+    cfw_hall_calibration_t cal_u;
+    cfw_hall_key_state_t st_u;
+    cfw_hall_cal_init(&cal_u, true);
+    cfw_hall_state_init(&st_u);
+    cfw_hall_cal_seed_baseline(&cal_u, 2200U, 1000U, 400U);
+    CFW_ASSERT_TRUE(!cfw_hall_process_sample_fast(&st_u, &cal_u, 2200U, &cfg_ultra, NULL, NULL,
+                                                  1000U, 16U, 0U));
+    CFW_ASSERT_EQ_UINT(0U, st_u.travel_cmm);
+    CFW_ASSERT_TRUE(
+        cfw_hall_process_sample_fast(&st_u, &cal_u, 2175U, &cfg_ultra, NULL, NULL, 1000U, 16U, 0U));
+    CFW_ASSERT_TRUE(st_u.travel_cmm >= 10U);
 }
 
 int main(void) {

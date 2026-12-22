@@ -79,6 +79,7 @@ typedef struct {
     uint16_t cached_full_cmm;  /* 快取時對應的滿行程 */
     uint16_t cached_top_dz;    /* 死區快取對應的頂部死區 */
     uint16_t cached_bottom_dz; /* 死區快取對應的底部死區 */
+    uint16_t rest_zero_delta;  /* 保守靜止零行程門檻（delta <= 此值保證經線性化仍 <= top_dz） */
     bool press_decreases;      /* true 表示按下時 ADC 讀值下降 */
     bool initialized;          /* 是否已由實機首筆樣本完成動態基準初始化 */
 } cfw_hall_calibration_t;

@@ -193,6 +193,7 @@ void cfw_hall_cal_init(cfw_hall_calibration_t *cal, bool press_decreases) {
     cal->cached_full_cmm = 0U;
     cal->cached_top_dz = 0xFFFFU;
     cal->cached_bottom_dz = 0xFFFFU;
+    cal->rest_zero_delta = 0U;
     cal->press_decreases = press_decreases;
     cal->initialized = false;
 }
@@ -233,10 +234,11 @@ void cfw_hall_cal_refresh_cache(cfw_hall_calibration_t *cal, uint16_t full_trave
         cal->cached_span = 0U;
         cal->cached_full_cmm = 0U;
     }
-    /* 滿行程變動時使死區倒數快取失效，於下次處理自動重建 */
+    /* 滿行程變動時使死區倒數快取與靜止零行程門檻失效，於下次處理自動重建 */
     cal->inv_eff_span_q16 = 0UL;
     cal->cached_top_dz = 0xFFFFU;
     cal->cached_bottom_dz = 0xFFFFU;
+    cal->rest_zero_delta = 0U;
 }
 
 CFW_RAMFUNC void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_adc,
@@ -532,9 +534,9 @@ bool cfw_hall_update(cfw_hall_key_state_t *state, uint16_t travel_cmm,
 
 /*
  * 物理磁偶極反平方霍爾線性化查表（d0=5.0 mm, L=4.0 mm，17 點步距 25 cmm）：
- * 置於 SRAM (.data) 避免 216 MHz 下的 Flash Wait States，並以 Q16 倒數乘法完全消滅除法。
+ * 置於 .rodata 透過 Flash D-Code 獨立匯流排讀取，並以 Q16 倒數乘法完全消滅除法。
  */
-static uint16_t k_hall_linearize_lut[17] = {
+static const uint16_t k_hall_linearize_lut[17] = {
     0U,   57U,  105U, 145U, 179U, 210U, 237U, 260U, 282U,
     301U, 319U, 335U, 350U, 364U, 377U, 389U, 400U,
 };
@@ -588,6 +590,49 @@ CFW_RAMFUNC bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state,
     if (cal->cached_span == 0U || cal->cached_full_cmm != cfg->full_travel_cmm) {
         cfw_hall_cal_refresh_cache(cal, cfg->full_travel_cmm);
     }
+    if (cal->cached_top_dz != cfg->top_deadzone_cmm ||
+        cal->cached_bottom_dz != cfg->bottom_deadzone_cmm) {
+        /* 計算保守靜止零行程門檻（反平方前段斜率最大 57/25 = 2.28x，取 3x 安全除數確保 0 誤差） */
+        uint16_t full = cfg->full_travel_cmm;
+        uint16_t top = cfg->top_deadzone_cmm;
+        uint16_t bottom = cfg->bottom_deadzone_cmm;
+        if (full > 0U && (uint32_t)top + (uint32_t)bottom < (uint32_t)full) {
+            uint32_t eff = (uint32_t)full - (uint32_t)top - (uint32_t)bottom;
+            cal->inv_eff_span_q16 = (((uint32_t)full << 16) + (eff >> 1)) / eff;
+            if (top > 0U && cal->cached_span >= 64U) {
+                uint32_t safe_raw_cmm = (uint32_t)top / 3U;
+                uint32_t safe_delta = (safe_raw_cmm * (uint32_t)cal->cached_span) / (uint32_t)full;
+                cal->rest_zero_delta = (safe_delta > 0U) ? (uint16_t)(safe_delta - 1U) : 0U;
+            } else {
+                cal->rest_zero_delta = 0U;
+            }
+        } else {
+            cal->inv_eff_span_q16 = 0UL;
+            cal->rest_zero_delta = 0U;
+        }
+        cal->cached_top_dz = top;
+        cal->cached_bottom_dz = bottom;
+    }
+
+    /* 零誤差靜止極速直通：未按下且位於頂部死區安全下界內，免除線性化、死區與曲線全部運算 */
+    if (!state->pressed && !state->rt_active && cal->initialized) {
+        if (cal->press_decreases) {
+            if (sample >= cal->baseline_adc ||
+                (uint16_t)(cal->baseline_adc - sample) <= cal->rest_zero_delta) {
+                state->travel_cmm = 0U;
+                state->analog_u8 = 0U;
+                return false;
+            }
+        } else {
+            if (sample <= cal->baseline_adc ||
+                (uint16_t)(sample - cal->baseline_adc) <= cal->rest_zero_delta) {
+                state->travel_cmm = 0U;
+                state->analog_u8 = 0U;
+                return false;
+            }
+        }
+    }
+
     uint16_t raw_travel = cfw_hall_adc_to_travel_cmm(sample, cal, cfg->full_travel_cmm);
     uint16_t phys_travel =
         linearize_hall_travel_fast(raw_travel, cfg->full_travel_cmm, cal->inv_full_400_q16);

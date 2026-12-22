@@ -34,8 +34,8 @@
 
 #define PF_EN GPIO_PINS_7
 
-/* 預編碼 GPIOC->scr 查表置於 SRAM（.data）：零 Flash 等待，單條 STR 指令切換列多工器 */
-static uint32_t k_row_mux_scr[6] = {
+/* 預編碼 GPIOC->scr 查表（Flash D-Code 獨立匯流排讀取，單條 STR 指令切換列多工器） */
+static const uint32_t k_row_mux_scr[6] = {
     ((uint32_t)PC_MUX_ALL << 16),
     (uint32_t)PC_A0 | ((uint32_t)(PC_A1 | PC_A2) << 16),
     (uint32_t)PC_A1 | ((uint32_t)(PC_A0 | PC_A2) << 16),
@@ -43,6 +43,9 @@ static uint32_t k_row_mux_scr[6] = {
     (uint32_t)PC_A2 | ((uint32_t)(PC_A0 | PC_A1) << 16),
     (uint32_t)(PC_A0 | PC_A2) | ((uint32_t)PC_A1 << 16),
 };
+
+/* 快取 ADC1->ctrl2 | OCSWTRG 常數值，以單條 STR 觸發轉換，消除每鍵 APB2 讀改寫延遲 */
+static uint32_t g_adc1_ctrl2_swtrg = 0UL;
 
 static inline void delay_cycles_inline(uint32_t cycles) {
     uint32_t start = DWT->CYCCNT;
@@ -70,10 +73,10 @@ static inline void clock_pulse_shift_reg(bool clear_reset) {
     __NOP();
 }
 
-static inline uint16_t sample_adc1_ch2_fast(void) {
-    ADC1->ctrl2_bit.ocswtrg = 1U;
+static inline uint16_t sample_adc1_ch2_fast(uint32_t ctrl2_swtrg) {
+    ADC1->ctrl2 = ctrl2_swtrg;
     uint32_t timeout = 4096UL;
-    while (ADC1->sts_bit.cce == 0U && timeout > 0UL) {
+    while ((ADC1->sts & ADC_CCE_FLAG) == 0UL && timeout > 0UL) {
         timeout--;
     }
     return (uint16_t)(ADC1->odt & 0x0FFFU);
@@ -141,6 +144,8 @@ void bsp_keyscan_init(void) {
     while (adc_calibration_status_get(ADC1) != RESET && cal_to > 0UL) {
         cal_to--;
     }
+    /* 校準完成後快取單指令軟體觸發值（ctrl2 | OCSWTRG bit 22） */
+    g_adc1_ctrl2_swtrg = ADC1->ctrl2 | (1UL << 22);
 
     /* 先清空外部移位暫存器（送 16 個 0 位元），避免開機殘留多個 1 造成多欄同時導通 */
     GPIOA->clr = PA_RESET;
@@ -188,6 +193,7 @@ CFW_RAMFUNC void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
 
     uint32_t settle_col_cyc = g_scan_diag.settle_col_cycles;
     uint32_t settle_mux_cyc = g_scan_diag.settle_mux_cycles;
+    uint32_t ctrl2_swtrg = g_adc1_ctrl2_swtrg;
     uint32_t acc_col_settle = 0UL;
     uint32_t acc_col_cb = 0UL;
     uint32_t acc_mux_settle = 0UL;
@@ -245,7 +251,7 @@ CFW_RAMFUNC void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
                     acc_mux_settle += (DWT->CYCCNT - mux_t0);
                 }
                 uint32_t adc_t0 = DWT->CYCCNT;
-                out_raw[base_site + row] = sample_adc1_ch2_fast();
+                out_raw[base_site + row] = sample_adc1_ch2_fast(ctrl2_swtrg);
                 acc_adc_conv += (DWT->CYCCNT - adc_t0);
             }
             GPIOA->scr = PA_STROBE;

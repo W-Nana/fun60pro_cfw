@@ -35,7 +35,8 @@ if(CFW_BUILD_HOST_TESTS OR CFW_BUILD_FIRMWARE)
     target_link_libraries(cfw_core PRIVATE cfw_warnings)
     if(CFW_BUILD_FIRMWARE)
         target_compile_options(cfw_core PRIVATE -O2)
-        target_compile_definitions(cfw_core PRIVATE CFW_USE_RAMFUNC=1)
+        # 實測 AT32F405 Flash 獨立 I-Code Bus + 128-bit I-Cache 遠勝 SRAM System Bus 執行，
+        # 因此熱路徑原始檔保留於 Flash I-Cache 並套用 -O3 最佳化
         set_source_files_properties(
             src/core/hall.c
             src/core/keymap.c
@@ -139,11 +140,11 @@ if(CFW_BUILD_FIRMWARE)
 
     target_compile_definitions(${CFW_ELF_TARGET} PRIVATE
         CFW_TARGET_AT32F405=1
-        CFW_USE_RAMFUNC=1
         CFW_AUTO_FALLBACK_TIMEOUT_MS=${CFW_AUTO_FALLBACK_TIMEOUT_MS}UL
     )
     set_source_files_properties(
         src/bsp/bsp_keyscan.c
+        src/main.c
         PROPERTIES COMPILE_OPTIONS "-O3"
     )
 

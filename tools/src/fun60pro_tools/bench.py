@@ -24,14 +24,15 @@ CMD_SCAN_TIMING = 0xB6
 ADC_SAMPLETIME_LABELS: tuple[str, ...] = ("1.5 cyc", "7.5 cyc", "13.5 cyc")
 
 # Phase 2 RAM-Only 安全漸進時序檔位：(col_us_x10, mux_us_x10, adc_sampletime)
+# 實測證實 1.5 cyc 會導致 13 LSB 偏移與 3x 雜訊惡化，因此主掃描全數保留超低雜訊 7.5 cyc
 SWEEP_PROFILES: tuple[tuple[int, int, int], ...] = (
     (50, 10, 1),  # 5.0 µs / 1.0 µs / 7.5 cyc（原廠基準）
-    (50, 10, 0),  # 5.0 µs / 1.0 µs / 1.5 cyc（單測縮短 ADC 採樣）
-    (40, 8, 0),   # 4.0 µs / 0.8 µs / 1.5 cyc
-    (35, 7, 0),   # 3.5 µs / 0.7 µs / 1.5 cyc
-    (30, 6, 0),   # 3.0 µs / 0.6 µs / 1.5 cyc
-    (25, 5, 0),   # 2.5 µs / 0.5 µs / 1.5 cyc
-    (20, 4, 0),   # 2.0 µs / 0.4 µs / 1.5 cyc
+    (40, 8, 1),   # 4.0 µs / 0.8 µs / 7.5 cyc
+    (35, 7, 1),   # 3.5 µs / 0.7 µs / 7.5 cyc
+    (30, 6, 1),   # 3.0 µs / 0.6 µs / 7.5 cyc
+    (25, 5, 1),   # 2.5 µs / 0.5 µs / 7.5 cyc
+    (20, 5, 1),   # 2.0 µs / 0.5 µs / 7.5 cyc
+    (15, 4, 1),   # 1.5 µs / 0.4 µs / 7.5 cyc
 )
 
 HIST_BUCKET_COUNT = 8
