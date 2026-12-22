@@ -128,6 +128,7 @@ typedef enum {
     CFW_WOOT_CMD_GET_CMD_LOG = 0xB3U,
     CFW_WOOT_CMD_GET_BENCH_STATS = 0xB4U,
     CFW_WOOT_CMD_GET_ALL_RAW_ADC = 0xB5U,
+    CFW_WOOT_CMD_SCAN_TIMING = 0xB6U,
 } cfw_woot_cmd_t;
 
 typedef enum {
@@ -167,6 +168,22 @@ typedef struct {
     uint8_t status;
 } cfw_woot_cmd_log_entry_t;
 
+/* 硬體矩陣掃描執行期時序參數（純 RAM、不寫 Flash，供 Phase 2 實測 RC 拐點）與微秒拆解 */
+typedef struct {
+    uint16_t settle_col_cycles; /* 欄供電穩壓週期（216 MHz 下 1080 = 5.0 µs） */
+    uint16_t settle_mux_cycles; /* 列多工穩壓週期（216 MHz 下 216 = 1.0 µs） */
+    uint8_t adc_sampletime;     /* 0=1.5 cyc, 1=7.5 cyc, 2=13.5 cyc */
+    uint8_t adc_div;            /* 目前 ADC 分頻設定值（唯讀回報，嚴守 <= 28 MHz 規格） */
+    uint16_t reserved;
+    uint32_t col_settle_us; /* 單幀 14 欄穩壓總耗時（含等待，µs） */
+    uint32_t col_cb_us;     /* 單幀 14 欄磁軸核心回呼總耗時（µs） */
+    uint32_t mux_settle_us; /* 單幀 47 次列 MUX 穩壓總耗時（µs） */
+    uint32_t adc_conv_us;   /* 單幀 61 次 ADC 轉換總耗時（µs） */
+} cfw_scan_timing_diag_t;
+
+typedef bool (*cfw_scan_timing_apply_fn_t)(uint16_t settle_col_cycles, uint16_t settle_mux_cycles,
+                                           uint8_t adc_sampletime);
+
 typedef struct {
     uint16_t vid;
     uint16_t pid;
@@ -177,6 +194,8 @@ typedef struct {
     const uint16_t *diag_raw_adc;
     const cfw_hall_calibration_t *diag_cal;
     const cfw_hall_key_state_t *diag_hall;
+    const cfw_scan_timing_diag_t *diag_scan_timing;
+    cfw_scan_timing_apply_fn_t scan_timing_apply_fn;
     cfw_perf_stats_t perf;
     cfw_woot_cmd_log_entry_t cmd_log[CFW_WOOT_CMD_LOG_CAP];
     uint8_t cmd_log_count;
@@ -246,6 +265,10 @@ void cfw_woot_reset_bench_window(cfw_woot_ctx_t *ctx);
 /* 綁定唯讀硬體 ADC／校準／磁軸診斷指標（供 GetKeyRawAdc 即時回傳） */
 void cfw_woot_bind_diagnostics(cfw_woot_ctx_t *ctx, const uint16_t *raw_adc,
                                const cfw_hall_calibration_t *cal, const cfw_hall_key_state_t *hall);
+
+/* 綁定硬體掃描微秒拆解診斷與 RAM-Only 時序切換回呼（供 Phase 2 實測 RC 拐點） */
+void cfw_woot_bind_scan_timing(cfw_woot_ctx_t *ctx, const cfw_scan_timing_diag_t *diag,
+                               cfw_scan_timing_apply_fn_t apply_fn);
 
 /* 透過 Wooting 60HE (v2) (row, col) 反查 FUN60 Pro 邏輯鍵索引（無對應時回傳 0xFF） */
 uint8_t cfw_woot_matrix_to_key(uint8_t row, uint8_t col);

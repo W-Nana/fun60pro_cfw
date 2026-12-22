@@ -19,6 +19,20 @@ from .woot_test import (
 CMD_GET_PERF_STATS = 0xAF
 CMD_GET_BENCH_STATS = 0xB4
 CMD_GET_ALL_RAW_ADC = 0xB5
+CMD_SCAN_TIMING = 0xB6
+
+ADC_SAMPLETIME_LABELS: tuple[str, ...] = ("1.5 cyc", "7.5 cyc", "13.5 cyc")
+
+# Phase 2 RAM-Only 安全漸進時序檔位：(col_us_x10, mux_us_x10, adc_sampletime)
+SWEEP_PROFILES: tuple[tuple[int, int, int], ...] = (
+    (50, 10, 1),  # 5.0 µs / 1.0 µs / 7.5 cyc（原廠基準）
+    (50, 10, 0),  # 5.0 µs / 1.0 µs / 1.5 cyc（單測縮短 ADC 採樣）
+    (40, 8, 0),   # 4.0 µs / 0.8 µs / 1.5 cyc
+    (35, 7, 0),   # 3.5 µs / 0.7 µs / 1.5 cyc
+    (30, 6, 0),   # 3.0 µs / 0.6 µs / 1.5 cyc
+    (25, 5, 0),   # 2.5 µs / 0.5 µs / 1.5 cyc
+    (20, 4, 0),   # 2.0 µs / 0.4 µs / 1.5 cyc
+)
 
 HIST_BUCKET_COUNT = 8
 HIST_BUCKET_LABELS: tuple[str, ...] = (
@@ -94,6 +108,53 @@ class NoiseSummary:
     max_rms_cmm: float
     worst_keys: tuple[KeyNoiseMetric, ...]
     per_key: tuple[KeyNoiseMetric, ...]
+
+
+@dataclass(frozen=True)
+class ScanTimingDiag:
+    """韌體 SCAN_TIMING (0xB6) 執行期掃描參數與 4 段硬體微秒拆解。"""
+
+    settle_col_cycles: int
+    settle_mux_cycles: int
+    adc_sampletime: int
+    adc_div: int
+    col_settle_us: int
+    col_cb_us: int
+    mux_settle_us: int
+    adc_conv_us: int
+
+    @property
+    def col_us(self) -> float:
+        return self.settle_col_cycles / 216.0
+
+    @property
+    def mux_us(self) -> float:
+        return self.settle_mux_cycles / 216.0
+
+    @property
+    def sampletime_label(self) -> str:
+        if 0 <= self.adc_sampletime < len(ADC_SAMPLETIME_LABELS):
+            return ADC_SAMPLETIME_LABELS[self.adc_sampletime]
+        return f"raw({self.adc_sampletime})"
+
+
+def parse_scan_timing(payload: bytes) -> ScanTimingDiag | None:
+    """解析 SCAN_TIMING (0xB6) 24-byte 硬體內部微秒拆解封包。"""
+    if len(payload) < 24:
+        return None
+    col_cyc, mux_cyc, st, div, _rsv, col_us, cb_us, mux_us, adc_us = struct.unpack_from(
+        "<HHBBH4I", payload, 0
+    )
+    return ScanTimingDiag(
+        settle_col_cycles=col_cyc,
+        settle_mux_cycles=mux_cyc,
+        adc_sampletime=st,
+        adc_div=div,
+        col_settle_us=col_us,
+        col_cb_us=cb_us,
+        mux_settle_us=mux_us,
+        adc_conv_us=adc_us,
+    )
 
 
 def parse_bench_stats(payload: bytes) -> BenchWindowStats | None:
@@ -220,12 +281,38 @@ def _query_u16_snapshot(channel_hidraw: Path, mode: int) -> tuple[int, ...] | No
     return parse_all_u16_snapshot(parsed[2])
 
 
+def _query_scan_timing(channel_hidraw: Path) -> ScanTimingDiag | None:
+    raw = woot_send_feature_and_read(channel_hidraw, CMD_SCAN_TIMING, b"\x00")
+    parsed = parse_woot_reply(raw)
+    if parsed is None or parsed[1] != 0x88:
+        return None
+    return parse_scan_timing(parsed[2])
+
+
+def _apply_scan_timing(
+    channel_hidraw: Path,
+    col_us_x10: int,
+    mux_us_x10: int,
+    adc_sampletime: int,
+) -> ScanTimingDiag | None:
+    raw = woot_send_feature_and_read(
+        channel_hidraw,
+        CMD_SCAN_TIMING,
+        bytes([1, col_us_x10 & 0xFF, mux_us_x10 & 0xFF, adc_sampletime & 0xFF]),
+    )
+    parsed = parse_woot_reply(raw)
+    if parsed is None or parsed[1] != 0x88:
+        return None
+    return parse_scan_timing(parsed[2])
+
+
 def run_hardware_bench(
     channel_hidraw: Path,
     *,
     duration_s: float = 3.0,
     noise_samples: int = 120,
     crosstalk_sec: float = 0.0,
+    sweep: bool = False,
     json_output: Path | None = None,
 ) -> tuple[bool, list[str]]:
     """對運行中的自定義韌體執行純唯讀掃描頻率、雜訊與串擾基準測試。"""
@@ -303,6 +390,22 @@ def run_hardware_bench(
     else:
         lines.append("[提示] 裝置韌體尚未包含 0xB4/0xB5 基準擴充指令（請刷入 Phase 0+ 韌體）。")
 
+    # 2.5 硬體掃描內部 4 段微秒拆解 (0xB6)
+    timing_diag = _query_scan_timing(channel_hidraw)
+    if timing_diag is not None:
+        lines.append(
+            f"[硬體拆解 0xB6] col={timing_diag.col_us:.2f} µs ({timing_diag.settle_col_cycles} cyc)"
+            f" | mux={timing_diag.mux_us:.2f} µs ({timing_diag.settle_mux_cycles} cyc)"
+            f" | ADC=div{timing_diag.adc_div} / {timing_diag.sampletime_label}"
+        )
+        lines.append(
+            f"  單幀內部耗時：14欄穩壓={timing_diag.col_settle_us} µs"
+            f"（其中磁軸欄回呼={timing_diag.col_cb_us} µs）|"
+            f" 47列MUX={timing_diag.mux_settle_us} µs |"
+            f" 61次ADC轉換={timing_diag.adc_conv_us} µs"
+        )
+        report_data["scan_timing_diag"] = asdict(timing_diag)
+
     # 3. 全盤 61 鍵靜止雜訊量測 (0xB5)
     noise_summary: NoiseSummary | None = None
     if noise_samples > 0:
@@ -361,6 +464,80 @@ def run_hardware_bench(
                 "peak_delta_lsb": peak_delta,
                 "top_other_shifts": shifts,
             }
+
+    # 5. Phase 2 RAM-Only 自動時序拐點掃描（不寫 Flash，結束自動恢復預設值）
+    if sweep and timing_diag is not None:
+        lines.append("[Phase 2 時序掃描] 正在以純 RAM 模式逐檔測試（絕不寫 Flash，結束自動還原）：")
+        lines.append(
+            "  檔位(col/mux/adc)    | avg µs (  Hz) | col/cb/mux/adc µs  | "
+            "avgRMS | maxRMS | maxDC偏移"
+        )
+        sweep_rows: list[dict[str, object]] = []
+        base_means: tuple[float, ...] | None = None
+        baselines = _query_u16_snapshot(channel_hidraw, 1)
+        bottoms = _query_u16_snapshot(channel_hidraw, 3)
+        try:
+            for col_x10, mux_x10, st in SWEEP_PROFILES:
+                applied = _apply_scan_timing(channel_hidraw, col_x10, mux_x10, st)
+                if applied is None:
+                    lines.append(f"  {col_x10 / 10:.1f}/{mux_x10 / 10:.1f}/st{st} -> 套用失敗")
+                    continue
+                time.sleep(0.08)
+                _ = woot_send_feature_and_read(channel_hidraw, CMD_GET_BENCH_STATS, b"\x01")
+                t_s = time.monotonic()
+                time.sleep(0.8)
+                b_raw = woot_send_feature_and_read(channel_hidraw, CMD_GET_BENCH_STATS, b"\x00")
+                dt_s = time.monotonic() - t_s
+                b_parsed = parse_woot_reply(b_raw)
+                b_stat = (
+                    parse_bench_stats(b_parsed[2])
+                    if (b_parsed is not None and b_parsed[1] == 0x88)
+                    else None
+                )
+                t_now = _query_scan_timing(channel_hidraw) or applied
+                snaps: list[tuple[int, ...]] = []
+                for _ in range(max(40, min(noise_samples, 80))):
+                    s = _query_u16_snapshot(channel_hidraw, 0)
+                    if s is not None:
+                        snaps.append(s)
+                if not snaps or b_stat is None:
+                    continue
+                ns = compute_noise_summary(snaps, baselines, bottoms)
+                means = tuple(m.mean_adc for m in ns.per_key)
+                if base_means is None:
+                    base_means = means
+                max_dc_shift = max(
+                    abs(a - b) for a, b in zip(means, base_means, strict=True)
+                )
+                eff_hz = b_stat.window_frames / dt_s if dt_s > 0 else 0.0
+                label = f"{col_x10 / 10:.1f}µs/{mux_x10 / 10:.1f}µs/{t_now.sampletime_label}"
+                lines.append(
+                    f"  {label:20s} | {b_stat.avg_scan_us:4d} ({eff_hz:5.0f}) | "
+                    f"{t_now.col_settle_us:3d}/{t_now.col_cb_us:3d}/"
+                    f"{t_now.mux_settle_us:3d}/{t_now.adc_conv_us:3d}   | "
+                    f"{ns.avg_rms_lsb:6.3f} | {ns.max_rms_lsb:6.3f} | {max_dc_shift:6.2f} LSB"
+                )
+                sweep_rows.append(
+                    {
+                        "col_us": col_x10 / 10.0,
+                        "mux_us": mux_x10 / 10.0,
+                        "adc_sampletime": st,
+                        "avg_scan_us": b_stat.avg_scan_us,
+                        "measured_hz": round(eff_hz, 1),
+                        "col_settle_us": t_now.col_settle_us,
+                        "col_cb_us": t_now.col_cb_us,
+                        "mux_settle_us": t_now.mux_settle_us,
+                        "adc_conv_us": t_now.adc_conv_us,
+                        "avg_rms_lsb": ns.avg_rms_lsb,
+                        "max_rms_lsb": ns.max_rms_lsb,
+                        "max_dc_shift_lsb": round(max_dc_shift, 2),
+                    }
+                )
+        finally:
+            # 確保無論成功或中斷皆恢復預設安全掃描時序
+            _apply_scan_timing(channel_hidraw, 0, 0, 0)
+        lines.append("  已自動恢復預設安全掃描時序（5.0 µs / 1.0 µs / 7.5 cyc）。")
+        report_data["sweep"] = sweep_rows
 
     if json_output is not None:
         json_output.parent.mkdir(parents=True, exist_ok=True)

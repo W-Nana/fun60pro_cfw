@@ -709,6 +709,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         duration_s=args.duration,
         noise_samples=args.noise_samples,
         crosstalk_sec=args.crosstalk_sec,
+        sweep=args.sweep,
         json_output=args.json_out,
     )
     for line in lines:
@@ -823,6 +824,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help="選配單鍵串擾監測秒數（0 表關閉）",
+    )
+    p_bench.add_argument(
+        "--sweep",
+        action="store_true",
+        help="執行 Phase 2 RAM-Only 自動掃描時序拐點量測（絕不寫 Flash，結束自動恢復預設值）",
     )
     p_bench.add_argument("--json-out", type=Path, default=None, help="匯出 JSON 基準報表路徑")
     p_bench.set_defaults(func=_cmd_bench)

@@ -2026,6 +2026,15 @@ void cfw_woot_bind_diagnostics(cfw_woot_ctx_t *ctx, const uint16_t *raw_adc,
     ctx->diag_hall = hall;
 }
 
+void cfw_woot_bind_scan_timing(cfw_woot_ctx_t *ctx, const cfw_scan_timing_diag_t *diag,
+                               cfw_scan_timing_apply_fn_t apply_fn) {
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->diag_scan_timing = diag;
+    ctx->scan_timing_apply_fn = apply_fn;
+}
+
 uint8_t cfw_woot_matrix_to_key(uint8_t row, uint8_t col) {
     for (uint8_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         if (CFW_BOARD_WOOTING_ROW[i] == row && CFW_BOARD_WOOTING_COL[i] == col) {
@@ -3195,6 +3204,51 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
             }
             write_u16_le(&out[k * 2U], val);
         }
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_SCAN_TIMING: {
+        /* a0=0: 讀取掃描時序與 4 段硬體內部微秒拆解 (24B)；
+         * a0=1: 套用 RAM-Only 掃描時序（a1=col_us_x10 [10..80], a2=mux_us_x10 [2..30],
+         *       a3=adc_sampletime [0..2]；a1=a2=0 表示恢復預設安全值），絕不寫 Flash */
+        if (ctx->diag_scan_timing == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        if (a0 == 1U) {
+            if (ctx->scan_timing_apply_fn == NULL) {
+                return encode_reply(cmd, CFW_WOOT_WIRE_UNSUPPORTED, NULL, 0U, resp, resp_cap,
+                                    resp_len);
+            }
+            uint16_t col_cyc = CFW_MATRIX_SETTLE_COL_CYCLES;
+            uint16_t mux_cyc = CFW_MATRIX_SETTLE_MUX_CYCLES;
+            uint8_t stime = 1U;
+            if (a1 != 0U || a2 != 0U) {
+                if (a1 < 10U || a1 > 80U || a2 < 2U || a2 > 30U || a3 > 2U) {
+                    return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap,
+                                        resp_len);
+                }
+                /* 216 MHz 下每 0.1 µs = 21.6 cycles（採 ceil: (x * 216 + 9) / 10） */
+                col_cyc = (uint16_t)(((uint32_t)a1 * 216U + 9U) / 10U);
+                mux_cyc = (uint16_t)(((uint32_t)a2 * 216U + 9U) / 10U);
+                stime = a3;
+            }
+            if (!ctx->scan_timing_apply_fn(col_cyc, mux_cyc, stime)) {
+                return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+            }
+        } else if (a0 != 0U) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        const cfw_scan_timing_diag_t *d = ctx->diag_scan_timing;
+        uint8_t out[24];
+        write_u16_le(&out[0], d->settle_col_cycles);
+        write_u16_le(&out[2], d->settle_mux_cycles);
+        out[4] = d->adc_sampletime;
+        out[5] = d->adc_div;
+        write_u16_le(&out[6], 0U);
+        write_u32_le(&out[8], d->col_settle_us);
+        write_u32_le(&out[12], d->col_cb_us);
+        write_u32_le(&out[16], d->mux_settle_us);
+        write_u32_le(&out[20], d->adc_conv_us);
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
     }
 

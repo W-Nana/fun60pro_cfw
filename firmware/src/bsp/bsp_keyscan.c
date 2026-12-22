@@ -150,11 +150,48 @@ void bsp_keyscan_init(void) {
     }
 }
 
+/* 執行期可調（純 RAM）掃描時序與微秒內部拆解遙測 */
+static cfw_scan_timing_diag_t g_scan_diag = {
+    .settle_col_cycles = CFW_MATRIX_SETTLE_COL_CYCLES,
+    .settle_mux_cycles = CFW_MATRIX_SETTLE_MUX_CYCLES,
+    .adc_sampletime = 1U, /* ADC_SAMPLETIME_7_5 */
+    .adc_div = 8U,
+};
+
+const cfw_scan_timing_diag_t *bsp_keyscan_get_diag(void) {
+    return &g_scan_diag;
+}
+
+bool bsp_keyscan_set_timing(uint16_t settle_col_cycles, uint16_t settle_mux_cycles,
+                            uint8_t adc_sampletime) {
+    if (settle_col_cycles < 216U || settle_col_cycles > 2160U || settle_mux_cycles < 43U ||
+        settle_mux_cycles > 1080U || adc_sampletime > 2U) {
+        return false;
+    }
+    static const adc_sampletime_select_type k_st_map[3] = {
+        ADC_SAMPLETIME_1_5,
+        ADC_SAMPLETIME_7_5,
+        ADC_SAMPLETIME_13_5,
+    };
+    g_scan_diag.settle_col_cycles = settle_col_cycles;
+    g_scan_diag.settle_mux_cycles = settle_mux_cycles;
+    g_scan_diag.adc_sampletime = adc_sampletime;
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_st_map[adc_sampletime]);
+    return true;
+}
+
 CFW_RAMFUNC void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
                                             bsp_col_ready_cb_t on_col_ready, void *ctx) {
     if (out_raw == NULL) {
         return;
     }
+
+    uint32_t settle_col_cyc = g_scan_diag.settle_col_cycles;
+    uint32_t settle_mux_cyc = g_scan_diag.settle_mux_cycles;
+    uint32_t acc_col_settle = 0UL;
+    uint32_t acc_col_cb = 0UL;
+    uint32_t acc_mux_settle = 0UL;
+    uint32_t acc_adc_conv = 0UL;
 
     /* 循序欄推進：開頭拉高 Reset 送入單一位元 1，逐欄單步右移 */
     GPIOA->scr = PA_RESET | PA_STROBE;
@@ -182,16 +219,19 @@ CFW_RAMFUNC void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
             GPIOA->clr = PA_STROBE;
             uint32_t settle_start = DWT->CYCCNT;
 
-            /* 管線化重疊：利用本欄 5.0 µs 穩壓空檔運算上一欄按鍵的磁軸核心引擎 */
+            /* 管線化重疊：利用本欄穩壓空檔運算上一欄按鍵的磁軸核心引擎 */
             if (pending_col >= 0 && on_col_ready != NULL) {
+                uint32_t cb_t0 = DWT->CYCCNT;
                 on_col_ready((uint8_t)pending_col, ctx);
+                acc_col_cb += (DWT->CYCCNT - cb_t0);
                 pending_col = -1;
             }
 
             /* 補足剩餘欄穩壓時間（直接讀 DWT->CYCCNT 零函式呼叫開銷） */
-            while ((DWT->CYCCNT - settle_start) < CFW_MATRIX_SETTLE_COL_CYCLES) {
+            while ((DWT->CYCCNT - settle_start) < settle_col_cyc) {
                 __NOP();
             }
+            acc_col_settle += (DWT->CYCCNT - settle_start);
 
             uint32_t base_site = (uint32_t)col * CFW_MATRIX_ROWS;
             for (uint8_t row = first_row; row < CFW_MATRIX_ROWS; ++row) {
@@ -199,10 +239,14 @@ CFW_RAMFUNC void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
                     continue;
                 }
                 if (row != first_row) {
+                    uint32_t mux_t0 = DWT->CYCCNT;
                     GPIOC->scr = k_row_mux_scr[row];
-                    delay_cycles_inline(CFW_MATRIX_SETTLE_MUX_CYCLES);
+                    delay_cycles_inline(settle_mux_cyc);
+                    acc_mux_settle += (DWT->CYCCNT - mux_t0);
                 }
+                uint32_t adc_t0 = DWT->CYCCNT;
                 out_raw[base_site + row] = sample_adc1_ch2_fast();
+                acc_adc_conv += (DWT->CYCCNT - adc_t0);
             }
             GPIOA->scr = PA_STROBE;
             pending_col = (int8_t)col;
@@ -216,8 +260,16 @@ CFW_RAMFUNC void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
 
     /* 處理最後一欄的磁軸核心運算 */
     if (pending_col >= 0 && on_col_ready != NULL) {
+        uint32_t cb_t0 = DWT->CYCCNT;
         on_col_ready((uint8_t)pending_col, ctx);
+        acc_col_cb += (DWT->CYCCNT - cb_t0);
     }
+
+    /* 零除法將週期數轉為微秒（216 MHz 編譯期常數除法自動轉乘移） */
+    g_scan_diag.col_settle_us = acc_col_settle / 216UL;
+    g_scan_diag.col_cb_us = acc_col_cb / 216UL;
+    g_scan_diag.mux_settle_us = acc_mux_settle / 216UL;
+    g_scan_diag.adc_conv_us = acc_adc_conv / 216UL;
 }
 
 void bsp_keyscan_scan(uint16_t out_raw[CFW_MATRIX_SITES]) {

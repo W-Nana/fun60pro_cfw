@@ -44,6 +44,9 @@ void bsp_keyscan_init(void);
 void bsp_keyscan_scan(uint16_t out_raw[CFW_MATRIX_SITES]);
 void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES], bsp_col_ready_cb_t on_col_ready,
                                 void *ctx);
+const cfw_scan_timing_diag_t *bsp_keyscan_get_diag(void);
+bool bsp_keyscan_set_timing(uint16_t settle_col_cycles, uint16_t settle_mux_cycles,
+                            uint8_t adc_sampletime);
 
 /* WS2812 RGB（SPI2 + DMA1 CH1）初始化與非阻塞幀送出 */
 void bsp_rgb_init(void);

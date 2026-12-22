@@ -187,6 +187,7 @@ int main(void) {
     cfw_rgb_state_init(&g_rgb_state);
     cfw_woot_init(&g_woot_ctx, CFW_USB_VID, CFW_USB_PID, &g_config, &g_keymap_rt, &g_rgb_state);
     cfw_woot_bind_diagnostics(&g_woot_ctx, g_raw_adc, g_cal, g_hall_state);
+    cfw_woot_bind_scan_timing(&g_woot_ctx, bsp_keyscan_get_diag(), bsp_keyscan_set_timing);
 
     uint8_t uid[12];
     bsp_read_mcu_uid(uid);

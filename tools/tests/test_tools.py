@@ -13,6 +13,7 @@ from fun60pro_tools.bench import (
     compute_noise_summary,
     parse_all_u16_snapshot,
     parse_bench_stats,
+    parse_scan_timing,
 )
 from fun60pro_tools.flash import (
     CHIP_ID_MAGIC,
@@ -312,6 +313,15 @@ def test_bench_stats_noise_and_crosstalk_analysis() -> None:
     assert pressed_key == 1
     assert peak_delta == pytest.approx(400.0)
     assert shifts[0] == (2, 6.0)
+
+    # 驗證 SCAN_TIMING (0xB6) 24-byte 拆解解析
+    st_payload = struct.pack("<HHBBH4I", 1080, 216, 1, 8, 0, 72, 24, 48, 46)
+    st = parse_scan_timing(st_payload)
+    assert st is not None
+    assert st.col_us == pytest.approx(5.0)
+    assert st.mux_us == pytest.approx(1.0)
+    assert st.sampletime_label == "7.5 cyc"
+    assert st.adc_conv_us == 46
 
 
 

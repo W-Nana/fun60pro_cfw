@@ -1383,6 +1383,24 @@ static void test_woot_linked_profiles_and_events(void) {
     CFW_ASSERT_EQ_UINT(100U, ctx.global_act_cmm[0]); /* 全域快取同步更新 */
 }
 
+static cfw_scan_timing_diag_t g_test_scan_diag = {
+    .settle_col_cycles = CFW_MATRIX_SETTLE_COL_CYCLES,
+    .settle_mux_cycles = CFW_MATRIX_SETTLE_MUX_CYCLES,
+    .adc_sampletime = 1U,
+    .adc_div = 8U,
+    .col_settle_us = 70UL,
+    .col_cb_us = 28UL,
+    .mux_settle_us = 47UL,
+    .adc_conv_us = 45UL,
+};
+
+static bool test_scan_timing_apply_cb(uint16_t col_cyc, uint16_t mux_cyc, uint8_t stime) {
+    g_test_scan_diag.settle_col_cycles = col_cyc;
+    g_test_scan_diag.settle_mux_cycles = mux_cyc;
+    g_test_scan_diag.adc_sampletime = stime;
+    return true;
+}
+
 static void test_woot_bench_stats_and_all_raw_adc(void) {
     cfw_config_blob_t cfg;
     cfw_keymap_runtime_t km_rt;
@@ -1461,6 +1479,40 @@ static void test_woot_bench_stats_and_all_raw_adc(void) {
     CFW_ASSERT_TRUE(!cfw_woot_gamepad_has_mapping(&cfg.profiles[0].gamepad));
     cfg.profiles[0].gamepad.map[16] = 0x85U; /* W -> LS_Up */
     CFW_ASSERT_TRUE(cfw_woot_gamepad_has_mapping(&cfg.profiles[0].gamepad));
+
+    /* 驗證 SCAN_TIMING (0xB6) 讀取拆解、RAM-Only 套用、越界拒絕與歸零還原 */
+    cfw_woot_bind_scan_timing(&ctx, &g_test_scan_diag, test_scan_timing_apply_cb);
+    const uint8_t req_st_get[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SCAN_TIMING, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_st_get, sizeof(req_st_get),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_EQ_UINT(24U, resp[5]);
+
+    /* 套用 3.0 µs / 0.6 µs / 1.5 cyc (a1=30, a2=6, a3=0) */
+    const uint8_t req_st_set[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SCAN_TIMING, 1U, 30U, 6U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_st_set, sizeof(req_st_set),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_EQ_UINT(648U, g_test_scan_diag.settle_col_cycles);
+    CFW_ASSERT_EQ_UINT(130U, g_test_scan_diag.settle_mux_cycles);
+    CFW_ASSERT_EQ_UINT(0U, g_test_scan_diag.adc_sampletime);
+
+    /* 越界參數 (col=0.5µs < 1.0µs) 必須拒絕 */
+    const uint8_t req_st_bad[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SCAN_TIMING, 1U, 5U, 6U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_st_bad, sizeof(req_st_bad),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_ERROR, resp[4]);
+
+    /* a1=0, a2=0 恢復預設值 */
+    const uint8_t req_st_rst[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SCAN_TIMING, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_st_rst, sizeof(req_st_rst),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_EQ_UINT(CFW_MATRIX_SETTLE_COL_CYCLES, g_test_scan_diag.settle_col_cycles);
 }
 
 int main(void) {
