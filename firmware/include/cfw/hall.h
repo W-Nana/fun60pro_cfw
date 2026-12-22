@@ -191,6 +191,27 @@ typedef struct {
 
 void cfw_hall_process_column_batch(cfw_hall_col_batch_t *batch);
 
+/* 單鍵極速磁軸處理（供 Per-Key ADC/CPU 管線重疊直接於 0.74 µs ADC 轉換空檔執行） */
+typedef struct {
+    cfw_hall_key_state_t *states;
+    cfw_hall_calibration_t *cals;
+    const cfw_hall_config_t *cfgs;
+    const cfw_analog_curve_t *curves;
+    const cfw_analog_curve_lut_t *curve_luts;
+    bool *pressed_arr;
+    uint16_t *travel_arr;
+    uint8_t *analog_arr;
+    uint16_t assumed_span;
+    uint16_t noise_band;
+    uint8_t filter_shift;
+    uint8_t key_count;
+    bool any_pressed;
+    bool pressed_changed;
+    bool travel_changed;
+} cfw_hall_stream_ctx_t;
+
+void cfw_hall_process_key_stream(cfw_hall_stream_ctx_t *sctx, uint8_t key_idx, uint16_t raw_adc);
+
 #ifdef __cplusplus
 }
 #endif

@@ -55,44 +55,9 @@ static uint8_t g_analog_report[CFW_WOOT_ANALOG_REPORT_SIZE];
 static uint8_t g_ws2812_buf[CFW_WS2812_FRAME_BYTES];
 static cfw_analog_curve_lut_t g_active_curve_luts[CFW_MAX_ANALOG_CURVES];
 
-typedef struct {
-    const cfw_user_profile_t *active_prof;
-    const cfw_analog_curve_lut_t *curve_luts;
-    uint8_t filter_shift;
-    bool any_pressed;
-    bool pressed_changed;
-    bool travel_changed;
-} cfw_pipeline_ctx_t;
-
-static CFW_RAMFUNC void process_column_hall_cb(uint8_t col, void *ctx) {
-    cfw_pipeline_ctx_t *pctx = (cfw_pipeline_ctx_t *)ctx;
-    const cfw_user_profile_t *prof = pctx->active_prof;
-    uint32_t base_site = (uint32_t)col * CFW_MATRIX_ROWS;
-
-    cfw_hall_col_batch_t batch = {
-        .states = g_hall_state,
-        .cals = g_cal,
-        .cfgs = prof->hall,
-        .curves = prof->curves,
-        .curve_luts = pctx->curve_luts,
-        .raw_adc_base = &g_raw_adc[base_site],
-        .site_to_key_base = &CFW_BOARD_SITE_TO_KEY[base_site],
-        .pressed_arr = g_pressed,
-        .travel_arr = g_travel_cmm,
-        .analog_arr = g_analog_u8,
-        .assumed_span = CFW_HALL_ASSUMED_SPAN,
-        .noise_band = CFW_HALL_NOISE_BAND,
-        .row_mask = CFW_BOARD_COL_ROW_MASK[col],
-        .filter_shift = pctx->filter_shift,
-        .key_count = CFW_MATRIX_KEY_COUNT,
-        .any_pressed = pctx->any_pressed,
-        .pressed_changed = pctx->pressed_changed,
-        .travel_changed = pctx->travel_changed,
-    };
-    cfw_hall_process_column_batch(&batch);
-    pctx->any_pressed = batch.any_pressed;
-    pctx->pressed_changed = batch.pressed_changed;
-    pctx->travel_changed = batch.travel_changed;
+static CFW_RAMFUNC void process_perkey_hall_cb(uint8_t key_idx, uint16_t raw_adc, void *ctx) {
+    cfw_hall_stream_ctx_t *sctx = (cfw_hall_stream_ctx_t *)ctx;
+    cfw_hall_process_key_stream(sctx, key_idx, raw_adc);
 }
 
 static void warmup_and_seed_baselines(void) {
@@ -290,15 +255,26 @@ int main(void) {
         bool tachyon = (active_prof->tachyon_mode != 0U);
         bool gamepad_enabled = (g_config.gamepad_mode != 0U);
 
-        cfw_pipeline_ctx_t pctx = {
-            .active_prof = active_prof,
+        /* Tachyon Mode 極致延遲最佳化：強制零濾波直通（filter_shift=0）消除一切平滑相移 */
+        uint8_t eff_filter_shift = tachyon ? 0U : g_config.adc_filter_shift;
+        cfw_hall_stream_ctx_t pctx = {
+            .states = g_hall_state,
+            .cals = g_cal,
+            .cfgs = active_prof->hall,
+            .curves = active_prof->curves,
             .curve_luts = g_active_curve_luts,
-            .filter_shift = g_config.adc_filter_shift,
+            .pressed_arr = g_pressed,
+            .travel_arr = g_travel_cmm,
+            .analog_arr = g_analog_u8,
+            .assumed_span = CFW_HALL_ASSUMED_SPAN,
+            .noise_band = CFW_HALL_NOISE_BAND,
+            .filter_shift = eff_filter_shift,
+            .key_count = CFW_MATRIX_KEY_COUNT,
             .any_pressed = false,
             .pressed_changed = false,
             .travel_changed = false,
         };
-        bsp_keyscan_scan_pipelined(g_raw_adc, process_column_hall_cb, &pctx);
+        bsp_keyscan_scan_perkey_pipelined(g_raw_adc, process_perkey_hall_cb, &pctx);
         uint32_t hw_done_cyc = bsp_cycles();
 
         if (pctx.any_pressed) {

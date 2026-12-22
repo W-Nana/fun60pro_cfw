@@ -279,6 +279,28 @@ static void test_q16_fast_path_filter_and_analog_curves(void) {
     CFW_ASSERT_TRUE(b_pressed[1]);
     CFW_ASSERT_TRUE(b_travel[1] >= 200U);
     CFW_ASSERT_TRUE(batch.any_pressed);
+
+    /* 驗證 Per-Key 串流引擎 cfw_hall_process_key_stream（靜止直通 + 觸發 + 釋放） */
+    cfw_hall_stream_ctx_t sctx = {
+        .states = b_states,
+        .cals = b_cals,
+        .cfgs = b_cfgs,
+        .curves = curves,
+        .curve_luts = NULL,
+        .pressed_arr = b_pressed,
+        .travel_arr = b_travel,
+        .analog_arr = b_analog,
+        .assumed_span = 1000U,
+        .noise_band = 16U,
+        .filter_shift = 0U,
+        .key_count = 2U,
+    };
+    cfw_hall_process_key_stream(&sctx, 0U, 2198U);
+    cfw_hall_process_key_stream(&sctx, 1U, 2200U);
+    CFW_ASSERT_TRUE(!b_pressed[0]);
+    CFW_ASSERT_TRUE(!b_pressed[1]);
+    CFW_ASSERT_TRUE(sctx.pressed_changed);
+    CFW_ASSERT_TRUE(!sctx.any_pressed);
 }
 
 int main(void) {

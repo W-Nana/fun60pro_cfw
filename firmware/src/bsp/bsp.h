@@ -38,12 +38,15 @@ void bsp_enter_ry_bootloader(void);
 /* 取得具硬體紅線保護的 AT32F405 EFC Flash 操作介面 */
 const cfw_flash_ops_t *bsp_flash_ops(void);
 
-/* 類比磁軸矩陣（ADC1 CH2 @ 27 MHz + 循序欄推進 + 跳空 61 鍵管線化極速掃描） */
+/* 類比磁軸矩陣（ADC1 CH2 @ 27 MHz + 循序欄推進 + 按鍵級 ADC/CPU 管線重疊極速掃描） */
 typedef void (*bsp_col_ready_cb_t)(uint8_t col, void *ctx);
+typedef void (*bsp_key_ready_cb_t)(uint8_t key_idx, uint16_t raw_adc, void *ctx);
 void bsp_keyscan_init(void);
 void bsp_keyscan_scan(uint16_t out_raw[CFW_MATRIX_SITES]);
 void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES], bsp_col_ready_cb_t on_col_ready,
                                 void *ctx);
+void bsp_keyscan_scan_perkey_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
+                                       bsp_key_ready_cb_t on_key_ready, void *ctx);
 const cfw_scan_timing_diag_t *bsp_keyscan_get_diag(void);
 bool bsp_keyscan_set_timing(uint16_t settle_col_cycles, uint16_t settle_mux_cycles,
                             uint8_t adc_sampletime);

@@ -23,16 +23,18 @@ CMD_SCAN_TIMING = 0xB6
 
 ADC_SAMPLETIME_LABELS: tuple[str, ...] = ("1.5 cyc", "7.5 cyc", "13.5 cyc")
 
-# Phase 2 RAM-Only 安全漸進時序檔位：(col_us_x10, mux_us_x10, adc_sampletime)
-# 實測證實 1.5 cyc 會導致 13 LSB 偏移與 3x 雜訊惡化，因此主掃描全數保留超低雜訊 7.5 cyc
+# Phase 2 RAM-Only 正交掃描檔位：(col_us_x10, mux_us_x10, adc_sampletime)
+# 分別單獨掃描 col_us（固定 mux=1.0）與 mux_us（固定 col=5.0），最後再測組合甜蜜點
 SWEEP_PROFILES: tuple[tuple[int, int, int], ...] = (
     (50, 10, 1),  # 5.0 µs / 1.0 µs / 7.5 cyc（原廠基準）
-    (40, 8, 1),   # 4.0 µs / 0.8 µs / 7.5 cyc
-    (35, 7, 1),   # 3.5 µs / 0.7 µs / 7.5 cyc
-    (30, 6, 1),   # 3.0 µs / 0.6 µs / 7.5 cyc
-    (25, 5, 1),   # 2.5 µs / 0.5 µs / 7.5 cyc
-    (20, 5, 1),   # 2.0 µs / 0.5 µs / 7.5 cyc
-    (15, 4, 1),   # 1.5 µs / 0.4 µs / 7.5 cyc
+    (35, 10, 1),  # 僅降 col 至 3.5 µs（測霍爾欄上電拐點）
+    (25, 10, 1),  # 僅降 col 至 2.5 µs
+    (15, 10, 1),  # 僅降 col 至 1.5 µs
+    (50, 8, 1),   # 僅降 mux 至 0.8 µs（測多工器切換拐點）
+    (50, 6, 1),   # 僅降 mux 至 0.6 µs
+    (30, 8, 1),   # 組合檔 1：3.0 µs / 0.8 µs / 7.5 cyc
+    (25, 7, 1),   # 組合檔 2：2.5 µs / 0.7 µs / 7.5 cyc
+    (20, 6, 1),   # 組合檔 3：2.0 µs / 0.6 µs / 7.5 cyc
 )
 
 HIST_BUCKET_COUNT = 8

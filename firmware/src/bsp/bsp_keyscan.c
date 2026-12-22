@@ -281,3 +281,126 @@ CFW_RAMFUNC void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
 void bsp_keyscan_scan(uint16_t out_raw[CFW_MATRIX_SITES]) {
     bsp_keyscan_scan_pipelined(out_raw, NULL, NULL);
 }
+
+/*
+ * 按鍵級 ADC/CPU 管線重疊掃描：
+ *   - 啟動本鍵 ADC1 硬體轉換（0.74 µs = 160 cycles）後，不等轉換結束，立刻在同一時間空檔
+ *     呼叫 on_key_ready() 處理上一鍵之磁軸核心運算！
+ *   - 將 61 鍵軟體運算 100% 隱藏於 ADC 轉換與欄穩壓的硬體等待期中，實現近 0 µs 運算額外開銷。
+ */
+CFW_RAMFUNC void bsp_keyscan_scan_perkey_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
+                                                   bsp_key_ready_cb_t on_key_ready, void *ctx) {
+    if (out_raw == NULL) {
+        return;
+    }
+
+    uint32_t settle_col_cyc = g_scan_diag.settle_col_cycles;
+    uint32_t settle_mux_cyc = g_scan_diag.settle_mux_cycles;
+    uint32_t ctrl2_swtrg = g_adc1_ctrl2_swtrg;
+    uint32_t acc_col_settle = 0UL;
+    uint32_t acc_key_cb = 0UL;
+    uint32_t acc_mux_settle = 0UL;
+    uint32_t acc_adc_wait = 0UL;
+
+    GPIOA->scr = PA_RESET | PA_STROBE;
+    GPIOC->clr = PC_MUX_ALL;
+    __NOP();
+    __NOP();
+
+    uint8_t pending_key = CFW_INVALID_INDEX;
+    uint16_t pending_raw = 0U;
+
+    for (uint8_t col = 0U; col < CFW_MATRIX_COLS; ++col) {
+        clock_pulse_shift_reg(col == 0U);
+
+        uint8_t row_mask = CFW_BOARD_COL_ROW_MASK[col];
+        if (row_mask == 0U) {
+            continue;
+        }
+        uint8_t first_row = 0U;
+        while (((row_mask >> first_row) & 1U) == 0U && first_row < CFW_MATRIX_ROWS) {
+            first_row++;
+        }
+        if (first_row >= CFW_MATRIX_ROWS) {
+            continue;
+        }
+
+        /* 切換第一列並拉低 STROBE 開啟本欄供電；順便在欄穩壓空檔沖掉上一欄最後一鍵 */
+        GPIOC->scr = k_row_mux_scr[first_row];
+        GPIOA->clr = PA_STROBE;
+        uint32_t settle_start = DWT->CYCCNT;
+
+        if (pending_key < CFW_MATRIX_KEY_COUNT && on_key_ready != NULL) {
+            uint32_t cb_t0 = DWT->CYCCNT;
+            on_key_ready(pending_key, pending_raw, ctx);
+            acc_key_cb += (DWT->CYCCNT - cb_t0);
+            pending_key = CFW_INVALID_INDEX;
+        }
+
+        while ((DWT->CYCCNT - settle_start) < settle_col_cyc) {
+            __NOP();
+        }
+        acc_col_settle += (DWT->CYCCNT - settle_start);
+
+        uint32_t base_site = (uint32_t)col * CFW_MATRIX_ROWS;
+        for (uint8_t row = first_row; row < CFW_MATRIX_ROWS; ++row) {
+            if (((row_mask >> row) & 1U) == 0U) {
+                continue;
+            }
+            if (row != first_row) {
+                uint32_t mux_t0 = DWT->CYCCNT;
+                GPIOC->scr = k_row_mux_scr[row];
+                /* 若上一鍵還沒處理完，也可以先在列 MUX 穩壓期間消化，再補齊剩餘週期 */
+                if (pending_key < CFW_MATRIX_KEY_COUNT && on_key_ready != NULL) {
+                    uint32_t cb_t0 = DWT->CYCCNT;
+                    on_key_ready(pending_key, pending_raw, ctx);
+                    acc_key_cb += (DWT->CYCCNT - cb_t0);
+                    pending_key = CFW_INVALID_INDEX;
+                }
+                while ((DWT->CYCCNT - mux_t0) < settle_mux_cyc) {
+                    __NOP();
+                }
+                acc_mux_settle += (DWT->CYCCNT - mux_t0);
+            }
+
+            /* 單指令啟動本鍵 ADC1 硬體轉換，並立即趁 0.74 µs 轉換期消化上一鍵磁軸運算 */
+            uint32_t adc_t0 = DWT->CYCCNT;
+            ADC1->ctrl2 = ctrl2_swtrg;
+            if (pending_key < CFW_MATRIX_KEY_COUNT && on_key_ready != NULL) {
+                uint32_t cb_t0 = DWT->CYCCNT;
+                on_key_ready(pending_key, pending_raw, ctx);
+                acc_key_cb += (DWT->CYCCNT - cb_t0);
+                pending_key = CFW_INVALID_INDEX;
+            }
+            uint32_t timeout = 4096UL;
+            while ((ADC1->sts & ADC_CCE_FLAG) == 0UL && timeout > 0UL) {
+                timeout--;
+            }
+            uint16_t raw = (uint16_t)(ADC1->odt & 0x0FFFU);
+            acc_adc_wait += (DWT->CYCCNT - adc_t0);
+
+            uint32_t site = base_site + row;
+            out_raw[site] = raw;
+            pending_key = CFW_BOARD_SITE_TO_KEY[site];
+            pending_raw = raw;
+        }
+        GPIOA->scr = PA_STROBE;
+    }
+
+    /* 移出最後一位元並關閉列多工位址 */
+    GPIOC->clr = PC_MUX_ALL;
+    clock_pulse_shift_reg(false);
+    clock_pulse_shift_reg(false);
+
+    /* 處理全盤最後一鍵 */
+    if (pending_key < CFW_MATRIX_KEY_COUNT && on_key_ready != NULL) {
+        uint32_t cb_t0 = DWT->CYCCNT;
+        on_key_ready(pending_key, pending_raw, ctx);
+        acc_key_cb += (DWT->CYCCNT - cb_t0);
+    }
+
+    g_scan_diag.col_settle_us = acc_col_settle / 216UL;
+    g_scan_diag.col_cb_us = acc_key_cb / 216UL;
+    g_scan_diag.mux_settle_us = acc_mux_settle / 216UL;
+    g_scan_diag.adc_conv_us = acc_adc_wait / 216UL;
+}

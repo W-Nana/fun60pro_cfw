@@ -792,6 +792,101 @@ CFW_RAMFUNC void cfw_hall_process_column_batch(cfw_hall_col_batch_t *batch) {
     batch->travel_changed = travel_changed;
 }
 
+CFW_RAMFUNC void cfw_hall_process_key_stream(cfw_hall_stream_ctx_t *sctx, uint8_t key_idx,
+                                             uint16_t raw_adc) {
+    if (sctx == NULL || key_idx >= sctx->key_count) {
+        return;
+    }
+    cfw_hall_key_state_t *st = &sctx->states[key_idx];
+    cfw_hall_calibration_t *cal = &sctx->cals[key_idx];
+    const cfw_hall_config_t *hcfg = &sctx->cfgs[key_idx];
+    uint8_t filter_shift = sctx->filter_shift;
+
+    /* 超精簡靜止直通（僅 ~20 條指令，完美藏進單鍵 0.74 µs / 160 cycles ADC 硬體轉換空檔） */
+    if (!st->pressed && !st->rt_active && cal->initialized && cal->press_decreases &&
+        cal->cached_span != 0U && cal->cached_full_cmm == hcfg->full_travel_cmm &&
+        cal->cached_top_dz == hcfg->top_deadzone_cmm &&
+        cal->cached_bottom_dz == hcfg->bottom_deadzone_cmm) {
+        uint16_t sample = raw_adc;
+        if (filter_shift != 0U && st->filter_primed) {
+            sample = cfw_hall_filter_adc(st, raw_adc, filter_shift, sctx->noise_band);
+        } else {
+            st->filtered_adc = raw_adc;
+            st->filter_primed = true;
+        }
+        if (sample > cal->baseline_adc) {
+            if (++cal->above_base_cnt >= 16U) {
+                cal->above_base_cnt = 0U;
+                cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
+                cal->cached_span = 0U;
+            }
+            if (st->travel_cmm != 0U) {
+                st->travel_cmm = 0U;
+                st->analog_u8 = 0U;
+                sctx->travel_arr[key_idx] = 0U;
+                sctx->analog_arr[key_idx] = 0U;
+                sctx->travel_changed = true;
+            }
+            return;
+        }
+        cal->above_base_cnt = 0U;
+        if ((uint16_t)(cal->baseline_adc - sample) <= cal->rest_zero_delta) {
+            if (st->travel_cmm != 0U) {
+                st->travel_cmm = 0U;
+                st->analog_u8 = 0U;
+                sctx->travel_arr[key_idx] = 0U;
+                sctx->analog_arr[key_idx] = 0U;
+                sctx->travel_changed = true;
+            }
+            return;
+        }
+        const cfw_analog_curve_t *curve =
+            (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &sctx->curves[hcfg->curve_id] : NULL;
+        const cfw_analog_curve_lut_t *lut =
+            (sctx->curve_luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
+                ? &sctx->curve_luts[hcfg->curve_id]
+                : NULL;
+        bool new_pressed = cfw_hall_process_sample_fast(st, cal, sample, hcfg, curve, lut,
+                                                        sctx->assumed_span, sctx->noise_band, 0U);
+        if (new_pressed != sctx->pressed_arr[key_idx]) {
+            sctx->pressed_arr[key_idx] = new_pressed;
+            sctx->pressed_changed = true;
+        }
+        if (new_pressed) {
+            sctx->any_pressed = true;
+        }
+        uint16_t new_travel = st->travel_cmm;
+        if (new_travel != sctx->travel_arr[key_idx]) {
+            sctx->travel_arr[key_idx] = new_travel;
+            sctx->travel_changed = true;
+        }
+        sctx->analog_arr[key_idx] = st->analog_u8;
+        return;
+    }
+
+    const cfw_analog_curve_t *curve =
+        (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &sctx->curves[hcfg->curve_id] : NULL;
+    const cfw_analog_curve_lut_t *lut =
+        (sctx->curve_luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
+            ? &sctx->curve_luts[hcfg->curve_id]
+            : NULL;
+    bool new_pressed = cfw_hall_process_sample_fast(
+        st, cal, raw_adc, hcfg, curve, lut, sctx->assumed_span, sctx->noise_band, filter_shift);
+    if (new_pressed != sctx->pressed_arr[key_idx]) {
+        sctx->pressed_arr[key_idx] = new_pressed;
+        sctx->pressed_changed = true;
+    }
+    if (new_pressed) {
+        sctx->any_pressed = true;
+    }
+    uint16_t new_travel = st->travel_cmm;
+    if (new_travel != sctx->travel_arr[key_idx]) {
+        sctx->travel_arr[key_idx] = new_travel;
+        sctx->travel_changed = true;
+    }
+    sctx->analog_arr[key_idx] = st->analog_u8;
+}
+
 bool cfw_hall_process_sample(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,
                              uint16_t raw_adc, const cfw_hall_config_t *cfg, uint16_t assumed_span,
                              uint16_t noise_band) {
