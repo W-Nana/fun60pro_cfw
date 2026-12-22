@@ -31,11 +31,14 @@
 #define CFW_ANALOG_INTERVAL_MS 1UL
 #define CFW_SAVE_FAST_DEBOUNCE_MS 180UL
 #define CFW_SAVE_DEBOUNCE_MS 1500UL
+#define CFW_THERMAL_COMMON_INTERVAL_MS 250UL
+#define CFW_THERMAL_SENSOR_INTERVAL_MS 1000UL
 #define CFW_WARMUP_SCAN_FRAMES 8U
 
 static cfw_config_blob_t g_config;
 static cfw_hall_calibration_t g_cal[CFW_MATRIX_KEY_COUNT];
 static cfw_hall_key_state_t g_hall_state[CFW_MATRIX_KEY_COUNT];
+static cfw_hall_thermal_ctx_t g_thermal_ctx;
 static cfw_keymap_runtime_t g_keymap_rt;
 static cfw_rgb_state_t g_rgb_state;
 static cfw_woot_ctx_t g_woot_ctx;
@@ -137,12 +140,22 @@ int main(void) {
         cfw_hall_cal_init(&g_cal[k], CFW_HALL_PRESS_DECREASES != 0U);
     }
     warmup_and_seed_baselines();
+    cfw_hall_thermal_init(&g_thermal_ctx);
+    {
+        int16_t init_temp_x10 = 250;
+        uint16_t init_vdda_mv = 3300U;
+        if (bsp_keyscan_read_mcu_sensors(&init_temp_x10, &init_vdda_mv)) {
+            cfw_hall_thermal_update_sensors(&g_thermal_ctx, g_cal, CFW_MATRIX_KEY_COUNT,
+                                            init_temp_x10, init_vdda_mv);
+        }
+    }
 
     cfw_keymap_runtime_init(&g_keymap_rt);
     cfw_rgb_state_init(&g_rgb_state);
     cfw_woot_init(&g_woot_ctx, CFW_USB_VID, CFW_USB_PID, &g_config, &g_keymap_rt, &g_rgb_state);
     cfw_woot_bind_diagnostics(&g_woot_ctx, g_raw_adc, g_cal, g_hall_state);
     cfw_woot_bind_scan_timing(&g_woot_ctx, bsp_keyscan_get_diag(), bsp_keyscan_set_timing);
+    cfw_woot_bind_thermal(&g_woot_ctx, &g_thermal_ctx);
 
     uint8_t uid[12];
     bsp_read_mcu_uid(uid);
@@ -154,6 +167,8 @@ int main(void) {
 
     uint32_t last_rgb_ms = 0UL;
     uint32_t last_analog_ms = 0UL;
+    uint32_t last_thermal_common_ms = 0UL;
+    uint32_t last_thermal_sensor_ms = 0UL;
     uint32_t last_activity_ms = 0UL;
     uint32_t dirty_since_ms = 0UL;
     bool dirty_timer_active = false;
@@ -452,6 +467,22 @@ int main(void) {
 
         /* 處理 Wootility 設定通道回應 */
         bsp_usb_poll_channel();
+
+        /* Phase 4 磁軸雙向共模溫漂補償（250 ms）與 AT32F405 CH16/CH17 溫壓補償（1000 ms） */
+        if ((now_ms - last_thermal_common_ms) >= CFW_THERMAL_COMMON_INTERVAL_MS) {
+            last_thermal_common_ms = now_ms;
+            (void)cfw_hall_thermal_track_common(&g_thermal_ctx, g_cal, g_hall_state,
+                                                CFW_MATRIX_KEY_COUNT);
+        }
+        if ((now_ms - last_thermal_sensor_ms) >= CFW_THERMAL_SENSOR_INTERVAL_MS) {
+            last_thermal_sensor_ms = now_ms;
+            int16_t mcu_temp_x10 = 250;
+            uint16_t mcu_vdda_mv = 3300U;
+            if (bsp_keyscan_read_mcu_sensors(&mcu_temp_x10, &mcu_vdda_mv)) {
+                cfw_hall_thermal_update_sensors(&g_thermal_ctx, g_cal, CFW_MATRIX_KEY_COUNT,
+                                                mcu_temp_x10, mcu_vdda_mv);
+            }
+        }
 
         /* 週期性送出 Wooting Analog Interface V2（0xFF53）10-bit 類比深度報表（含歸零幀） */
         if ((now_ms - last_analog_ms) >= CFW_ANALOG_INTERVAL_MS) {

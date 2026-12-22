@@ -14,6 +14,7 @@ from fun60pro_tools.bench import (
     parse_all_u16_snapshot,
     parse_bench_stats,
     parse_scan_timing,
+    parse_thermal_info,
 )
 from fun60pro_tools.flash import (
     CHIP_ID_MAGIC,
@@ -322,6 +323,15 @@ def test_bench_stats_noise_and_crosstalk_analysis() -> None:
     assert st.mux_us == pytest.approx(1.0)
     assert st.sampletime_label == "7.5 cyc"
     assert st.adc_conv_us == 46
+
+    # 驗證 GET_THERMAL_INFO (0xB7) 16-byte 解析
+    th_payload = struct.pack("<hhHHhHI", 385, 310, 3288, 3300, -3, 988, 42)
+    th = parse_thermal_info(th_payload)
+    assert th is not None
+    assert th.cur_temp_c == pytest.approx(38.5)
+    assert th.delta_temp_c == pytest.approx(7.5)
+    assert th.common_shift_lsb == -3
+    assert th.span_scale_permille == 988
 
 
 

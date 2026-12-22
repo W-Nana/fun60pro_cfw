@@ -50,6 +50,8 @@ void bsp_keyscan_scan_perkey_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
 const cfw_scan_timing_diag_t *bsp_keyscan_get_diag(void);
 bool bsp_keyscan_set_timing(uint16_t settle_col_cycles, uint16_t settle_mux_cycles,
                             uint8_t adc_sampletime);
+/* 低頻（建議每秒 1 次）讀取 AT32F405 內建晶片溫度（0.1 °C）與 VDDA 供電電壓（mV） */
+bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv);
 
 /* WS2812 RGB（SPI2 + DMA1 CH1）初始化與非阻塞幀送出 */
 void bsp_rgb_init(void);

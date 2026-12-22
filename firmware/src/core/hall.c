@@ -194,7 +194,10 @@ void cfw_hall_cal_init(cfw_hall_calibration_t *cal, bool press_decreases) {
     cal->cached_top_dz = 0xFFFFU;
     cal->cached_bottom_dz = 0xFFFFU;
     cal->rest_zero_delta = 0U;
+    cal->nominal_span = 0U;
+    cal->steady_ref_adc = 0U;
     cal->above_base_cnt = 0U;
+    cal->steady_below_cnt = 0U;
     cal->press_decreases = press_decreases;
     cal->initialized = false;
 }
@@ -205,6 +208,10 @@ void cfw_hall_cal_seed_baseline(cfw_hall_calibration_t *cal, uint16_t avg_raw_ad
         return;
     }
     cal->baseline_adc = avg_raw_adc;
+    cal->nominal_span = assumed_span;
+    cal->steady_ref_adc = avg_raw_adc;
+    cal->above_base_cnt = 0U;
+    cal->steady_below_cnt = 0U;
     if (cal->press_decreases) {
         cal->bottom_adc =
             (avg_raw_adc > assumed_span) ? (uint16_t)(avg_raw_adc - assumed_span) : 0U;
@@ -885,6 +892,207 @@ CFW_RAMFUNC void cfw_hall_process_key_stream(cfw_hall_stream_ctx_t *sctx, uint8_
         sctx->travel_changed = true;
     }
     sctx->analog_arr[key_idx] = st->analog_u8;
+}
+
+void cfw_hall_thermal_init(cfw_hall_thermal_ctx_t *tctx) {
+    if (tctx == NULL) {
+        return;
+    }
+    tctx->ref_temp_c_x10 = 250;
+    tctx->cur_temp_c_x10 = 250;
+    tctx->ref_vdda_mv = 3300U;
+    tctx->cur_vdda_mv = 3300U;
+    tctx->common_shift_lsb = 0;
+    tctx->span_scale_permille = 1000U;
+    tctx->update_count = 0UL;
+    tctx->sensors_primed = false;
+}
+
+static uint16_t clamp_u12_shift(uint16_t val, int16_t delta) {
+    int32_t next = (int32_t)val + (int32_t)delta;
+    if (next < 0) {
+        return 0U;
+    }
+    if (next > 4095) {
+        return 4095U;
+    }
+    return (uint16_t)next;
+}
+
+int16_t cfw_hall_thermal_track_common(cfw_hall_thermal_ctx_t *tctx, cfw_hall_calibration_t *cals,
+                                      const cfw_hall_key_state_t *states, uint8_t key_count) {
+    if (tctx == NULL || cals == NULL || states == NULL || key_count == 0U ||
+        key_count > CFW_MATRIX_KEY_COUNT) {
+        return 0;
+    }
+
+    int16_t diffs[CFW_MATRIX_KEY_COUNT];
+    uint8_t cand_count = 0U;
+
+    /* 1. 收集所有未按壓且偏移位於溫漂合理帶 (±40 LSB) 內之候選靜止鍵 */
+    for (uint8_t k = 0U; k < key_count; ++k) {
+        if (!cals[k].initialized || !states[k].filter_primed) {
+            continue;
+        }
+        if (states[k].pressed || states[k].rt_active || states[k].travel_cmm > 20U) {
+            cals[k].steady_below_cnt = 0U;
+            continue;
+        }
+        int16_t diff = (int16_t)((int32_t)states[k].filtered_adc - (int32_t)cals[k].baseline_adc);
+        if (diff >= -40 && diff <= 40) {
+            diffs[cand_count++] = diff;
+        }
+    }
+
+    int16_t applied_step = 0;
+    /* 至少過半數鍵處於靜止候選狀態才執行共模中位數補償，杜絕多鍵同時輕壓誤判 */
+    uint8_t min_cands = (key_count >= 4U) ? (uint8_t)((key_count + 1U) >> 1) : 1U;
+    if (cand_count >= min_cands) {
+        /* 插入排序（最多 61 元素，每 250ms 執行一次 < 2 µs）求精確中位數 */
+        for (uint8_t i = 1U; i < cand_count; ++i) {
+            int16_t key = diffs[i];
+            int16_t j = (int16_t)i - 1;
+            while (j >= 0 && diffs[j] > key) {
+                diffs[j + 1] = diffs[j];
+                j--;
+            }
+            diffs[j + 1] = key;
+        }
+        int16_t median = diffs[cand_count >> 1];
+        /* 超過 ±2 LSB 遲滯門檻才雙向步進 ±1 LSB（同時平移 baseline 與 bottom 維持跨度） */
+        if (median >= 2) {
+            applied_step = 1;
+        } else if (median <= -2) {
+            applied_step = -1;
+        }
+        if (applied_step != 0) {
+            for (uint8_t k = 0U; k < key_count; ++k) {
+                if (!cals[k].initialized) {
+                    continue;
+                }
+                cals[k].baseline_adc = clamp_u12_shift(cals[k].baseline_adc, applied_step);
+                cals[k].bottom_adc = clamp_u12_shift(cals[k].bottom_adc, applied_step);
+                cals[k].steady_ref_adc = clamp_u12_shift(cals[k].steady_ref_adc, applied_step);
+                cals[k].cached_span = 0U;
+            }
+            tctx->common_shift_lsb = (int16_t)(tctx->common_shift_lsb + applied_step);
+        }
+    }
+
+    /* 2. 單鍵雙向穩態慢追蹤：解決個別靠近發熱源（MCU/LDO）軸體之局部殘餘向下漂移 */
+    for (uint8_t k = 0U; k < key_count; ++k) {
+        if (!cals[k].initialized || !states[k].filter_primed || states[k].pressed ||
+            states[k].rt_active) {
+            cals[k].steady_below_cnt = 0U;
+            continue;
+        }
+        uint16_t filt = states[k].filtered_adc;
+        int32_t press_dir_delta = cals[k].press_decreases
+                                      ? ((int32_t)cals[k].baseline_adc - (int32_t)filt)
+                                      : ((int32_t)filt - (int32_t)cals[k].baseline_adc);
+        if (press_dir_delta >= 2 && press_dir_delta <= 12) {
+            int32_t jitter = (int32_t)filt - (int32_t)cals[k].steady_ref_adc;
+            if (jitter < 0) {
+                jitter = -jitter;
+            }
+            if (jitter <= 2) {
+                if (++cals[k].steady_below_cnt >= 16U) {
+                    /* 連續 16 窗（4.0 秒）紋絲不動且微偏於靜止帶內：往按壓方向慢調 1 LSB */
+                    int16_t step = cals[k].press_decreases ? -1 : 1;
+                    cals[k].baseline_adc = clamp_u12_shift(cals[k].baseline_adc, step);
+                    cals[k].bottom_adc = clamp_u12_shift(cals[k].bottom_adc, step);
+                    cals[k].cached_span = 0U;
+                    cals[k].steady_below_cnt = 0U;
+                    cals[k].steady_ref_adc = filt;
+                }
+            } else {
+                cals[k].steady_ref_adc = filt;
+                cals[k].steady_below_cnt = 0U;
+            }
+        } else {
+            cals[k].steady_ref_adc = filt;
+            cals[k].steady_below_cnt = 0U;
+        }
+    }
+
+    tctx->update_count++;
+    return applied_step;
+}
+
+void cfw_hall_thermal_update_sensors(cfw_hall_thermal_ctx_t *tctx, cfw_hall_calibration_t *cals,
+                                     uint8_t key_count, int16_t temp_c_x10, uint16_t vdda_mv) {
+    if (tctx == NULL || vdda_mv < 2400U || vdda_mv > 3800U || temp_c_x10 < -400 ||
+        temp_c_x10 > 1250) {
+        return;
+    }
+
+    if (!tctx->sensors_primed) {
+        tctx->ref_temp_c_x10 = temp_c_x10;
+        tctx->cur_temp_c_x10 = temp_c_x10;
+        tctx->ref_vdda_mv = vdda_mv;
+        tctx->cur_vdda_mv = vdda_mv;
+        tctx->span_scale_permille = 1000U;
+        tctx->sensors_primed = true;
+        return;
+    }
+
+    /* 平滑濾波（alpha = 1/4）消除單次內建感測器採樣抖動 */
+    int32_t dt_step = ((int32_t)temp_c_x10 - (int32_t)tctx->cur_temp_c_x10) / 4;
+    if (dt_step == 0 && temp_c_x10 != tctx->cur_temp_c_x10) {
+        dt_step = (temp_c_x10 > tctx->cur_temp_c_x10) ? 1 : -1;
+    }
+    tctx->cur_temp_c_x10 = (int16_t)((int32_t)tctx->cur_temp_c_x10 + dt_step);
+
+    int32_t dv_step = ((int32_t)vdda_mv - (int32_t)tctx->cur_vdda_mv) / 4;
+    if (dv_step == 0 && vdda_mv != tctx->cur_vdda_mv) {
+        dv_step = (vdda_mv > tctx->cur_vdda_mv) ? 1 : -1;
+    }
+    tctx->cur_vdda_mv = (uint16_t)((int32_t)tctx->cur_vdda_mv + dv_step);
+
+    /*
+     * 綜合跨度溫壓係數（千分比）：
+     *   - 釹鐵硼磁鐵熱係數約 -0.12% / °C = 每 0.1 °C 變化 -0.00012 = -12 / 100000
+     *   - 霍爾元件 Ratiometric 比例隨 VDDA 等比例縮放：cur_vdda / ref_vdda
+     *   - 嚴格鉗位於 920..1080 千分比（±8%），避免異常讀值破壞鍵程
+     */
+    int32_t delta_t_x10 = (int32_t)tctx->cur_temp_c_x10 - (int32_t)tctx->ref_temp_c_x10;
+    int32_t temp_permille = 1000 - ((delta_t_x10 * 12) / 100);
+    int32_t combined =
+        (temp_permille * (int32_t)tctx->cur_vdda_mv + (int32_t)(tctx->ref_vdda_mv >> 1)) /
+        (int32_t)tctx->ref_vdda_mv;
+    if (combined < 920) {
+        combined = 920;
+    } else if (combined > 1080) {
+        combined = 1080;
+    }
+    uint16_t new_scale = (uint16_t)combined;
+    if (new_scale == tctx->span_scale_permille) {
+        return;
+    }
+    tctx->span_scale_permille = new_scale;
+
+    if (cals == NULL || key_count == 0U || key_count > CFW_MATRIX_KEY_COUNT) {
+        return;
+    }
+    for (uint8_t k = 0U; k < key_count; ++k) {
+        if (!cals[k].initialized || cals[k].nominal_span < 64U) {
+            continue;
+        }
+        uint32_t target_span =
+            ((uint32_t)cals[k].nominal_span * (uint32_t)new_scale + 500U) / 1000U;
+        if (target_span < 64U) {
+            target_span = 64U;
+        }
+        if (cals[k].press_decreases) {
+            cals[k].bottom_adc = (cals[k].baseline_adc > target_span)
+                                     ? (uint16_t)(cals[k].baseline_adc - target_span)
+                                     : 0U;
+        } else {
+            uint32_t b = (uint32_t)cals[k].baseline_adc + target_span;
+            cals[k].bottom_adc = (b > 4095U) ? 4095U : (uint16_t)b;
+        }
+        cals[k].cached_span = 0U;
+    }
 }
 
 bool cfw_hall_process_sample(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,

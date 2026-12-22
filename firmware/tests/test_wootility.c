@@ -1513,6 +1513,28 @@ static void test_woot_bench_stats_and_all_raw_adc(void) {
                                                           resp, sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
     CFW_ASSERT_EQ_UINT(CFW_MATRIX_SETTLE_COL_CYCLES, g_test_scan_diag.settle_col_cycles);
+
+    /* 驗證 GET_THERMAL_INFO (0xB7) 16B 溫壓遙測回應 */
+    cfw_hall_thermal_ctx_t th;
+    cfw_hall_thermal_init(&th);
+    th.cur_temp_c_x10 = 385;
+    th.ref_temp_c_x10 = 310;
+    th.cur_vdda_mv = 3288U;
+    th.ref_vdda_mv = 3300U;
+    th.common_shift_lsb = -3;
+    th.span_scale_permille = 988U;
+    th.update_count = 42UL;
+    cfw_woot_bind_thermal(&ctx, &th);
+    const uint8_t req_th[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_THERMAL_INFO, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_th, sizeof(req_th), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_EQ_UINT(16U, resp[5]);
+    uint16_t cur_t_u16 = (uint16_t)resp[7] | (uint16_t)((uint16_t)resp[8] << 8);
+    uint16_t scale_u16 = (uint16_t)resp[17] | (uint16_t)((uint16_t)resp[18] << 8);
+    CFW_ASSERT_EQ_UINT(385U, cur_t_u16);
+    CFW_ASSERT_EQ_UINT(988U, scale_u16);
 }
 
 int main(void) {

@@ -20,6 +20,7 @@ CMD_GET_PERF_STATS = 0xAF
 CMD_GET_BENCH_STATS = 0xB4
 CMD_GET_ALL_RAW_ADC = 0xB5
 CMD_SCAN_TIMING = 0xB6
+CMD_GET_THERMAL_INFO = 0xB7
 
 ADC_SAMPLETIME_LABELS: tuple[str, ...] = ("1.5 cyc", "7.5 cyc", "13.5 cyc")
 
@@ -139,6 +140,43 @@ class ScanTimingDiag:
         if 0 <= self.adc_sampletime < len(ADC_SAMPLETIME_LABELS):
             return ADC_SAMPLETIME_LABELS[self.adc_sampletime]
         return f"raw({self.adc_sampletime})"
+
+
+@dataclass(frozen=True)
+class ThermalInfo:
+    """韌體 GET_THERMAL_INFO (0xB7) 磁軸溫壓補償即時遙測。"""
+
+    cur_temp_c_x10: int
+    ref_temp_c_x10: int
+    cur_vdda_mv: int
+    ref_vdda_mv: int
+    common_shift_lsb: int
+    span_scale_permille: int
+    update_count: int
+
+    @property
+    def cur_temp_c(self) -> float:
+        return self.cur_temp_c_x10 / 10.0
+
+    @property
+    def delta_temp_c(self) -> float:
+        return (self.cur_temp_c_x10 - self.ref_temp_c_x10) / 10.0
+
+
+def parse_thermal_info(payload: bytes) -> ThermalInfo | None:
+    """解析 GET_THERMAL_INFO (0xB7) 16-byte 溫壓補償封包。"""
+    if len(payload) < 16:
+        return None
+    cur_t, ref_t, cur_v, ref_v, shift, scale, cnt = struct.unpack_from("<hhHHhHI", payload, 0)
+    return ThermalInfo(
+        cur_temp_c_x10=cur_t,
+        ref_temp_c_x10=ref_t,
+        cur_vdda_mv=cur_v,
+        ref_vdda_mv=ref_v,
+        common_shift_lsb=shift,
+        span_scale_permille=scale,
+        update_count=cnt,
+    )
 
 
 def parse_scan_timing(payload: bytes) -> ScanTimingDiag | None:
@@ -408,6 +446,22 @@ def run_hardware_bench(
             f" 61次ADC轉換={timing_diag.adc_conv_us} µs"
         )
         report_data["scan_timing_diag"] = asdict(timing_diag)
+
+    # 2.6 磁軸雙向溫壓補償即時遙測 (0xB7)
+    th_raw = woot_send_feature_and_read(channel_hidraw, CMD_GET_THERMAL_INFO, b"")
+    th_parsed = parse_woot_reply(th_raw)
+    if th_parsed is not None and th_parsed[1] == 0x88:
+        th_info = parse_thermal_info(th_parsed[2])
+        if th_info is not None:
+            lines.append(
+                f"[溫壓補償 0xB7] 晶片溫度={th_info.cur_temp_c:.1f}°C "
+                f"(Δ{th_info.delta_temp_c:+.1f}°C) | "
+                f"VDDA={th_info.cur_vdda_mv} mV (基準 {th_info.ref_vdda_mv} mV) | "
+                f"共模零點補償={th_info.common_shift_lsb:+d} LSB | "
+                f"跨度係數={th_info.span_scale_permille / 10.0:.1f}% "
+                f"(累計 {th_info.update_count} 週期)"
+            )
+            report_data["thermal_info"] = asdict(th_info)
 
     # 3. 全盤 61 鍵靜止雜訊量測 (0xB5)
     noise_summary: NoiseSummary | None = None

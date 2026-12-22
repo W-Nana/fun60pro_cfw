@@ -303,6 +303,76 @@ static void test_q16_fast_path_filter_and_analog_curves(void) {
     CFW_ASSERT_TRUE(!sctx.any_pressed);
 }
 
+static void test_thermal_bidirectional_common_steady_and_sensors(void) {
+    cfw_hall_thermal_ctx_t tctx;
+    cfw_hall_calibration_t cals[CFW_MATRIX_KEY_COUNT];
+    cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT];
+
+    cfw_hall_thermal_init(&tctx);
+    for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        cfw_hall_cal_init(&cals[k], true);
+        cfw_hall_state_init(&states[k]);
+        cfw_hall_cal_seed_baseline(&cals[k], 2200U, 1000U, 400U);
+        states[k].filtered_adc = 2200U;
+        states[k].filter_primed = true;
+    }
+
+    /* 1. 模擬 PCB 發熱全盤零點下移 -6 LSB，同時有 8 鍵被按壓深壓 -500 LSB（不影響中位數） */
+    for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        if (k < 8U) {
+            states[k].filtered_adc = 1700U;
+            states[k].pressed = true;
+            states[k].travel_cmm = 220U;
+        } else {
+            states[k].filtered_adc = 2194U;
+        }
+    }
+    int16_t step1 =
+        cfw_hall_thermal_track_common(&tctx, cals, states, (uint8_t)CFW_MATRIX_KEY_COUNT);
+    CFW_ASSERT_EQ_INT(-1, step1);
+    CFW_ASSERT_EQ_INT(-1, tctx.common_shift_lsb);
+    /* 包含按壓中的 key 0 在內全盤 61 鍵同步平移 -1 LSB，跨度維持 1000 不變 */
+    CFW_ASSERT_EQ_UINT(2199U, cals[0].baseline_adc);
+    CFW_ASSERT_EQ_UINT(1199U, cals[0].bottom_adc);
+    CFW_ASSERT_EQ_UINT(2199U, cals[30].baseline_adc);
+
+    /* 連續呼叫直到收斂至 ±1 LSB 死區內不再過度補償 */
+    for (uint32_t i = 0U; i < 8U; ++i) {
+        (void)cfw_hall_thermal_track_common(&tctx, cals, states, (uint8_t)CFW_MATRIX_KEY_COUNT);
+    }
+    CFW_ASSERT_TRUE(cals[30].baseline_adc == 2195U || cals[30].baseline_adc == 2194U);
+
+    /* 2. 模擬單鍵局部發熱殘餘 -5 LSB：連續 16 窗紋絲不動才下調 1 LSB；晃動則鎖定不誤調 */
+    for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        states[k].pressed = false;
+        states[k].travel_cmm = 0U;
+        states[k].filtered_adc = cals[k].baseline_adc;
+    }
+    uint16_t base10_before = cals[10].baseline_adc;
+    uint16_t base11_before = cals[11].baseline_adc;
+    states[10].filtered_adc = (uint16_t)(base10_before - 5U);
+    cals[10].steady_ref_adc = states[10].filtered_adc;
+    for (uint32_t w = 0U; w < 16U; ++w) {
+        /* key 11 模擬手指微晃（-5 / -9 交錯變化 >= 4 LSB），絕不可觸發慢追蹤 */
+        states[11].filtered_adc =
+            (uint16_t)((w & 1U) ? (base11_before - 5U) : (base11_before - 9U));
+        (void)cfw_hall_thermal_track_common(&tctx, cals, states, (uint8_t)CFW_MATRIX_KEY_COUNT);
+    }
+    CFW_ASSERT_EQ_UINT((uint16_t)(base10_before - 1U), cals[10].baseline_adc);
+    CFW_ASSERT_EQ_UINT(base11_before, cals[11].baseline_adc);
+
+    /* 3. 模擬 MCU 溫度與 VDDA 補償：基準 25.0°C / 3300 mV -> 45.0°C (+20°C) / 3234 mV (-2%) */
+    cfw_hall_thermal_update_sensors(&tctx, cals, (uint8_t)CFW_MATRIX_KEY_COUNT, 250, 3300U);
+    CFW_ASSERT_EQ_UINT(1000U, tctx.span_scale_permille);
+    for (uint32_t i = 0U; i < 20U; ++i) {
+        cfw_hall_thermal_update_sensors(&tctx, cals, (uint8_t)CFW_MATRIX_KEY_COUNT, 450, 3234U);
+    }
+    /* -2.4% (熱退磁) + -2.0% (VDDA 壓降) ≈ 956 千分比，bottom_adc 對應上移 */
+    CFW_ASSERT_TRUE(tctx.span_scale_permille >= 950U && tctx.span_scale_permille <= 965U);
+    uint16_t span_after = (uint16_t)(cals[0].baseline_adc - cals[0].bottom_adc);
+    CFW_ASSERT_TRUE(span_after >= 950U && span_after <= 965U);
+}
+
 int main(void) {
     printf("執行 Hall 磁軸核心單元測試...\n");
     CFW_RUN_TEST(test_adc_to_travel_press_decreases);
@@ -310,5 +380,6 @@ int main(void) {
     CFW_RUN_TEST(test_fixed_actuation_with_hysteresis);
     CFW_RUN_TEST(test_rapid_trigger_and_continuous_rt);
     CFW_RUN_TEST(test_q16_fast_path_filter_and_analog_curves);
+    CFW_RUN_TEST(test_thermal_bidirectional_common_steady_and_sensors);
     CFW_TEST_SUMMARY();
 }

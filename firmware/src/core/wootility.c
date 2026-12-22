@@ -2035,6 +2035,13 @@ void cfw_woot_bind_scan_timing(cfw_woot_ctx_t *ctx, const cfw_scan_timing_diag_t
     ctx->scan_timing_apply_fn = apply_fn;
 }
 
+void cfw_woot_bind_thermal(cfw_woot_ctx_t *ctx, const cfw_hall_thermal_ctx_t *thermal) {
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->diag_thermal = thermal;
+}
+
 uint8_t cfw_woot_matrix_to_key(uint8_t row, uint8_t col) {
     for (uint8_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         if (CFW_BOARD_WOOTING_ROW[i] == row && CFW_BOARD_WOOTING_COL[i] == col) {
@@ -3249,6 +3256,25 @@ cfw_woot_status_t cfw_woot_handle_packet(cfw_woot_ctx_t *ctx, const uint8_t *req
         write_u32_le(&out[12], d->col_cb_us);
         write_u32_le(&out[16], d->mux_settle_us);
         write_u32_le(&out[20], d->adc_conv_us);
+        return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
+    }
+
+    case CFW_WOOT_CMD_GET_THERMAL_INFO: {
+        /* 唯讀回報 16B 磁軸溫壓補償遙測：
+         * cur_temp_x10(i16), ref_temp_x10(i16), cur_vdda_mv(u16), ref_vdda_mv(u16),
+         * common_shift_lsb(i16), span_scale_permille(u16), update_count(u32) */
+        if (ctx->diag_thermal == NULL) {
+            return encode_reply(cmd, CFW_WOOT_WIRE_ERROR, NULL, 0U, resp, resp_cap, resp_len);
+        }
+        const cfw_hall_thermal_ctx_t *t = ctx->diag_thermal;
+        uint8_t out[16];
+        write_u16_le(&out[0], (uint16_t)t->cur_temp_c_x10);
+        write_u16_le(&out[2], (uint16_t)t->ref_temp_c_x10);
+        write_u16_le(&out[4], t->cur_vdda_mv);
+        write_u16_le(&out[6], t->ref_vdda_mv);
+        write_u16_le(&out[8], (uint16_t)t->common_shift_lsb);
+        write_u16_le(&out[10], t->span_scale_permille);
+        write_u32_le(&out[12], t->update_count);
         return encode_reply(cmd, CFW_WOOT_WIRE_SUCCESS, out, sizeof(out), resp, resp_cap, resp_len);
     }
 

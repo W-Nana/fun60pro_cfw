@@ -80,10 +80,25 @@ typedef struct {
     uint16_t cached_top_dz;    /* 死區快取對應的頂部死區 */
     uint16_t cached_bottom_dz; /* 死區快取對應的底部死區 */
     uint16_t rest_zero_delta;  /* 保守靜止零行程門檻（delta <= 此值保證經線性化仍 <= top_dz） */
+    uint16_t nominal_span;     /* 開機／出廠基準滿行程跨度（供溫度與 VDDA 跨度係數縮放） */
+    uint16_t steady_ref_adc;   /* 單鍵雙向穩態慢追蹤參考讀值 */
     uint8_t above_base_cnt;    /* 連續超出靜止基準幀數（防隨機正向雜訊峰值拉高基線） */
+    uint8_t steady_below_cnt;  /* 連續微幅低於基準且靜止紋絲不動之視窗數（每窗 250ms） */
     bool press_decreases;      /* true 表示按下時 ADC 讀值下降 */
     bool initialized;          /* 是否已由實機首筆樣本完成動態基準初始化 */
 } cfw_hall_calibration_t;
+
+/* 磁軸雙向溫度與供電壓降補償執行期上下文（純硬體無關，低頻 250ms/1s 背景更新） */
+typedef struct {
+    int16_t ref_temp_c_x10;       /* 開機基準晶片溫度（0.1 °C） */
+    int16_t cur_temp_c_x10;       /* 目前平滑晶片溫度（0.1 °C） */
+    uint16_t ref_vdda_mv;         /* 開機基準 VDDA 供電電壓（mV） */
+    uint16_t cur_vdda_mv;         /* 目前平滑 VDDA 供電電壓（mV） */
+    int16_t common_shift_lsb;     /* 累計共模零點雙向溫漂補償量（LSB） */
+    uint16_t span_scale_permille; /* 目前滿行程跨度溫壓縮放係數（千分比，1000 = 100.0%） */
+    uint32_t update_count;        /* 累計執行溫補週期次數 */
+    bool sensors_primed;          /* 是否已完成首筆 MCU 溫度／VDDA 基準建立 */
+} cfw_hall_thermal_ctx_t;
 
 typedef struct {
     uint16_t filtered_adc; /* 自適應低延遲濾波後 ADC 讀值 */
@@ -211,6 +226,24 @@ typedef struct {
 } cfw_hall_stream_ctx_t;
 
 void cfw_hall_process_key_stream(cfw_hall_stream_ctx_t *sctx, uint8_t key_idx, uint16_t raw_adc);
+
+/* 初始化磁軸雙向溫漂與 VDDA 補償引擎 */
+void cfw_hall_thermal_init(cfw_hall_thermal_ctx_t *tctx);
+
+/*
+ * 執行一次低頻（建議每 250 ms）雙向共模溫漂補償 + 單鍵穩態慢追蹤：
+ *   - 以全盤未按鍵偏移之中位數即時雙向修正 PCB / RGB 發熱造成的系統性零點漂移
+ *   - 單鍵連續 4 秒靜止不動且微幅偏移 (< 12 LSB) 時緩慢雙向收斂，絕不干擾輕壓
+ */
+int16_t cfw_hall_thermal_track_common(cfw_hall_thermal_ctx_t *tctx, cfw_hall_calibration_t *cals,
+                                      const cfw_hall_key_state_t *states, uint8_t key_count);
+
+/*
+ * 更新 MCU 內建溫度感測器（0.1 °C）與 VDDA（mV）並對各鍵滿行程跨度執行安全溫壓係數補償
+ * （建議每 1 秒於掃描空檔呼叫一次；跨度縮放安全鉗位於 920..1080 千分比）
+ */
+void cfw_hall_thermal_update_sensors(cfw_hall_thermal_ctx_t *tctx, cfw_hall_calibration_t *cals,
+                                     uint8_t key_count, int16_t temp_c_x10, uint16_t vdda_mv);
 
 #ifdef __cplusplus
 }

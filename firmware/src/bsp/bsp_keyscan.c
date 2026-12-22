@@ -131,6 +131,8 @@ void bsp_keyscan_init(void) {
 
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, ADC_SAMPLETIME_7_5);
     adc_ordinary_conversion_trigger_set(ADC1, ADC12_ORDINARY_TRIG_SOFTWARE, TRUE);
+    /* 開啟 AT32F405 內建晶片溫度感測器 (CH16) 與內部參考電壓 VREFINT (CH17) 供溫壓補償 */
+    adc_tempersensor_vintrv_enable(TRUE);
     adc_enable(ADC1, TRUE);
 
     /* 執行 ADC 內建自動校準（附超時保護避免硬體異常卡死） */
@@ -403,4 +405,53 @@ CFW_RAMFUNC void bsp_keyscan_scan_perkey_pipelined(uint16_t out_raw[CFW_MATRIX_S
     g_scan_diag.col_cb_us = acc_key_cb / 216UL;
     g_scan_diag.mux_settle_us = acc_mux_settle / 216UL;
     g_scan_diag.adc_conv_us = acc_adc_wait / 216UL;
+}
+
+bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv) {
+    if (out_temp_c_x10 == NULL || out_vdda_mv == NULL) {
+        return false;
+    }
+    static const adc_sampletime_select_type k_st_map[3] = {
+        ADC_SAMPLETIME_1_5,
+        ADC_SAMPLETIME_7_5,
+        ADC_SAMPLETIME_13_5,
+    };
+    uint32_t ctrl2_swtrg = g_adc1_ctrl2_swtrg;
+
+    /* 1. 採樣內部參考電壓 VREFINT (CH17, 1.20V) 與晶片溫度感測器 (CH16)，使用 239.5 週期確保穩定 */
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_17, 1U, ADC_SAMPLETIME_239_5);
+    uint16_t vref_raw = sample_adc1_ch2_fast(ctrl2_swtrg);
+
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_16, 1U, ADC_SAMPLETIME_239_5);
+    uint16_t temp_raw = sample_adc1_ch2_fast(ctrl2_swtrg);
+
+    /* 2. 立即切回磁軸通道 CH2 與原採樣週期，並丟棄 1 次啞轉換清空 ADC 內部採樣電容 */
+    uint8_t st_idx = (g_scan_diag.adc_sampletime <= 2U) ? g_scan_diag.adc_sampletime : 1U;
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_st_map[st_idx]);
+    (void)sample_adc1_ch2_fast(ctrl2_swtrg);
+
+    if (vref_raw < 800U || vref_raw > 2500U) {
+        return false;
+    }
+    /* Artery AT32F405 官方換算公式：VDDA(mV) = 1200 * 4095 / vref_raw */
+    uint32_t vdda_mv = (1200UL * 4095UL + (uint32_t)(vref_raw >> 1)) / (uint32_t)vref_raw;
+    if (vdda_mv < 2400UL || vdda_mv > 3800UL) {
+        return false;
+    }
+
+    /*
+     * Artery AT32F405 官方溫度公式：
+     *   T(°C) = (0.490 - V_sense) / (-0.00169) + 25 = 25 + (V_sense - 0.490) / 0.00169
+     *   換成純整數 0.1 °C：temp_c_x10 = 250 + (v_sense_uV - 490000) / 169
+     */
+    uint32_t v_temp_uv = ((uint32_t)temp_raw * vdda_mv * 1000UL) / 4095UL;
+    int32_t temp_x10 = 250 + (((int32_t)v_temp_uv - 490000) / 169);
+    if (temp_x10 < -400) {
+        temp_x10 = -400;
+    } else if (temp_x10 > 1250) {
+        temp_x10 = 1250;
+    }
+    *out_temp_c_x10 = (int16_t)temp_x10;
+    *out_vdda_mv = (uint16_t)vdda_mv;
+    return true;
 }

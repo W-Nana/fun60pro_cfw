@@ -129,6 +129,7 @@ typedef enum {
     CFW_WOOT_CMD_GET_BENCH_STATS = 0xB4U,
     CFW_WOOT_CMD_GET_ALL_RAW_ADC = 0xB5U,
     CFW_WOOT_CMD_SCAN_TIMING = 0xB6U,
+    CFW_WOOT_CMD_GET_THERMAL_INFO = 0xB7U,
 } cfw_woot_cmd_t;
 
 typedef enum {
@@ -196,6 +197,7 @@ typedef struct {
     const cfw_hall_key_state_t *diag_hall;
     const cfw_scan_timing_diag_t *diag_scan_timing;
     cfw_scan_timing_apply_fn_t scan_timing_apply_fn;
+    const cfw_hall_thermal_ctx_t *diag_thermal;
     cfw_perf_stats_t perf;
     cfw_woot_cmd_log_entry_t cmd_log[CFW_WOOT_CMD_LOG_CAP];
     uint8_t cmd_log_count;
@@ -269,6 +271,9 @@ void cfw_woot_bind_diagnostics(cfw_woot_ctx_t *ctx, const uint16_t *raw_adc,
 /* 綁定硬體掃描微秒拆解診斷與 RAM-Only 時序切換回呼（供 Phase 2 實測 RC 拐點） */
 void cfw_woot_bind_scan_timing(cfw_woot_ctx_t *ctx, const cfw_scan_timing_diag_t *diag,
                                cfw_scan_timing_apply_fn_t apply_fn);
+
+/* 綁定磁軸雙向溫壓補償唯讀診斷上下文（供 GET_THERMAL_INFO 0xB7 回報） */
+void cfw_woot_bind_thermal(cfw_woot_ctx_t *ctx, const cfw_hall_thermal_ctx_t *thermal);
 
 /* 透過 Wooting 60HE (v2) (row, col) 反查 FUN60 Pro 邏輯鍵索引（無對應時回傳 0xFF） */
 uint8_t cfw_woot_matrix_to_key(uint8_t row, uint8_t col);
