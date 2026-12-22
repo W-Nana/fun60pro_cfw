@@ -593,7 +593,7 @@ def run_hardware_bench(
         finally:
             # 確保無論成功或中斷皆恢復預設安全掃描時序
             _apply_scan_timing(channel_hidraw, 0, 0, 0)
-        lines.append("  已自動恢復預設安全掃描時序（5.0 µs / 1.0 µs / 7.5 cyc）。")
+        lines.append("  已自動恢復預設安全掃描時序（5.0 µs / 0.5 µs / 7.5 cyc）。")
         report_data["sweep"] = sweep_rows
 
     if json_output is not None:

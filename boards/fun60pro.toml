@@ -41,8 +41,8 @@ cols = 14
 rows = 6
 key_count = 61
 adc_channel = 2
-settle_col_cycles = 1080    # 5.0 µs @ 216 MHz（反組譯 2304_v309 實證霍爾欄供電穩壓時間，同時重疊運算上一欄）
-settle_mux_cycles = 216     # 1.0 µs @ 216 MHz（反組譯 2304_v309 實證列多工器穩定時間）
+settle_col_cycles = 1080    # 5.0 µs @ 216 MHz（實測正交掃描確認霍爾欄穩壓物理下限為 ~4.6-5.0 µs）
+settle_mux_cycles = 108     # 0.5 µs @ 216 MHz（實測 0.2..0.5 µs 全程 DC 偏移 <=0.5 LSB、RMS 0.86 LSB 零劣化）
 fallback_key_site = 1       # Esc 位於 site 1（col=0, row=1），開機按住直接進 3151:502A Bootloader
 
 # 實機 dev_id=2304 驗證之 61 個有效掃描點位址（site = col*6 + row）
