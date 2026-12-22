@@ -80,6 +80,7 @@ typedef struct {
     uint16_t cached_top_dz;    /* 死區快取對應的頂部死區 */
     uint16_t cached_bottom_dz; /* 死區快取對應的底部死區 */
     uint16_t rest_zero_delta;  /* 保守靜止零行程門檻（delta <= 此值保證經線性化仍 <= top_dz） */
+    uint8_t above_base_cnt;    /* 連續超出靜止基準幀數（防隨機正向雜訊峰值拉高基線） */
     bool press_decreases;      /* true 表示按下時 ADC 讀值下降 */
     bool initialized;          /* 是否已由實機首筆樣本完成動態基準初始化 */
 } cfw_hall_calibration_t;
@@ -165,6 +166,30 @@ bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state, cfw_hall_calibrat
                                   const cfw_analog_curve_t *curve,
                                   const cfw_analog_curve_lut_t *curve_lut, uint16_t assumed_span,
                                   uint16_t noise_band, uint8_t filter_shift);
+
+/* 單欄批次磁軸處理（消除每鍵跨檔案 9 參數呼叫與壓棧，內聯靜止快路徑） */
+typedef struct {
+    cfw_hall_key_state_t *states;
+    cfw_hall_calibration_t *cals;
+    const cfw_hall_config_t *cfgs;
+    const cfw_analog_curve_t *curves;
+    const cfw_analog_curve_lut_t *curve_luts;
+    const uint16_t *raw_adc_base;
+    const uint8_t *site_to_key_base;
+    bool *pressed_arr;
+    uint16_t *travel_arr;
+    uint8_t *analog_arr;
+    uint16_t assumed_span;
+    uint16_t noise_band;
+    uint8_t row_mask;
+    uint8_t filter_shift;
+    uint8_t key_count;
+    bool any_pressed;
+    bool pressed_changed;
+    bool travel_changed;
+} cfw_hall_col_batch_t;
+
+void cfw_hall_process_column_batch(cfw_hall_col_batch_t *batch);
 
 #ifdef __cplusplus
 }

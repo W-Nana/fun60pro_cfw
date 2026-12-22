@@ -194,6 +194,7 @@ void cfw_hall_cal_init(cfw_hall_calibration_t *cal, bool press_decreases) {
     cal->cached_top_dz = 0xFFFFU;
     cal->cached_bottom_dz = 0xFFFFU;
     cal->rest_zero_delta = 0U;
+    cal->above_base_cnt = 0U;
     cal->press_decreases = press_decreases;
     cal->initialized = false;
 }
@@ -261,16 +262,17 @@ CFW_RAMFUNC void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_ad
     }
 
     bool changed = false;
+    (void)noise_band;
     if (cal->press_decreases) {
-        /* 若讀值高於基準值，在雜訊帶內立即追隨，超出則緩慢跟隨溫漂 */
+        /* 連續 16 幀高於靜止基準才上調 +1，杜絕隨機正向雜訊峰值將基準拉高 +3~4 LSB */
         if (raw_adc > cal->baseline_adc) {
-            uint16_t diff = (uint16_t)(raw_adc - cal->baseline_adc);
-            if (diff <= noise_band) {
-                cal->baseline_adc = raw_adc;
-            } else {
+            if (++cal->above_base_cnt >= 16U) {
+                cal->above_base_cnt = 0U;
                 cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
+                changed = true;
             }
-            changed = true;
+        } else {
+            cal->above_base_cnt = 0U;
         }
         /* 若壓得比目前紀錄更深，自動擴展底端校準極值 */
         if (raw_adc < cal->bottom_adc) {
@@ -279,13 +281,13 @@ CFW_RAMFUNC void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_ad
         }
     } else {
         if (raw_adc < cal->baseline_adc) {
-            uint16_t diff = (uint16_t)(cal->baseline_adc - raw_adc);
-            if (diff <= noise_band) {
-                cal->baseline_adc = raw_adc;
-            } else {
+            if (++cal->above_base_cnt >= 16U) {
+                cal->above_base_cnt = 0U;
                 cal->baseline_adc = (uint16_t)(cal->baseline_adc - 1U);
+                changed = true;
             }
-            changed = true;
+        } else {
+            cal->above_base_cnt = 0U;
         }
         if (raw_adc > cal->bottom_adc) {
             cal->bottom_adc = raw_adc;
@@ -592,7 +594,7 @@ CFW_RAMFUNC bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state,
     }
     if (cal->cached_top_dz != cfg->top_deadzone_cmm ||
         cal->cached_bottom_dz != cfg->bottom_deadzone_cmm) {
-        /* 計算保守靜止零行程門檻（反平方前段斜率最大 57/25 = 2.28x，取 3x 安全除數確保 0 誤差） */
+        /* 計算精準靜止零行程門檻（反平方前段斜率 57/25 = 2.28x，減 1 LSB 安全餘量確保 0 誤差） */
         uint16_t full = cfg->full_travel_cmm;
         uint16_t top = cfg->top_deadzone_cmm;
         uint16_t bottom = cfg->bottom_deadzone_cmm;
@@ -600,9 +602,10 @@ CFW_RAMFUNC bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state,
             uint32_t eff = (uint32_t)full - (uint32_t)top - (uint32_t)bottom;
             cal->inv_eff_span_q16 = (((uint32_t)full << 16) + (eff >> 1)) / eff;
             if (top > 0U && cal->cached_span >= 64U) {
-                uint32_t safe_raw_cmm = (uint32_t)top / 3U;
-                uint32_t safe_delta = (safe_raw_cmm * (uint32_t)cal->cached_span) / (uint32_t)full;
-                cal->rest_zero_delta = (safe_delta > 0U) ? (uint16_t)(safe_delta - 1U) : 0U;
+                /* 允許 raw_cmm <= (top * 25) / 57，換算成精確 ADC delta 並減 1 LSB 保守防護 */
+                uint32_t safe_delta =
+                    ((uint32_t)top * 25U * (uint32_t)cal->cached_span) / (57U * (uint32_t)full);
+                cal->rest_zero_delta = (safe_delta > 1U) ? (uint16_t)(safe_delta - 1U) : 0U;
             } else {
                 cal->rest_zero_delta = 0U;
             }
@@ -670,6 +673,123 @@ CFW_RAMFUNC bool cfw_hall_process_sample_ex(cfw_hall_key_state_t *state,
                                             uint16_t noise_band, uint8_t filter_shift) {
     return cfw_hall_process_sample_fast(state, cal, raw_adc, cfg, curve, NULL, assumed_span,
                                         noise_band, filter_shift);
+}
+
+CFW_RAMFUNC void cfw_hall_process_column_batch(cfw_hall_col_batch_t *batch) {
+    if (batch == NULL) {
+        return;
+    }
+    uint8_t row_mask = batch->row_mask;
+    uint8_t key_count = batch->key_count;
+    uint8_t filter_shift = batch->filter_shift;
+    uint16_t assumed_span = batch->assumed_span;
+    uint16_t noise_band = batch->noise_band;
+    bool any_pressed = batch->any_pressed;
+    bool pressed_changed = batch->pressed_changed;
+    bool travel_changed = batch->travel_changed;
+
+    for (uint8_t row = 0U; row < CFW_MATRIX_ROWS; ++row) {
+        if (((row_mask >> row) & 1U) == 0U) {
+            continue;
+        }
+        uint8_t k = batch->site_to_key_base[row];
+        if (k >= key_count) {
+            continue;
+        }
+        cfw_hall_key_state_t *st = &batch->states[k];
+        cfw_hall_calibration_t *cal = &batch->cals[k];
+        const cfw_hall_config_t *hcfg = &batch->cfgs[k];
+        uint16_t raw = batch->raw_adc_base[row];
+
+        /* 超精簡靜止快路徑：濾波直通／小振幅濾波 + 確認在靜止安全帶內直接跳過全部重運算 */
+        if (!st->pressed && !st->rt_active && cal->initialized && cal->press_decreases &&
+            cal->cached_span != 0U && cal->cached_full_cmm == hcfg->full_travel_cmm &&
+            cal->cached_top_dz == hcfg->top_deadzone_cmm &&
+            cal->cached_bottom_dz == hcfg->bottom_deadzone_cmm) {
+            uint16_t sample = raw;
+            if (filter_shift != 0U && st->filter_primed) {
+                sample = cfw_hall_filter_adc(st, raw, filter_shift, noise_band);
+            } else {
+                st->filtered_adc = raw;
+                st->filter_primed = true;
+            }
+            if (sample > cal->baseline_adc) {
+                if (++cal->above_base_cnt >= 16U) {
+                    cal->above_base_cnt = 0U;
+                    cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
+                    cal->cached_span = 0U;
+                }
+                if (st->travel_cmm != 0U) {
+                    st->travel_cmm = 0U;
+                    st->analog_u8 = 0U;
+                    batch->travel_arr[k] = 0U;
+                    batch->analog_arr[k] = 0U;
+                    travel_changed = true;
+                }
+                continue;
+            }
+            cal->above_base_cnt = 0U;
+            if ((uint16_t)(cal->baseline_adc - sample) <= cal->rest_zero_delta) {
+                if (st->travel_cmm != 0U) {
+                    st->travel_cmm = 0U;
+                    st->analog_u8 = 0U;
+                    batch->travel_arr[k] = 0U;
+                    batch->analog_arr[k] = 0U;
+                    travel_changed = true;
+                }
+                continue;
+            }
+            /* 已離開靜止帶：用已濾波樣本走完整計算（filter_shift=0 避免重複濾波） */
+            const cfw_analog_curve_t *curve =
+                (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &batch->curves[hcfg->curve_id] : NULL;
+            const cfw_analog_curve_lut_t *lut =
+                (batch->curve_luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
+                    ? &batch->curve_luts[hcfg->curve_id]
+                    : NULL;
+            bool new_pressed = cfw_hall_process_sample_fast(st, cal, sample, hcfg, curve, lut,
+                                                            assumed_span, noise_band, 0U);
+            if (new_pressed != batch->pressed_arr[k]) {
+                batch->pressed_arr[k] = new_pressed;
+                pressed_changed = true;
+            }
+            if (new_pressed) {
+                any_pressed = true;
+            }
+            uint16_t new_travel = st->travel_cmm;
+            if (new_travel != batch->travel_arr[k]) {
+                batch->travel_arr[k] = new_travel;
+                travel_changed = true;
+            }
+            batch->analog_arr[k] = st->analog_u8;
+            continue;
+        }
+
+        const cfw_analog_curve_t *curve =
+            (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &batch->curves[hcfg->curve_id] : NULL;
+        const cfw_analog_curve_lut_t *lut =
+            (batch->curve_luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
+                ? &batch->curve_luts[hcfg->curve_id]
+                : NULL;
+        bool new_pressed = cfw_hall_process_sample_fast(st, cal, raw, hcfg, curve, lut,
+                                                        assumed_span, noise_band, filter_shift);
+        if (new_pressed != batch->pressed_arr[k]) {
+            batch->pressed_arr[k] = new_pressed;
+            pressed_changed = true;
+        }
+        if (new_pressed) {
+            any_pressed = true;
+        }
+        uint16_t new_travel = st->travel_cmm;
+        if (new_travel != batch->travel_arr[k]) {
+            batch->travel_arr[k] = new_travel;
+            travel_changed = true;
+        }
+        batch->analog_arr[k] = st->analog_u8;
+    }
+
+    batch->any_pressed = any_pressed;
+    batch->pressed_changed = pressed_changed;
+    batch->travel_changed = travel_changed;
 }
 
 bool cfw_hall_process_sample(cfw_hall_key_state_t *state, cfw_hall_calibration_t *cal,

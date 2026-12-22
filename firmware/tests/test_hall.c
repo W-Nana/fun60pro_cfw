@@ -40,9 +40,13 @@ static void test_deadzone_and_auto_calibration(void) {
     CFW_ASSERT_EQ_UINT(1600U, cal.bottom_adc);
     CFW_ASSERT_EQ_UINT(0U, state.analog_u8);
 
-    /* 基準在雜訊帶內小幅漂移至 3208 應自動跟隨 */
+    /* 單次正向雜訊突波 (+8 LSB) 不可立刻拉高基準；連續 16 幀穩定偏高才緩慢上調 +1 */
     CFW_ASSERT_TRUE(!cfw_hall_process_sample(&state, &cal, 3208U, &cfg, 1600U, 16U));
-    CFW_ASSERT_EQ_UINT(3208U, cal.baseline_adc);
+    CFW_ASSERT_EQ_UINT(3200U, cal.baseline_adc);
+    for (uint32_t i = 0U; i < 15U; ++i) {
+        CFW_ASSERT_TRUE(!cfw_hall_process_sample(&state, &cal, 3208U, &cfg, 1600U, 16U));
+    }
+    CFW_ASSERT_EQ_UINT(3201U, cal.baseline_adc);
 
     /* 壓到底（ADC 1500 < 1600）應自動擴展底端極值並輸出 analog_u8 = 255 */
     CFW_ASSERT_TRUE(cfw_hall_process_sample(&state, &cal, 1500U, &cfg, 1600U, 16U));
@@ -229,6 +233,52 @@ static void test_q16_fast_path_filter_and_analog_curves(void) {
     CFW_ASSERT_TRUE(
         cfw_hall_process_sample_fast(&st_u, &cal_u, 2175U, &cfg_ultra, NULL, NULL, 1000U, 16U, 0U));
     CFW_ASSERT_TRUE(st_u.travel_cmm >= 10U);
+    /* top_dz=5 cmm, span=1000 精準 rest_zero_delta 應為 4 LSB（覆蓋靜止雜訊且 0 誤差） */
+    CFW_ASSERT_EQ_UINT(4U, cal_u.rest_zero_delta);
+
+    /* 驗證單欄批次引擎 cfw_hall_process_column_batch 正確處理靜止直通與按鍵觸發 */
+    cfw_hall_key_state_t b_states[2];
+    cfw_hall_calibration_t b_cals[2];
+    cfw_hall_config_t b_cfgs[2];
+    uint16_t b_raw[CFW_MATRIX_ROWS] = {2200U, 2198U, 1800U, 0U, 0U, 0U};
+    uint8_t b_map[CFW_MATRIX_ROWS] = {0xFFU, 0U, 1U, 0xFFU, 0xFFU, 0xFFU};
+    bool b_pressed[2] = {false, false};
+    uint16_t b_travel[2] = {0U, 0U};
+    uint8_t b_analog[2] = {0U, 0U};
+    for (uint32_t i = 0U; i < 2U; ++i) {
+        cfw_hall_state_init(&b_states[i]);
+        cfw_hall_cal_init(&b_cals[i], true);
+        cfw_hall_config_default(&b_cfgs[i]);
+        cfw_hall_cal_seed_baseline(&b_cals[i], 2200U, 1000U, 400U);
+    }
+    cfw_hall_col_batch_t batch = {
+        .states = b_states,
+        .cals = b_cals,
+        .cfgs = b_cfgs,
+        .curves = curves,
+        .curve_luts = NULL,
+        .raw_adc_base = b_raw,
+        .site_to_key_base = b_map,
+        .pressed_arr = b_pressed,
+        .travel_arr = b_travel,
+        .analog_arr = b_analog,
+        .assumed_span = 1000U,
+        .noise_band = 16U,
+        .row_mask = (1U << 1) | (1U << 2),
+        .filter_shift = 0U,
+        .key_count = 2U,
+    };
+    /* 第 1 幀建立死區快取，第 2 幀驗證 key0 走靜止直通、key1 觸發 */
+    cfw_hall_process_column_batch(&batch);
+    batch.any_pressed = false;
+    batch.pressed_changed = false;
+    batch.travel_changed = false;
+    cfw_hall_process_column_batch(&batch);
+    CFW_ASSERT_TRUE(!b_pressed[0]);
+    CFW_ASSERT_EQ_UINT(0U, b_travel[0]);
+    CFW_ASSERT_TRUE(b_pressed[1]);
+    CFW_ASSERT_TRUE(b_travel[1] >= 200U);
+    CFW_ASSERT_TRUE(batch.any_pressed);
 }
 
 int main(void) {

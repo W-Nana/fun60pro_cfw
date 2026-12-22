@@ -67,42 +67,32 @@ typedef struct {
 static CFW_RAMFUNC void process_column_hall_cb(uint8_t col, void *ctx) {
     cfw_pipeline_ctx_t *pctx = (cfw_pipeline_ctx_t *)ctx;
     const cfw_user_profile_t *prof = pctx->active_prof;
-    const cfw_analog_curve_lut_t *luts = pctx->curve_luts;
-    uint8_t filter_shift = pctx->filter_shift;
-
     uint32_t base_site = (uint32_t)col * CFW_MATRIX_ROWS;
-    uint8_t row_mask = CFW_BOARD_COL_ROW_MASK[col];
-    for (uint8_t row = 0U; row < CFW_MATRIX_ROWS; ++row) {
-        if (((row_mask >> row) & 1U) == 0U) {
-            continue;
-        }
-        uint32_t site = base_site + row;
-        uint8_t k = CFW_BOARD_SITE_TO_KEY[site];
-        if (k >= CFW_MATRIX_KEY_COUNT) {
-            continue;
-        }
-        const cfw_hall_config_t *hcfg = &prof->hall[k];
-        const cfw_analog_curve_t *curve =
-            (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &prof->curves[hcfg->curve_id] : NULL;
-        const cfw_analog_curve_lut_t *lut =
-            (luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &luts[hcfg->curve_id] : NULL;
-        bool new_pressed = cfw_hall_process_sample_fast(
-            &g_hall_state[k], &g_cal[k], g_raw_adc[site], hcfg, curve, lut, CFW_HALL_ASSUMED_SPAN,
-            CFW_HALL_NOISE_BAND, filter_shift);
-        if (new_pressed != g_pressed[k]) {
-            g_pressed[k] = new_pressed;
-            pctx->pressed_changed = true;
-        }
-        if (new_pressed) {
-            pctx->any_pressed = true;
-        }
-        uint16_t new_travel = g_hall_state[k].travel_cmm;
-        if (new_travel != g_travel_cmm[k]) {
-            g_travel_cmm[k] = new_travel;
-            pctx->travel_changed = true;
-        }
-        g_analog_u8[k] = g_hall_state[k].analog_u8;
-    }
+
+    cfw_hall_col_batch_t batch = {
+        .states = g_hall_state,
+        .cals = g_cal,
+        .cfgs = prof->hall,
+        .curves = prof->curves,
+        .curve_luts = pctx->curve_luts,
+        .raw_adc_base = &g_raw_adc[base_site],
+        .site_to_key_base = &CFW_BOARD_SITE_TO_KEY[base_site],
+        .pressed_arr = g_pressed,
+        .travel_arr = g_travel_cmm,
+        .analog_arr = g_analog_u8,
+        .assumed_span = CFW_HALL_ASSUMED_SPAN,
+        .noise_band = CFW_HALL_NOISE_BAND,
+        .row_mask = CFW_BOARD_COL_ROW_MASK[col],
+        .filter_shift = pctx->filter_shift,
+        .key_count = CFW_MATRIX_KEY_COUNT,
+        .any_pressed = pctx->any_pressed,
+        .pressed_changed = pctx->pressed_changed,
+        .travel_changed = pctx->travel_changed,
+    };
+    cfw_hall_process_column_batch(&batch);
+    pctx->any_pressed = batch.any_pressed;
+    pctx->pressed_changed = batch.pressed_changed;
+    pctx->travel_changed = batch.travel_changed;
 }
 
 static void warmup_and_seed_baselines(void) {

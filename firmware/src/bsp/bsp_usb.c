@@ -431,6 +431,8 @@ void bsp_usb_init(cfw_woot_ctx_t *woot_ctx) {
 
     nvic_irq_enable(OTGHS_IRQn, 1U, 0U);
     usbd_init(&g_otg_core, USB_SPEED_CORE_ID, USB_ID, &g_woot_class_handler, &g_woot_desc_handler);
+    /* 關閉未使用的 USB HS SOF 中斷（避免 8000 Hz 每 125 µs 無意義打斷磁軸掃描熱路徑） */
+    usb_global_interrupt_enable(g_otg_core.usb_reg, USB_OTG_SOF_INT, FALSE);
 }
 
 bool bsp_usb_is_configured(void) {
