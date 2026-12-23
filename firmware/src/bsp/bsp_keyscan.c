@@ -4,14 +4,14 @@
  * 低延遲管線化最佳化重點：
  *   1. 循序推進欄移位暫存器：每幀只 Reset 1 次、單步 Clock 14 次（滿足 28 ns 脈寬）
  *   2. 依 CFW_BOARD_COL_ROW_MASK[14] 跳過 23 個無按鍵空位，只掃 61 顆有效霍爾感測器
- *   3. 欄供電穩壓（5.0 µs）期間以回呼重疊執行上一欄 4~5 鍵的磁軸核心運算（0 µs 額外運算延遲）
- *   4. 單指令 GPIOC->scr 查表切換列多工器（1.0 µs 穩壓）+ ADC1 @ 27 MHz / 13.5 週期直接輪詢
+ *   3. 欄供電穩壓（5.0 µs）與單鍵 ADC 轉換空檔重疊執行磁軸核心運算（按鍵級真管線，0 µs 額外運算延遲）
+ *   4. 單指令 GPIOC->scr 查表切換列多工器（0.5 µs 穩壓）+ ADC1 @ 27 MHz / 7.5 週期直接輪詢
  *
  * 硬體接腳（經 2304_v309 反組譯實證）：
  *   - ADC1 CH2 / PA2  : 類比多工器輸出
  *   - PA4 / PA5 / PA6 : 欄移位暫存器 Data(Reset) / Clock / Strobe
  *   - PC6 / PC7 / PC8 : 3-bit 列多工器位址 A0..A2
- *   - PF7             : 感測器／多工器使能（輸出高電位）
+ *   - PF7             : 感測器／多工器使能（Active-Low 推挽輸出低電位）
  */
 
 #include "at32f402_405.h"
@@ -76,6 +76,15 @@ static inline void clock_pulse_shift_reg(bool clear_reset) {
 static inline uint16_t sample_adc1_ch2_fast(uint32_t ctrl2_swtrg) {
     ADC1->ctrl2 = ctrl2_swtrg;
     uint32_t timeout = 4096UL;
+    while ((ADC1->sts & ADC_CCE_FLAG) == 0UL && timeout > 0UL) {
+        timeout--;
+    }
+    return (uint16_t)(ADC1->odt & 0x0FFFU);
+}
+
+static inline uint16_t sample_adc1_slow(uint32_t ctrl2_swtrg) {
+    ADC1->ctrl2 = ctrl2_swtrg;
+    uint32_t timeout = 16384UL;
     while ((ADC1->sts & ADC_CCE_FLAG) == 0UL && timeout > 0UL) {
         timeout--;
     }
@@ -165,6 +174,8 @@ static cfw_scan_timing_diag_t g_scan_diag = {
     .adc_div = 8U,
 };
 
+static uint32_t g_perkey_frame_seq = 0UL;
+
 const cfw_scan_timing_diag_t *bsp_keyscan_get_diag(void) {
     return &g_scan_diag;
 }
@@ -183,6 +194,11 @@ bool bsp_keyscan_set_timing(uint16_t settle_col_cycles, uint16_t settle_mux_cycl
     g_scan_diag.settle_col_cycles = settle_col_cycles;
     g_scan_diag.settle_mux_cycles = settle_mux_cycles;
     g_scan_diag.adc_sampletime = adc_sampletime;
+    g_scan_diag.col_settle_us = 0UL;
+    g_scan_diag.col_cb_us = 0UL;
+    g_scan_diag.mux_settle_us = 0UL;
+    g_scan_diag.adc_conv_us = 0UL;
+    g_perkey_frame_seq = 0UL;
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_st_map[adc_sampletime]);
     return true;
 }
@@ -290,8 +306,6 @@ void bsp_keyscan_scan(uint16_t out_raw[CFW_MATRIX_SITES]) {
  *     並行消化上一鍵磁軸核心運算，絕不佔用極短的列 MUX 穩壓（0.5 µs）時間窗！
  *   - 僅每 64 幀採集一次 4 段細分 DWT 遙測，將其餘 63 幀的每鍵 DWT 讀寫開銷徹底歸零。
  */
-static uint32_t g_perkey_frame_seq = 0UL;
-
 CFW_RAMFUNC void bsp_keyscan_scan_perkey_pipelined(uint16_t out_raw[CFW_MATRIX_SITES],
                                                    bsp_key_ready_cb_t on_key_ready, void *ctx) {
     if (out_raw == NULL) {
@@ -429,14 +443,22 @@ bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv
     };
     uint32_t ctrl2_swtrg = g_adc1_ctrl2_swtrg;
 
-    /* 1. 採樣內部參考電壓 VREFINT (CH17, 1.20V) 與晶片溫度感測器 (CH16)，使用 239.5 週期確保穩定 */
+    /* 1. 清除可能殘留的 CCE 旗標，暫切 ADC_DIV_16 (13.5 MHz) 使 239.5 週期達 17.74 µs
+     *    （符合 AT32F405 內部溫度與 VREFINT 感測器 >= 17.1 µs 官方採樣時間規範），
+     *    切通道後各丟棄 1 次啞轉換以徹底充飽採樣電容 */
+    (void)ADC1->odt;
+    adc_clock_div_set(ADC_DIV_16);
+
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_17, 1U, ADC_SAMPLETIME_239_5);
-    uint16_t vref_raw = sample_adc1_ch2_fast(ctrl2_swtrg);
+    (void)sample_adc1_slow(ctrl2_swtrg);
+    uint16_t vref_raw = sample_adc1_slow(ctrl2_swtrg);
 
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_16, 1U, ADC_SAMPLETIME_239_5);
-    uint16_t temp_raw = sample_adc1_ch2_fast(ctrl2_swtrg);
+    (void)sample_adc1_slow(ctrl2_swtrg);
+    uint16_t temp_raw = sample_adc1_slow(ctrl2_swtrg);
 
-    /* 2. 立即切回磁軸通道 CH2 與原採樣週期，並丟棄 1 次啞轉換清空 ADC 內部採樣電容 */
+    /* 2. 立即切回 ADC_DIV_8 (27 MHz)、磁軸通道 CH2 與原採樣週期，並丟棄 1 次啞轉換清空電容 */
+    adc_clock_div_set(ADC_DIV_8);
     uint8_t st_idx = (g_scan_diag.adc_sampletime <= 2U) ? g_scan_diag.adc_sampletime : 1U;
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_st_map[st_idx]);
     (void)sample_adc1_ch2_fast(ctrl2_swtrg);
@@ -453,9 +475,10 @@ bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv
     /*
      * Artery AT32F405 官方溫度公式：
      *   T(°C) = (0.490 - V_sense) / (-0.00169) + 25 = 25 + (V_sense - 0.490) / 0.00169
-     *   換成純整數 0.1 °C：temp_c_x10 = 250 + (v_sense_uV - 490000) / 169
+     *   換成純 32-bit 整數 0.1 °C（拆商餘徹底杜絕 temp_raw * vdda_mv * 1000 溢位且不需 64-bit 除法）
      */
-    uint32_t v_temp_uv = ((uint32_t)temp_raw * vdda_mv * 1000UL) / 4095UL;
+    uint32_t prod = (uint32_t)temp_raw * vdda_mv;
+    uint32_t v_temp_uv = (prod / 4095UL) * 1000UL + ((prod % 4095UL) * 1000UL + 2047UL) / 4095UL;
     int32_t temp_x10 = 250 + (((int32_t)v_temp_uv - 490000) / 169);
     if (temp_x10 < -400) {
         temp_x10 = -400;

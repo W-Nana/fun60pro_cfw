@@ -1535,6 +1535,75 @@ static void test_woot_bench_stats_and_all_raw_adc(void) {
     uint16_t scale_u16 = (uint16_t)resp[17] | (uint16_t)((uint16_t)resp[18] << 8);
     CFW_ASSERT_EQ_UINT(385U, cur_t_u16);
     CFW_ASSERT_EQ_UINT(988U, scale_u16);
+
+    /* Round 1 審查回歸：0xB4 拒絕 a0=2、重置後首幀重播視窗 EMA、0xB6 拒絕無效 a3 */
+    const uint8_t req_b4_bad[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_BENCH_STATS, 2U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_b4_bad, sizeof(req_b4_bad),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_ERROR, resp[4]);
+
+    cfw_woot_reset_bench_window(&ctx);
+    cfw_woot_record_scan_breakdown_us(&ctx, 180UL, 179UL, 1UL);
+    CFW_ASSERT_EQ_UINT(180UL, ctx.perf.avg_scan_us);
+    CFW_ASSERT_EQ_UINT(179UL, ctx.perf.hw_scan_avg_us);
+    CFW_ASSERT_EQ_UINT(1UL, ctx.perf.sw_post_avg_us);
+
+    const uint8_t req_b6_bad_a3[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SCAN_TIMING, 1U, 0U, 0U, 3U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_packet(&ctx, req_b6_bad_a3, sizeof(req_b6_bad_a3), resp,
+                                             sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_ERROR, resp[4]);
+
+    /* 驗證所有自定義修改類 Feature 指令均遞增 write_seq 觸發主迴圈快取刷新 */
+    uint32_t seq = ctx.write_seq;
+    const uint8_t req_set_hall[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SET_KEY_HALL, 0U, 0x01U, 80U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_set_hall, sizeof(req_set_hall),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_TRUE(ctx.write_seq > seq);
+
+    seq = ctx.write_seq;
+    const uint8_t req_set_tach[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SET_TACHYON, 1U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_set_tach, sizeof(req_set_tach),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(ctx.write_seq > seq);
+
+    seq = ctx.write_seq;
+    const uint8_t req_set_rappy[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SET_RAPPY_PAIR, 0U, 29U, 31U, 0x85U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_packet(&ctx, req_set_rappy, sizeof(req_set_rappy), resp,
+                                             sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(ctx.write_seq > seq);
+
+    seq = ctx.write_seq;
+    uint8_t req_set_curve[7U + 12U] = {CFW_WOOT_MAGIC_0,
+                                       CFW_WOOT_MAGIC_1,
+                                       CFW_WOOT_CMD_SET_ANALOG_CURVE,
+                                       0U,
+                                       0U,
+                                       0U,
+                                       0U,
+                                       0U,
+                                       0U,
+                                       0U,
+                                       100U,
+                                       0U,
+                                       128U,
+                                       200U,
+                                       0U,
+                                       200U,
+                                       144U,
+                                       1U,
+                                       255U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_packet(&ctx, req_set_curve, sizeof(req_set_curve), resp,
+                                             sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(ctx.write_seq > seq);
 }
 
 int main(void) {

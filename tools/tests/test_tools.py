@@ -333,6 +333,14 @@ def test_bench_stats_noise_and_crosstalk_analysis() -> None:
     assert th.common_shift_lsb == -3
     assert th.span_scale_permille == 988
 
+    # 驗證 compute_noise_summary 對空幀與長度不一致幀防禦
+    with pytest.raises(ValueError):
+        compute_noise_summary([])
+    with pytest.raises(ValueError):
+        compute_noise_summary([()])
+    with pytest.raises(ValueError):
+        compute_noise_summary([(2200, 2100), (2200,)])
+
 
 
 

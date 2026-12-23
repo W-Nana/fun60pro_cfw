@@ -435,6 +435,57 @@ static void test_keymap_review_regressions(void) {
     CFW_ASSERT_TRUE(rt.has_active_timers); /* MODTAP_TAP_PULSE */
     cfw_keymap_build_reports_ex(&rt, &clean_prof, pressed, travel, 1060U, boot, nkro);
     CFW_ASSERT_TRUE(!rt.has_active_timers); /* 脈衝過期回復 IDLE */
+
+    /* 8. Round 1 審查回歸：profile_select_event 初始為 -1、Mod-Tap Hold=Fn 保持 active_timers、DKS 脈衝切層不斷 */
+    cfw_keymap_runtime_init(&rt);
+    CFW_ASSERT_EQ_INT(-1, rt.profile_select_event);
+    rt.profile_select_event = 2;
+    cfw_keymap_runtime_on_profile_change(&rt);
+    CFW_ASSERT_EQ_INT(-1, rt.profile_select_event);
+
+    /* Mod-Tap Hold = Fn1：剛跨越 hold_delay_ms 進入 HOLDING 當幀，has_active_timers 必須保持 true */
+    cfw_keymap_profile_t fn_mt_prof;
+    cfw_keymap_profile_load_default(&fn_mt_prof);
+    fn_mt_prof.keys[28].mode = CFW_KEY_MODE_MOD_TAP;
+    fn_mt_prof.keys[28].base_keycode = 0x29U;
+    fn_mt_prof.keys[28].hold_keycode = CFW_KEYCODE_FN1_HOLD;
+    fn_mt_prof.keys[28].hold_delay_ms = 100U;
+    memset(pressed, 0, sizeof(pressed));
+    memset(travel, 0, sizeof(travel));
+    cfw_keymap_runtime_init(&rt);
+    pressed[28] = true;
+    cfw_keymap_build_reports_ex(&rt, &fn_mt_prof, pressed, travel, 2000U, boot, nkro);
+    CFW_ASSERT_TRUE(rt.has_active_timers);
+    cfw_keymap_build_reports_ex(&rt, &fn_mt_prof, pressed, travel, 2120U, boot, nkro);
+    CFW_ASSERT_TRUE(rt.has_active_timers); /* 剛進 HOLDING，主迴圈下幀必定再評以生效 Fn1 */
+    cfw_keymap_build_reports_ex(&rt, &fn_mt_prof, pressed, travel, 2121U, boot, nkro);
+    CFW_ASSERT_EQ_UINT(1U << 1, rt.active_layer_mask);
+
+    /* DKS 釋放邊緣 Tap 脈衝進行期間切換 Fn 層不得中斷該脈衝 */
+    cfw_keymap_profile_t dks_prof;
+    cfw_keymap_profile_load_default(&dks_prof);
+    dks_prof.keys[16].mode = CFW_KEY_MODE_DKS;
+    dks_prof.keys[16].dks_slot = 0U;
+    dks_prof.dks_slots[0].tap_duration_ms = 30U;
+    dks_prof.dks_slots[0].act1_cmm = 100U;
+    dks_prof.dks_slots[0].act2_cmm = 300U;
+    dks_prof.dks_slots[0].rel1_cmm = 250U;
+    dks_prof.dks_slots[0].rel2_cmm = 80U;
+    dks_prof.dks_slots[0].actions[0] = (cfw_dks_action_t){0x1AU, CFW_DKS_FLAG_RELEASE_REL2, 0U};
+    dks_prof.keys[60].base_keycode = CFW_KEYCODE_FN1_HOLD;
+    memset(pressed, 0, sizeof(pressed));
+    memset(travel, 0, sizeof(travel));
+    cfw_keymap_runtime_init(&rt);
+    travel[16] = 200U;
+    cfw_keymap_build_reports_ex(&rt, &dks_prof, pressed, travel, 3000U, boot, nkro);
+    travel[16] = 20U; /* 跨過 REL2 -> 觸發 30ms Tap 脈衝（至 3030ms） */
+    cfw_keymap_build_reports_ex(&rt, &dks_prof, pressed, travel, 3010U, boot, nkro);
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x1AU));
+    /* 在脈衝期間按下 Fn1 切換至第 1 層 -> 脈衝必須持續輸出直到 3030ms */
+    pressed[60] = true;
+    cfw_keymap_build_reports_ex(&rt, &dks_prof, pressed, travel, 3015U, boot, nkro);
+    cfw_keymap_build_reports_ex(&rt, &dks_prof, pressed, travel, 3020U, boot, nkro);
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x1AU));
 }
 
 int main(void) {

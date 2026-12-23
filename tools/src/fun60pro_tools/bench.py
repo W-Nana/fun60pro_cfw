@@ -27,7 +27,8 @@ ADC_SAMPLETIME_LABELS: tuple[str, ...] = ("1.5 cyc", "7.5 cyc", "13.5 cyc")
 # Phase 2 RAM-Only 正交掃描檔位：(col_us_x10, mux_us_x10, adc_sampletime)
 # 分別單獨掃描 col_us（固定 mux=1.0）與 mux_us（固定 col=5.0），最後再測組合甜蜜點
 SWEEP_PROFILES: tuple[tuple[int, int, int], ...] = (
-    (50, 10, 1),  # 5.0 µs / 1.0 µs / 7.5 cyc（原廠基準）
+    (50, 10, 1),  # 5.0 µs / 1.0 µs / 7.5 cyc（歷史基準）
+    (50, 5, 1),   # 5.0 µs / 0.5 µs / 7.5 cyc（現行正式預設甜蜜點）
     (35, 10, 1),  # 僅降 col 至 3.5 µs（測霍爾欄上電拐點）
     (25, 10, 1),  # 僅降 col 至 2.5 µs
     (15, 10, 1),  # 僅降 col 至 1.5 µs
@@ -232,6 +233,10 @@ def compute_noise_summary(
     if not samples:
         raise ValueError("samples 不可為空")
     key_count = len(samples[0])
+    if key_count == 0:
+        raise ValueError("samples 中每幀至少需包含 1 顆按鍵")
+    if any(len(frame) != key_count for frame in samples):
+        raise ValueError("samples 中各幀按鍵數不一致")
     n = len(samples)
     metrics: list[KeyNoiseMetric] = []
 
@@ -411,7 +416,8 @@ def run_hardware_bench(
                     else 0.0
                 )
                 lines.append(
-                    f"  耗時拆解：硬體掃描+欄運算={bench.hw_scan_avg_us} µs ({hw_pct:.1f}%) | "
+                    f"  耗時拆解：硬體掃描+按鍵級磁軸運算={bench.hw_scan_avg_us} µs "
+                    f"({hw_pct:.1f}%) | "
                     f"後段鍵位/手把/USB={bench.sw_post_avg_us} µs ({sw_pct:.1f}%)"
                 )
                 lines.append("  微秒直方圖：")
@@ -441,9 +447,9 @@ def run_hardware_bench(
         )
         lines.append(
             f"  單幀內部耗時：14欄穩壓={timing_diag.col_settle_us} µs"
-            f"（其中磁軸欄回呼={timing_diag.col_cb_us} µs）|"
+            f"（其中61鍵磁軸運算累計={timing_diag.col_cb_us} µs，重疊於空檔）|"
             f" 47列MUX={timing_diag.mux_settle_us} µs |"
-            f" 61次ADC轉換={timing_diag.adc_conv_us} µs"
+            f" 61次ADC+並發等待={timing_diag.adc_conv_us} µs"
         )
         report_data["scan_timing_diag"] = asdict(timing_diag)
 
@@ -497,33 +503,43 @@ def run_hardware_bench(
             report_data["noise"] = asdict(noise_summary)
 
     # 4. 選配串擾測試（需使用者於監測期間按下單鍵到底）
-    if crosstalk_sec > 0.0 and noise_summary is not None:
-        rest_means = tuple(m.mean_adc for m in noise_summary.per_key)
-        lines.append(f"[串擾監測] 正在採集 {crosstalk_sec:.1f}s（期間請單獨按壓任一按鍵到底）...")
-        ct_frames: list[tuple[int, ...]] = []
-        deadline = time.monotonic() + crosstalk_sec
-        while time.monotonic() < deadline:
-            snap = _query_u16_snapshot(channel_hidraw, 0)
-            if snap is not None:
-                ct_frames.append(snap)
-        pressed_key, peak_delta, shifts = analyze_crosstalk(ct_frames, rest_means)
-        if pressed_key is None:
-            lines.append(f"  未偵測到明顯按鍵壓下（最大變動 {peak_delta:.1f} LSB）。")
-        else:
+    if crosstalk_sec > 0.0:
+        if noise_summary is None:
             lines.append(
-                f"  偵測到主按鍵 key={pressed_key}（峰值變化 {peak_delta:.1f} LSB），"
-                "其餘非按壓鍵最大偏移 Top 5："
+                "[串擾監測] 已略過：需先取得靜止基準"
+                "（請確保 --noise-samples > 0 且韌體支援 0xB5）。"
             )
-            for k, sh in shifts:
-                lines.append(f"    key={k:2d}: 偏移 {sh:.2f} LSB")
-            report_data["crosstalk"] = {
-                "pressed_key": pressed_key,
-                "peak_delta_lsb": peak_delta,
-                "top_other_shifts": shifts,
-            }
+        else:
+            rest_means = tuple(m.mean_adc for m in noise_summary.per_key)
+            lines.append(
+                f"[串擾監測] 正在採集 {crosstalk_sec:.1f}s（期間請單獨按壓任一按鍵到底）..."
+            )
+            ct_frames: list[tuple[int, ...]] = []
+            deadline = time.monotonic() + crosstalk_sec
+            while time.monotonic() < deadline:
+                snap = _query_u16_snapshot(channel_hidraw, 0)
+                if snap is not None:
+                    ct_frames.append(snap)
+            pressed_key, peak_delta, shifts = analyze_crosstalk(ct_frames, rest_means)
+            if pressed_key is None:
+                lines.append(f"  未偵測到明顯按鍵壓下（最大變動 {peak_delta:.1f} LSB）。")
+            else:
+                lines.append(
+                    f"  偵測到主按鍵 key={pressed_key}（峰值變化 {peak_delta:.1f} LSB），"
+                    "其餘非按壓鍵最大偏移 Top 5："
+                )
+                for k, sh in shifts:
+                    lines.append(f"    key={k:2d}: 偏移 {sh:.2f} LSB")
+                report_data["crosstalk"] = {
+                    "pressed_key": pressed_key,
+                    "peak_delta_lsb": peak_delta,
+                    "top_other_shifts": shifts,
+                }
 
     # 5. Phase 2 RAM-Only 自動時序拐點掃描（不寫 Flash，結束自動恢復預設值）
-    if sweep and timing_diag is not None:
+    if sweep and timing_diag is None:
+        lines.append("[Phase 2 時序掃描] 已略過：目前韌體未支援 SCAN_TIMING (0xB6) 指令。")
+    elif sweep and timing_diag is not None:
         lines.append("[Phase 2 時序掃描] 正在以純 RAM 模式逐檔測試（絕不寫 Flash，結束自動還原）：")
         lines.append(
             "  檔位(col/mux/adc)    | avg µs (  Hz) | col/cb/mux/adc µs  | "
@@ -533,6 +549,7 @@ def run_hardware_bench(
         base_means: tuple[float, ...] | None = None
         baselines = _query_u16_snapshot(channel_hidraw, 1)
         bottoms = _query_u16_snapshot(channel_hidraw, 3)
+        restored: ScanTimingDiag | None = None
         try:
             for col_x10, mux_x10, st in SWEEP_PROFILES:
                 applied = _apply_scan_timing(channel_hidraw, col_x10, mux_x10, st)
@@ -551,9 +568,9 @@ def run_hardware_bench(
                     if (b_parsed is not None and b_parsed[1] == 0x88)
                     else None
                 )
-                t_now = _query_scan_timing(channel_hidraw) or applied
+                t_now = _query_scan_timing(channel_hidraw)
                 snaps: list[tuple[int, ...]] = []
-                for _ in range(max(40, min(noise_samples, 80))):
+                for _ in range(max(40, min(noise_samples if noise_samples > 0 else 60, 80))):
                     s = _query_u16_snapshot(channel_hidraw, 0)
                     if s is not None:
                         snaps.append(s)
@@ -567,11 +584,26 @@ def run_hardware_bench(
                     abs(a - b) for a, b in zip(means, base_means, strict=True)
                 )
                 eff_hz = b_stat.window_frames / dt_s if dt_s > 0 else 0.0
-                label = f"{col_x10 / 10:.1f}µs/{mux_x10 / 10:.1f}µs/{t_now.sampletime_label}"
+                st_label = (
+                    t_now.sampletime_label
+                    if t_now is not None
+                    else (
+                        ADC_SAMPLETIME_LABELS[st]
+                        if 0 <= st < len(ADC_SAMPLETIME_LABELS)
+                        else f"raw({st})"
+                    )
+                )
+                label = f"{col_x10 / 10:.1f}µs/{mux_x10 / 10:.1f}µs/{st_label}"
+                if t_now is not None:
+                    seg_str = (
+                        f"{t_now.col_settle_us:3d}/{t_now.col_cb_us:3d}/"
+                        f"{t_now.mux_settle_us:3d}/{t_now.adc_conv_us:3d}  "
+                    )
+                else:
+                    seg_str = "N/A (0xB6 讀取逾時)"
                 lines.append(
                     f"  {label:20s} | {b_stat.avg_scan_us:4d} ({eff_hz:5.0f}) | "
-                    f"{t_now.col_settle_us:3d}/{t_now.col_cb_us:3d}/"
-                    f"{t_now.mux_settle_us:3d}/{t_now.adc_conv_us:3d}   | "
+                    f"{seg_str:18s} | "
                     f"{ns.avg_rms_lsb:6.3f} | {ns.max_rms_lsb:6.3f} | {max_dc_shift:6.2f} LSB"
                 )
                 sweep_rows.append(
@@ -581,19 +613,30 @@ def run_hardware_bench(
                         "adc_sampletime": st,
                         "avg_scan_us": b_stat.avg_scan_us,
                         "measured_hz": round(eff_hz, 1),
-                        "col_settle_us": t_now.col_settle_us,
-                        "col_cb_us": t_now.col_cb_us,
-                        "mux_settle_us": t_now.mux_settle_us,
-                        "adc_conv_us": t_now.adc_conv_us,
+                        "col_settle_us": t_now.col_settle_us if t_now is not None else None,
+                        "col_cb_us": t_now.col_cb_us if t_now is not None else None,
+                        "mux_settle_us": t_now.mux_settle_us if t_now is not None else None,
+                        "adc_conv_us": t_now.adc_conv_us if t_now is not None else None,
                         "avg_rms_lsb": ns.avg_rms_lsb,
                         "max_rms_lsb": ns.max_rms_lsb,
                         "max_dc_shift_lsb": round(max_dc_shift, 2),
                     }
                 )
         finally:
-            # 確保無論成功或中斷皆恢復預設安全掃描時序
-            _apply_scan_timing(channel_hidraw, 0, 0, 0)
-        lines.append("  已自動恢復預設安全掃描時序（5.0 µs / 0.5 µs / 7.5 cyc）。")
+            # 確保無論成功或中斷皆嘗試恢復預設安全掃描時序
+            try:
+                restored = _apply_scan_timing(channel_hidraw, 0, 0, 0)
+            except OSError:
+                restored = None
+        if restored is not None:
+            lines.append(
+                f"  已自動恢復預設安全掃描時序（{restored.col_us:.1f} µs / "
+                f"{restored.mux_us:.1f} µs / {restored.sampletime_label}）。"
+            )
+        else:
+            lines.append(
+                "  [警告] 恢復預設掃描時序失敗或裝置已離線，請重新插拔鍵盤以重置 RAM 參數。"
+            )
         report_data["sweep"] = sweep_rows
 
     if json_output is not None:

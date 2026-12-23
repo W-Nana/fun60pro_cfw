@@ -346,6 +346,7 @@ void cfw_keymap_runtime_init(cfw_keymap_runtime_t *rt) {
         return;
     }
     memset(rt, 0, sizeof(*rt));
+    rt->profile_select_event = -1;
 }
 
 void cfw_keymap_runtime_on_profile_change(cfw_keymap_runtime_t *rt) {
@@ -365,6 +366,11 @@ void cfw_keymap_runtime_on_profile_change(cfw_keymap_runtime_t *rt) {
     rt->consumer_usage = 0U;
     rt->mouse_buttons = 0U;
     rt->system_control = 0U;
+    rt->profile_select_event = -1;
+    rt->brightness_delta_event = 0;
+    rt->profile_next_event = false;
+    rt->mode_toggle_event = false;
+    rt->tachyon_toggle_event = false;
     rt->has_active_timers = false;
 }
 
@@ -642,11 +648,20 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
     for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         const cfw_key_binding_t *bind = &profile->keys[i];
 
-        /* DKS 4 觸發點模式（對應 akc_layer 或已啟動之 DKS 必須完成釋放，避免切層卡鍵） */
+        /* DKS 4 觸發點模式（對應 akc_layer 或已啟動／脈衝未過期之 DKS 必須完成釋放，避免切層卡鍵或斷脈衝） */
+        bool dks_has_pulse = false;
+        if (bind->mode == CFW_KEY_MODE_DKS) {
+            for (uint32_t a = 0U; a < CFW_DKS_ACTIONS_PER_SLOT; ++a) {
+                if (rt->dks_pulse_until_ms[i][a] != 0UL) {
+                    dks_has_pulse = true;
+                    break;
+                }
+            }
+        }
         if (bind->mode == CFW_KEY_MODE_DKS && travel_cmm != NULL &&
             bind->dks_slot < CFW_MAX_DKS_SLOTS &&
             (bind->akc_layer == cur_layer || rt->dks_stage[i] != DKS_STAGE_IDLE ||
-             rt->dks_hold_mask[i] != 0U)) {
+             rt->dks_hold_mask[i] != 0U || dks_has_pulse)) {
             process_dks_key(rt, i, &profile->dks_slots[bind->dks_slot], travel_cmm[i], now_ms,
                             boot_report, nkro_report, &boot_idx, &boot_overflow, &consumer,
                             &mouse_btns, &sys_ctrl);
@@ -666,7 +681,8 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         /* Mod-Tap 完整狀態機（非 IDLE 時即使切層仍須完成釋放，杜絕 Hold=Fn 鎖死） */
         if (bind->mode == CFW_KEY_MODE_MOD_TAP && bind->hold_keycode != CFW_KEYCODE_TRANSPARENT &&
             (bind->akc_layer == cur_layer || rt->modtap_state[i] != MODTAP_IDLE)) {
-            uint8_t st = rt->modtap_state[i];
+            uint8_t prev_st = rt->modtap_state[i];
+            uint8_t st = prev_st;
             any_other_rising_edge =
                 (rising_edge_count > 1U) || (rising_edge_count == 1U && first_rising_idx != i);
 
@@ -706,7 +722,12 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
                 }
             }
             rt->modtap_state[i] = st;
-            if (st == MODTAP_PENDING || st == MODTAP_TAP_PULSE) {
+            /* 若 Mod-Tap Hold=Fn1/2/3 剛轉入 HOLDING，必須再排 1 幀更新 active_layer_mask */
+            bool fn_hold_just_entered = (prev_st != MODTAP_HOLDING && st == MODTAP_HOLDING &&
+                                         (bind->hold_keycode == CFW_KEYCODE_FN1_HOLD ||
+                                          bind->hold_keycode == CFW_KEYCODE_FN2_HOLD ||
+                                          bind->hold_keycode == CFW_KEYCODE_FN3_HOLD));
+            if (st == MODTAP_PENDING || st == MODTAP_TAP_PULSE || fn_hold_just_entered) {
                 active_timers = true;
             }
             continue;

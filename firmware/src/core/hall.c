@@ -85,19 +85,27 @@ CFW_RAMFUNC uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_
     }
 
     const cfw_analog_curve_point_t *pts = curve->points;
-    if (travel_cmm <= pts[0].x_cmm) {
+    /* 將任意軸體行程歸一化至 0..400 cmm 標準曲線座標空間，避免短行程軸體尾端斷崖失真 */
+    uint16_t eval_x = travel_cmm;
+    if (full_travel_cmm != CFW_HALL_FULL_TRAVEL_CMM) {
+        uint32_t scaled =
+            ((uint32_t)travel_cmm * CFW_HALL_FULL_TRAVEL_CMM + (uint32_t)(full_travel_cmm >> 1)) /
+            (uint32_t)full_travel_cmm;
+        eval_x = (scaled > CFW_HALL_FULL_TRAVEL_CMM) ? CFW_HALL_FULL_TRAVEL_CMM : (uint16_t)scaled;
+    }
+    if (eval_x <= pts[0].x_cmm) {
         return pts[0].y_u8;
     }
     for (uint32_t i = 0U; i < (CFW_ANALOG_CURVE_POINTS - 1U); ++i) {
         uint16_t x0 = pts[i].x_cmm;
         uint16_t x1 = pts[i + 1U].x_cmm;
-        if (travel_cmm <= x1) {
+        if (eval_x <= x1) {
             if (x1 <= x0) {
                 return pts[i + 1U].y_u8;
             }
             int32_t dy = (int32_t)pts[i + 1U].y_u8 - (int32_t)pts[i].y_u8;
             int32_t dx = (int32_t)(x1 - x0);
-            int32_t num = (int32_t)(travel_cmm - x0) * dy;
+            int32_t num = (int32_t)(eval_x - x0) * dy;
             int32_t val = (int32_t)pts[i].y_u8 + (num / dx);
             if (val < 0) {
                 return 0U;
@@ -113,10 +121,12 @@ CFW_RAMFUNC uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_
 
 void cfw_hall_curve_bake_lut(const cfw_analog_curve_t *curve, uint16_t full_travel_cmm,
                              cfw_analog_curve_lut_t *out_lut) {
+    (void)full_travel_cmm;
     if (out_lut == NULL) {
         return;
     }
-    uint16_t eff_full = (full_travel_cmm > 0U) ? full_travel_cmm : CFW_HALL_FULL_TRAVEL_CMM;
+    /* 統一以標準 0..400 cmm 空間烘焙 LUT，讓混軸鍵盤（320/380/400 等）共用同一組零除法 LUT */
+    const uint16_t eff_full = CFW_HALL_FULL_TRAVEL_CMM;
     for (uint32_t i = 0U; i < CFW_ANALOG_CURVE_LUT_SIZE; ++i) {
         uint16_t x = (uint16_t)((i * (uint32_t)eff_full + 32UL) >> 6);
         if (x > eff_full) {
@@ -208,7 +218,6 @@ void cfw_hall_cal_seed_baseline(cfw_hall_calibration_t *cal, uint16_t avg_raw_ad
         return;
     }
     cal->baseline_adc = avg_raw_adc;
-    cal->nominal_span = assumed_span;
     cal->steady_ref_adc = avg_raw_adc;
     cal->above_base_cnt = 0U;
     cal->steady_below_cnt = 0U;
@@ -219,6 +228,7 @@ void cfw_hall_cal_seed_baseline(cfw_hall_calibration_t *cal, uint16_t avg_raw_ad
         uint32_t sum = (uint32_t)avg_raw_adc + (uint32_t)assumed_span;
         cal->bottom_adc = (sum > 4095UL) ? 4095U : (uint16_t)sum;
     }
+    cal->nominal_span = calc_span(cal);
     cal->initialized = true;
     cfw_hall_cal_refresh_cache(cal, full_travel_cmm);
 }
@@ -263,6 +273,10 @@ CFW_RAMFUNC void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_ad
             uint32_t sum = (uint32_t)raw_adc + (uint32_t)assumed_span;
             cal->bottom_adc = (sum > 4095UL) ? 4095U : (uint16_t)sum;
         }
+        cal->nominal_span = calc_span(cal);
+        cal->steady_ref_adc = raw_adc;
+        cal->above_base_cnt = 0U;
+        cal->steady_below_cnt = 0U;
         cal->initialized = true;
         cal->cached_span = 0U;
         return;
@@ -609,10 +623,24 @@ CFW_RAMFUNC bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state,
             uint32_t eff = (uint32_t)full - (uint32_t)top - (uint32_t)bottom;
             cal->inv_eff_span_q16 = (((uint32_t)full << 16) + (eff >> 1)) / eff;
             if (top > 0U && cal->cached_span >= 64U) {
-                /* 允許 raw_cmm <= (top * 25) / 57，換算成精確 ADC delta 並減 1 LSB 保守防護 */
+                /* 估算起點後直接以實際慢路徑線性化驗證，數學保證 rest_zero_delta 內 0 誤差 */
                 uint32_t safe_delta =
                     ((uint32_t)top * 25U * (uint32_t)cal->cached_span) / (57U * (uint32_t)full);
-                cal->rest_zero_delta = (safe_delta > 1U) ? (uint16_t)(safe_delta - 1U) : 0U;
+                if (safe_delta > cal->cached_span) {
+                    safe_delta = cal->cached_span;
+                }
+                while (safe_delta > 0U) {
+                    uint16_t test_adc = cal->press_decreases
+                                            ? (uint16_t)(cal->baseline_adc - (uint16_t)safe_delta)
+                                            : (uint16_t)(cal->baseline_adc + (uint16_t)safe_delta);
+                    uint16_t rt = cfw_hall_adc_to_travel_cmm(test_adc, cal, full);
+                    uint16_t pt = linearize_hall_travel_fast(rt, full, cal->inv_full_400_q16);
+                    if (pt <= top) {
+                        break;
+                    }
+                    safe_delta--;
+                }
+                cal->rest_zero_delta = (uint16_t)safe_delta;
             } else {
                 cal->rest_zero_delta = 0U;
             }
@@ -653,7 +681,7 @@ CFW_RAMFUNC bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state,
         analog_u8 = 0U;
     } else if (effective >= cfg->full_travel_cmm) {
         analog_u8 = 255U;
-    } else if (cfg->curve_id == (uint8_t)CFW_CURVE_LINEAR || curve == NULL) {
+    } else if (curve == NULL) {
         uint32_t norm400 = (uint32_t)effective;
         if (cfg->full_travel_cmm != 400U && cal->inv_full_400_q16 != 0U) {
             norm400 = ((uint32_t)effective * cal->inv_full_400_q16 + 32768U) >> 16;
@@ -663,8 +691,7 @@ CFW_RAMFUNC bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state,
         }
         uint32_t fast = (norm400 * CFW_INV_400_TO_255_Q16) >> 16;
         analog_u8 = (fast > 255U) ? 255U : (uint8_t)fast;
-    } else if (curve_lut != NULL && curve_lut->valid &&
-               curve_lut->baked_full_cmm == cfg->full_travel_cmm) {
+    } else if (curve_lut != NULL && curve_lut->valid) {
         analog_u8 = cfw_hall_eval_curve_lut(curve_lut, effective, cfg->full_travel_cmm,
                                             cal->inv_full_400_q16);
     } else {
@@ -934,8 +961,7 @@ int16_t cfw_hall_thermal_track_common(cfw_hall_thermal_ctx_t *tctx, cfw_hall_cal
         if (!cals[k].initialized || !states[k].filter_primed) {
             continue;
         }
-        if (states[k].pressed || states[k].rt_active || states[k].travel_cmm > 20U) {
-            cals[k].steady_below_cnt = 0U;
+        if (states[k].pressed || states[k].rt_active) {
             continue;
         }
         int16_t diff = (int16_t)((int32_t)states[k].filtered_adc - (int32_t)cals[k].baseline_adc);
@@ -972,7 +998,6 @@ int16_t cfw_hall_thermal_track_common(cfw_hall_thermal_ctx_t *tctx, cfw_hall_cal
                 }
                 cals[k].baseline_adc = clamp_u12_shift(cals[k].baseline_adc, applied_step);
                 cals[k].bottom_adc = clamp_u12_shift(cals[k].bottom_adc, applied_step);
-                cals[k].steady_ref_adc = clamp_u12_shift(cals[k].steady_ref_adc, applied_step);
                 cals[k].cached_span = 0U;
             }
             tctx->common_shift_lsb = (int16_t)(tctx->common_shift_lsb + applied_step);
@@ -1065,8 +1090,11 @@ void cfw_hall_thermal_update_sensors(cfw_hall_thermal_ctx_t *tctx, cfw_hall_cali
     } else if (combined > 1080) {
         combined = 1080;
     }
+    uint16_t prev_scale = (tctx->span_scale_permille >= 920U && tctx->span_scale_permille <= 1080U)
+                              ? tctx->span_scale_permille
+                              : 1000U;
     uint16_t new_scale = (uint16_t)combined;
-    if (new_scale == tctx->span_scale_permille) {
+    if (new_scale == prev_scale) {
         return;
     }
     tctx->span_scale_permille = new_scale;
@@ -1077,6 +1105,15 @@ void cfw_hall_thermal_update_sensors(cfw_hall_thermal_ctx_t *tctx, cfw_hall_cali
     for (uint8_t k = 0U; k < key_count; ++k) {
         if (!cals[k].initialized || cals[k].nominal_span < 64U) {
             continue;
+        }
+        uint16_t cur_span = calc_span(&cals[k]);
+        uint32_t expected_span =
+            ((uint32_t)cals[k].nominal_span * (uint32_t)prev_scale + 500U) / 1000U;
+        if ((uint32_t)cur_span > expected_span + 1U) {
+            /* 使用者曾壓底擴展 bottom_adc：反推並同步更新 nominal_span，避免溫補覆寫實測極值 */
+            uint32_t expanded_nom =
+                ((uint32_t)cur_span * 1000U + (uint32_t)(prev_scale >> 1)) / (uint32_t)prev_scale;
+            cals[k].nominal_span = (expanded_nom > 4095U) ? 4095U : (uint16_t)expanded_nom;
         }
         uint32_t target_span =
             ((uint32_t)cals[k].nominal_span * (uint32_t)new_scale + 500U) / 1000U;

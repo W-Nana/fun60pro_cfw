@@ -105,7 +105,7 @@ typedef enum {
     CFW_WOOT_CMD_GET_LINKED_APP_COUNT = 86U,
     CFW_WOOT_CMD_GET_LINKED_APP_PROFILES = 87U,
 
-    /* 本韌體自定義擴充指令區（0xA0..0xB3，完全避開 Wootility 官方指令區 0..88） */
+    /* 本韌體自定義擴充指令區（0xA0..0xB7，完全避開 Wootility 官方指令區 0..88） */
     CFW_WOOT_CMD_GET_ACTIVE_PROFILE = 0xA0U,
     CFW_WOOT_CMD_ACTIVATE_PROFILE = 0xA1U,
     CFW_WOOT_CMD_SAVE_CONFIG = 0xA2U,
@@ -177,9 +177,9 @@ typedef struct {
     uint8_t adc_div;            /* 目前 ADC 分頻設定值（唯讀回報，嚴守 <= 28 MHz 規格） */
     uint16_t reserved;
     uint32_t col_settle_us; /* 單幀 14 欄穩壓總耗時（含等待，µs） */
-    uint32_t col_cb_us;     /* 單幀 14 欄磁軸核心回呼總耗時（µs） */
+    uint32_t col_cb_us; /* 單幀 61 鍵磁軸核心運算累計耗時（按鍵級管線重疊於 ADC/欄穩壓空檔，µs） */
     uint32_t mux_settle_us; /* 單幀 47 次列 MUX 穩壓總耗時（µs） */
-    uint32_t adc_conv_us;   /* 單幀 61 次 ADC 轉換總耗時（µs） */
+    uint32_t adc_conv_us;   /* 單幀 61 次 ADC 轉換含並發運算等待總耗時（µs） */
 } cfw_scan_timing_diag_t;
 
 typedef bool (*cfw_scan_timing_apply_fn_t)(uint16_t settle_col_cycles, uint16_t settle_mux_cycles,

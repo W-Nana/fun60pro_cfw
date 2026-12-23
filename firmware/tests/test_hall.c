@@ -233,8 +233,8 @@ static void test_q16_fast_path_filter_and_analog_curves(void) {
     CFW_ASSERT_TRUE(
         cfw_hall_process_sample_fast(&st_u, &cal_u, 2175U, &cfg_ultra, NULL, NULL, 1000U, 16U, 0U));
     CFW_ASSERT_TRUE(st_u.travel_cmm >= 10U);
-    /* top_dz=5 cmm, span=1000 精準 rest_zero_delta 應為 4 LSB（覆蓋靜止雜訊且 0 誤差） */
-    CFW_ASSERT_EQ_UINT(4U, cal_u.rest_zero_delta);
+    /* top_dz=5 cmm, span=1000 經實際慢路徑線性化驗證，精準 0 誤差 rest_zero_delta 為 5 LSB */
+    CFW_ASSERT_EQ_UINT(5U, cal_u.rest_zero_delta);
 
     /* 驗證單欄批次引擎 cfw_hall_process_column_batch 正確處理靜止直通與按鍵觸發 */
     cfw_hall_key_state_t b_states[2];
@@ -373,6 +373,89 @@ static void test_thermal_bidirectional_common_steady_and_sensors(void) {
     CFW_ASSERT_TRUE(span_after >= 950U && span_after <= 965U);
 }
 
+static void test_hall_round1_review_regressions(void) {
+    /* 1. 壓底擴展後的 bottom_adc 經溫壓補償不可被洗回舊 assumed_span */
+    cfw_hall_thermal_ctx_t tctx;
+    cfw_hall_calibration_t cal;
+    cfw_hall_thermal_init(&tctx);
+    cfw_hall_cal_init(&cal, true);
+    cfw_hall_cal_seed_baseline(&cal, 2200U, 1000U, 400U);
+    cfw_hall_thermal_update_sensors(&tctx, &cal, 1U, 250, 3300U);
+    /* 使用者壓到底擴展了 200 LSB（實際 span=1200） */
+    cfw_hall_cal_track(&cal, 1000U, 1000U, 16U);
+    CFW_ASSERT_EQ_UINT(1000U, cal.bottom_adc);
+    /* 溫度上升 +10°C（約 -1.2% -> scale ~988），跨度應以 1200 為基準縮放至 ~1186 而非 ~988 */
+    for (uint32_t i = 0U; i < 20U; ++i) {
+        cfw_hall_thermal_update_sensors(&tctx, &cal, 1U, 350, 3300U);
+    }
+    uint16_t span_expanded = (uint16_t)(cal.baseline_adc - cal.bottom_adc);
+    CFW_ASSERT_TRUE(span_expanded >= 1170U && span_expanded <= 1200U);
+
+    /* 2. 低 span (550) 升溫 -18 LSB 造成 travel_cmm > 20U，共模補償不可死鎖且單鍵穩態追蹤正常 */
+    cfw_hall_calibration_t cals[8];
+    cfw_hall_key_state_t states[8];
+    cfw_hall_thermal_init(&tctx);
+    for (uint32_t k = 0U; k < 8U; ++k) {
+        cfw_hall_cal_init(&cals[k], true);
+        cfw_hall_state_init(&states[k]);
+        cfw_hall_cal_seed_baseline(&cals[k], 2200U, 550U, 400U);
+        states[k].filtered_adc = 2182U; /* -18 LSB */
+        states[k].filter_primed = true;
+        states[k].travel_cmm = 30U; /* > 20 cmm，但未觸發 */
+        states[k].pressed = false;
+        states[k].rt_active = false;
+    }
+    int16_t step = cfw_hall_thermal_track_common(&tctx, cals, states, 8U);
+    CFW_ASSERT_EQ_INT(-1, step);
+    CFW_ASSERT_EQ_UINT(2199U, cals[0].baseline_adc);
+
+    /* 3. 短行程 + 大 span (full=320, top=5, span=2200) 的 rest_zero_delta 與慢路徑 100% 零誤差 */
+    cfw_hall_calibration_t short_cal;
+    cfw_hall_key_state_t short_st;
+    cfw_hall_config_t short_cfg;
+    cfw_hall_cal_init(&short_cal, true);
+    cfw_hall_state_init(&short_st);
+    cfw_hall_config_default(&short_cfg);
+    short_cfg.full_travel_cmm = 320U;
+    short_cfg.actuation_cmm = 100U;
+    short_cfg.top_deadzone_cmm = 5U;
+    short_cfg.bottom_deadzone_cmm = 5U;
+    cfw_hall_cal_seed_baseline(&short_cal, 3000U, 2200U, 320U);
+    (void)cfw_hall_process_sample_fast(&short_st, &short_cal, 3000U, &short_cfg, NULL, NULL, 2200U,
+                                       16U, 0U);
+    /* rest_zero_delta 處應為 0，+1 LSB 時驗證無誤吃行程 */
+    uint16_t edge_adc = (uint16_t)(short_cal.baseline_adc - short_cal.rest_zero_delta);
+    (void)cfw_hall_process_sample_fast(&short_st, &short_cal, edge_adc, &short_cfg, NULL, NULL,
+                                       2200U, 16U, 0U);
+    CFW_ASSERT_EQ_UINT(0U, short_st.travel_cmm);
+
+    /* 4. 短行程 (320 cmm) 曲線歸一化平滑無斷崖 + 混軸共用 400-space LUT + curves[0] 自訂生效 */
+    cfw_analog_curve_t curves[CFW_MAX_ANALOG_CURVES];
+    cfw_hall_curves_load_defaults(curves);
+    /* 修改 curves[0] 成加速斜坡（中點 200 cmm -> 220/255） */
+    curves[0].points[1].x_cmm = 100U;
+    curves[0].points[1].y_u8 = 180U;
+    curves[0].points[2].x_cmm = 200U;
+    curves[0].points[2].y_u8 = 230U;
+    cfw_analog_curve_lut_t lut0;
+    cfw_hall_curve_bake_lut(&curves[0], CFW_HALL_FULL_TRAVEL_CMM, &lut0);
+    CFW_ASSERT_EQ_UINT(CFW_HALL_FULL_TRAVEL_CMM, lut0.baked_full_cmm);
+
+    /* 短行程 319/320 應緊貼 255，不應停在 ~203 再斷崖跳 255 */
+    uint8_t y319 = cfw_hall_eval_curve(&curves[CFW_CURVE_AGGRESSIVE], 319U, 320U);
+    CFW_ASSERT_TRUE(y319 >= 250U);
+
+    /* 確認 curve_id=0 (LINEAR 槽位) 被自訂後，fast path 確實套用自訂 LUT 而非寫死線性 */
+    cfw_hall_state_init(&short_st);
+    short_cfg.curve_id = (uint8_t)CFW_CURVE_LINEAR;
+    short_cfg.top_deadzone_cmm = 0U;
+    short_cfg.bottom_deadzone_cmm = 0U;
+    /* 壓到約半行程 -> 應依自訂曲線輸出遠高於線性 128 的值 */
+    (void)cfw_hall_process_sample_fast(&short_st, &short_cal, 2200U, &short_cfg, &curves[0], &lut0,
+                                       2200U, 16U, 0U);
+    CFW_ASSERT_TRUE(short_st.analog_u8 >= 200U);
+}
+
 int main(void) {
     printf("執行 Hall 磁軸核心單元測試...\n");
     CFW_RUN_TEST(test_adc_to_travel_press_decreases);
@@ -381,5 +464,6 @@ int main(void) {
     CFW_RUN_TEST(test_rapid_trigger_and_continuous_rt);
     CFW_RUN_TEST(test_q16_fast_path_filter_and_analog_curves);
     CFW_RUN_TEST(test_thermal_bidirectional_common_steady_and_sensors);
+    CFW_RUN_TEST(test_hall_round1_review_regressions);
     CFW_TEST_SUMMARY();
 }

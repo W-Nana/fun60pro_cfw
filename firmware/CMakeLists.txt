@@ -34,13 +34,13 @@ if(CFW_BUILD_HOST_TESTS OR CFW_BUILD_FIRMWARE)
 
     target_link_libraries(cfw_core PRIVATE cfw_warnings)
     if(CFW_BUILD_FIRMWARE)
-        target_compile_options(cfw_core PRIVATE -O2)
+        target_compile_options(cfw_core PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O2>)
         # 實測 AT32F405 Flash 獨立 I-Code Bus + 128-bit I-Cache 遠勝 SRAM System Bus 執行，
-        # 因此熱路徑原始檔保留於 Flash I-Cache 並套用 -O3 最佳化
+        # 因此熱路徑原始檔保留於 Flash I-Cache 並於非 Debug 組態套用 -O3 最佳化
         set_source_files_properties(
             src/core/hall.c
             src/core/keymap.c
-            PROPERTIES COMPILE_OPTIONS "-O3"
+            PROPERTIES COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>"
         )
         if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             target_include_directories(cfw_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/bsp/freestanding")
@@ -145,7 +145,7 @@ if(CFW_BUILD_FIRMWARE)
     set_source_files_properties(
         src/bsp/bsp_keyscan.c
         src/main.c
-        PROPERTIES COMPILE_OPTIONS "-O3"
+        PROPERTIES COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>"
     )
 
     target_include_directories(${CFW_ELF_TARGET} PRIVATE
@@ -162,7 +162,7 @@ if(CFW_BUILD_FIRMWARE)
         at32_bsp
         cfw_warnings
     )
-    target_compile_options(${CFW_ELF_TARGET} PRIVATE -O2)
+    target_compile_options(${CFW_ELF_TARGET} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O2>)
 
     target_link_options(${CFW_ELF_TARGET} PRIVATE
         "-T${CFW_LINKER_SCRIPT}"

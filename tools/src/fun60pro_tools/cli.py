@@ -82,7 +82,9 @@ def _cmd_check_env(args: argparse.Namespace) -> int:
         ("ninja", "高速建置執行器", True),
         ("gcc", "主機端原生 C 編譯器", True),
         ("clang-format", "C 程式碼格式化工具", False),
-        ("arm-none-eabi-gcc", "ARM Cortex-M4F 交叉編譯器（韌體建置必備）", False),
+        ("clang", "LLVM/Clang 編譯器（ARM Clang Release 建置用）", False),
+        ("ld.lld", "LLVM LLD 連結器（ARM Clang Release 建置用）", False),
+        ("arm-none-eabi-gcc", "ARM Cortex-M4F 交叉編譯器（GCC 建置／objcopy/size）", False),
         ("dfu-util", "AT32 ROM-DFU 刷機工具", False),
     ]
 
@@ -261,7 +263,7 @@ def _cmd_flash_cfw(args: argparse.Namespace) -> int:
     cfw_slice = build_app_slice(stock_slice[:0x200], app_bin)
     cfw_cks = compute_transfer_checksum(cfw_slice)
 
-    print("=== 刷入自定義韌體（停留於 Wooting 60HE v2 模式供實機測試） ===")
+    print("=== 刷入自定義韌體（停留於 Wooting 60HE+ 模式供實機測試） ===")
     print(
         f"  自定義韌體：{args.firmware_bin}"
         f"（App {len(app_bin)} B / 切片 {len(cfw_slice)} B, cks=0x{cfw_cks:06X}）"
@@ -299,7 +301,7 @@ def _cmd_flash_cfw(args: argparse.Namespace) -> int:
         else:
             normal_devs = [d for d in find_ry5088_devices() if d.mode == "normal"]
             if not normal_devs:
-                print("錯誤：未偵測到 RY5088 或 Wooting 60HE v2 裝置。", file=sys.stderr)
+                print("錯誤：未偵測到 RY5088 或 Wooting 60HE+ 相容裝置。", file=sys.stderr)
                 return 1
             print(f"[1/3] 正在引導 {normal_devs[0].hidraw_path} 進入原廠 Bootloader (3151:502A)...")
             boot_dev = enter_bootloader_from_normal(normal_devs[0])
@@ -312,11 +314,11 @@ def _cmd_flash_cfw(args: argparse.Namespace) -> int:
         print("錯誤：自定義韌體校驗失敗，裝置安全停留在 3151:502A。", file=sys.stderr)
         return 1
 
-    print("[3/3] 正在等待鍵盤列舉為 Wooting 60HE (v2) (31E3:1342) 並驗證就緒狀態...")
+    print("[3/3] 正在等待鍵盤列舉為 Wooting 60HE+ (31E3:1321) 並驗證就緒狀態...")
     woot = wait_for_woot_device(timeout_s=12.0)
     if woot is None or woot.channel_hidraw is None:
         print(
-            "警告：12 秒內未見 31E3:1342 完整列舉，可按住 Esc 重插 USB 退回 502A。",
+            "警告：12 秒內未見 31E3:1321 完整列舉，可按住 Esc 重插 USB 退回 502A。",
             file=sys.stderr,
         )
         return 1
@@ -367,31 +369,35 @@ def _cmd_woot_log(args: argparse.Namespace) -> int:
     """分頁讀取自定義韌體記錄的 Wootility 官方區 (0..88) 指令序列（最多 48 筆）。"""
     woot = find_woot_device()
     if woot is None or woot.channel_hidraw is None:
-        print("錯誤：未偵測到運行中的 Wooting 60HE v2 自定義韌體。", file=sys.stderr)
+        print("錯誤：未偵測到運行中的 Wooting 60HE+ 自定義韌體 (31E3:1321)。", file=sys.stderr)
         return 1
     entries: list[tuple[int, int, int, int]] = []
     offset = 0
     total = 0
-    while True:
-        raw = woot_send_feature_and_read(woot.channel_hidraw, 0xB3, bytes([0, offset]))
-        parsed = parse_woot_reply(raw)
-        if parsed is None or parsed[1] != 0x88 or len(parsed[2]) < 2:
-            print(f"讀取失敗：raw={raw!r}", file=sys.stderr)
-            return 1
-        payload = parsed[2]
-        total = payload[0]
-        page_cnt = payload[1]
-        for i in range(page_cnt):
-            off = 2 + i * 4
-            if off + 4 <= len(payload):
-                entries.append(
-                    (payload[off], payload[off + 1], payload[off + 2], payload[off + 3])
-                )
-        offset += page_cnt
-        if page_cnt == 0 or offset >= total:
-            break
-    if args.clear:
-        _ = woot_send_feature_and_read(woot.channel_hidraw, 0xB3, bytes([1, 0]))
+    try:
+        while True:
+            raw = woot_send_feature_and_read(woot.channel_hidraw, 0xB3, bytes([0, offset]))
+            parsed = parse_woot_reply(raw)
+            if parsed is None or parsed[1] != 0x88 or len(parsed[2]) < 2:
+                print(f"讀取失敗：raw={raw!r}", file=sys.stderr)
+                return 1
+            payload = parsed[2]
+            total = payload[0]
+            page_cnt = payload[1]
+            for i in range(page_cnt):
+                off = 2 + i * 4
+                if off + 4 <= len(payload):
+                    entries.append(
+                        (payload[off], payload[off + 1], payload[off + 2], payload[off + 3])
+                    )
+            offset += page_cnt
+            if page_cnt == 0 or offset >= total:
+                break
+        if args.clear:
+            _ = woot_send_feature_and_read(woot.channel_hidraw, 0xB3, bytes([1, 0]))
+    except OSError as exc:
+        print(f"讀取失敗（請確認 {woot.channel_hidraw} udev 權限）：{exc}", file=sys.stderr)
+        return 1
     print(f"Wootility 指令紀錄（共 {total} 筆，clear={bool(args.clear)}）：")
     for idx, (c, a0, a1, st) in enumerate(entries):
         kind = "OUT" if (c & 0x80) else "FEA"
@@ -555,12 +561,12 @@ def _cmd_bringup_test(args: argparse.Namespace) -> int:
         print("錯誤：自定義韌體校驗失敗，裝置留在 3151:502A。", file=sys.stderr)
         return 1
 
-    # 3. 偵測 Wooting 60HE (v2) (31E3:1342) 列舉與 Wootility 握手 + 效能遙測測試
-    print("[3/5] 正在等待自定義韌體列舉為 Wooting 60HE (v2) (31E3:1342)...")
+    # 3. 偵測 Wooting 60HE+ (31E3:1321) 列舉與 Wootility 握手 + 效能遙測測試
+    print("[3/5] 正在等待自定義韌體列舉為 Wooting 60HE+ (31E3:1321)...")
     woot_ok = False
     woot = wait_for_woot_device(timeout_s=12.0)
     if woot is None:
-        print("      未在 12 秒內偵測到 31E3:1342（將等待 SysTick 自動回退至 502A）...")
+        print("      未在 12 秒內偵測到 31E3:1321（將等待 SysTick 自動回退至 502A）...")
     else:
         print(
             f"      列舉成功！VID:PID={woot.vid:04X}:{woot.pid:04X} | "
@@ -681,13 +687,17 @@ def _cmd_woot_verify(_args: argparse.Namespace) -> int:
     """對運行中的自定義韌體執行完整 Wootility 60HE+ V5 ARM 協議端到端驗證。"""
     dev = find_woot_device()
     if dev is None or dev.channel_hidraw is None:
-        print("找不到運行中的 Wooting 相容自定義韌體 (31E3:1322/1342)。", file=sys.stderr)
+        print("找不到運行中的 Wooting 相容自定義韌體 (31E3:1321/1322/1342)。", file=sys.stderr)
         return 1
     print(
         f"正在對 {dev.vid:04X}:{dev.pid:04X} ({dev.speed_mbps} Mbps, {dev.product}) "
         f"執行完整 Wootility V5 協議驗證..."
     )
-    failures, lines = run_woot_protocol_verify(dev.channel_hidraw)
+    try:
+        failures, lines = run_woot_protocol_verify(dev.channel_hidraw)
+    except OSError as exc:
+        print(f"驗證失敗（請確認 {dev.channel_hidraw} udev 權限）：{exc}", file=sys.stderr)
+        return 1
     for line in lines:
         print(line)
     print(f"驗證總結：失敗數 = {failures}")
@@ -695,23 +705,38 @@ def _cmd_woot_verify(_args: argparse.Namespace) -> int:
 
 
 def _cmd_bench(args: argparse.Namespace) -> int:
-    """對運行中的自定義韌體執行純唯讀掃描頻率、微秒直方圖與全盤磁軸雜訊基準量測。"""
+    """對運行中的自定義韌體執行掃描頻率、微秒直方圖與全盤磁軸雜訊基準量測。"""
+    if args.duration <= 0.0 or args.noise_samples < 0 or args.crosstalk_sec < 0.0:
+        print(
+            "錯誤：--duration 必須 > 0，--noise-samples 與 --crosstalk-sec 不可為負數。",
+            file=sys.stderr,
+        )
+        return 2
     dev = find_woot_device()
     if dev is None or dev.channel_hidraw is None:
         print("找不到運行中的 Wooting 相容自定義韌體 (31E3:1321/1322/1342)。", file=sys.stderr)
         return 1
+    mode_desc = (
+        "RAM-Only 時序掃描與基準量測（絕不寫 Flash）"
+        if args.sweep
+        else "純唯讀效能與磁軸雜訊基準量測"
+    )
     print(
         f"正在對 {dev.vid:04X}:{dev.pid:04X} ({dev.speed_mbps} Mbps, {dev.product}) "
-        "執行純唯讀效能與磁軸雜訊基準量測..."
+        f"執行{mode_desc}..."
     )
-    ok, lines = run_hardware_bench(
-        dev.channel_hidraw,
-        duration_s=args.duration,
-        noise_samples=args.noise_samples,
-        crosstalk_sec=args.crosstalk_sec,
-        sweep=args.sweep,
-        json_output=args.json_out,
-    )
+    try:
+        ok, lines = run_hardware_bench(
+            dev.channel_hidraw,
+            duration_s=args.duration,
+            noise_samples=args.noise_samples,
+            crosstalk_sec=args.crosstalk_sec,
+            sweep=args.sweep,
+            json_output=args.json_out,
+        )
+    except OSError as exc:
+        print(f"量測失敗（請確認 {dev.channel_hidraw} udev 權限）：{exc}", file=sys.stderr)
+        return 1
     for line in lines:
         print(line)
     return 0 if ok else 1
@@ -845,7 +870,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_bu = sub.add_parser(
         "bringup-test",
-        help="刷入完整自定義 Bring-up 韌體，實測 31E3:1322 列舉與 Wootility 握手後還原原廠與配置",
+        help="刷入完整自定義 Bring-up 韌體，實測 31E3:1321 列舉與 Wootility 握手後還原原廠與配置",
     )
     p_bu.add_argument("--stock-image", type=Path, required=True, help="同型號原廠完整韌體路徑")
     p_bu.add_argument("--firmware-bin", type=Path, required=True, help="完整自定義韌體 .bin 路徑")

@@ -199,6 +199,7 @@ int main(void) {
     bool prev_digital_enabled = true;
     bool prev_gp_override = false;
     bool prev_use_boot = false;
+    bool prev_usb_ready = false;
 
     for (;;) {
         uint32_t frame_start_cyc = bsp_cycles();
@@ -252,17 +253,28 @@ int main(void) {
         if (!prof_cache_valid) {
             prof_has_gp_map = cfw_woot_gamepad_has_mapping(&active_prof->gamepad);
             cfw_keymap_profile_scan_features(&active_prof->keymap, &prof_has_rappy, &prof_has_dks);
-            uint16_t bake_full = (active_prof->hall[0].full_travel_cmm > 0U)
-                                     ? active_prof->hall[0].full_travel_cmm
-                                     : CFW_HALL_FULL_TRAVEL_CMM;
             for (uint32_t c = 0U; c < CFW_MAX_ANALOG_CURVES; ++c) {
-                cfw_hall_curve_bake_lut(&active_prof->curves[c], bake_full,
+                cfw_hall_curve_bake_lut(&active_prof->curves[c], CFW_HALL_FULL_TRAVEL_CMM,
                                         &g_active_curve_luts[c]);
             }
             prof_cache_valid = true;
             force_keymap_rebuild = true;
             force_gp_rebuild = true;
         }
+        /* USB 重新列舉或 Suspend 喚醒後重置舊報表快取並強制同步目前按壓／鎖存狀態 */
+        bool usb_ready = bsp_usb_is_configured() && !bsp_usb_is_suspended();
+        if (usb_ready && !prev_usb_ready) {
+            memset(g_prev_boot_report, 0, sizeof(g_prev_boot_report));
+            memset(g_prev_nkro_report, 0, sizeof(g_prev_nkro_report));
+            memset(g_prev_gamepad_report, 0, sizeof(g_prev_gamepad_report));
+            prev_consumer_usage = 0U;
+            prev_mouse_buttons = 0U;
+            prev_system_control = 0U;
+            force_keymap_rebuild = true;
+            force_gp_rebuild = true;
+            gp_is_neutral = false;
+        }
+        prev_usb_ready = usb_ready;
         if (!g_woot_ctx.linked_profile_active && active_prof_idx >= 1U &&
             active_prof_idx < CFW_MAX_PROFILES) {
             last_gaming_profile = active_prof_idx;
@@ -397,18 +409,24 @@ int main(void) {
             (uint8_t)g_keymap_rt.profile_select_event < CFW_MAX_PROFILES) {
             g_config.active_profile = (uint8_t)g_keymap_rt.profile_select_event;
             g_keymap_rt.profile_select_event = -1;
+            g_keymap_rt.mode_toggle_event = false;
+            g_keymap_rt.profile_next_event = false;
             cfw_woot_notify_profile_changed(&g_woot_ctx);
             g_woot_ctx.config_dirty = true;
             tachyon_rgb_synced = false;
             prof_cache_valid = false;
         } else if (g_keymap_rt.mode_toggle_event) {
+            g_keymap_rt.profile_select_event = -1;
             g_keymap_rt.mode_toggle_event = false;
+            g_keymap_rt.profile_next_event = false;
             g_config.active_profile = (g_config.active_profile == 0U) ? last_gaming_profile : 0U;
             cfw_woot_notify_profile_changed(&g_woot_ctx);
             g_woot_ctx.config_dirty = true;
             tachyon_rgb_synced = false;
             prof_cache_valid = false;
         } else if (g_keymap_rt.profile_next_event) {
+            g_keymap_rt.profile_select_event = -1;
+            g_keymap_rt.mode_toggle_event = false;
             g_keymap_rt.profile_next_event = false;
             g_config.active_profile = (uint8_t)((g_config.active_profile + 1U) % CFW_MAX_PROFILES);
             cfw_woot_notify_profile_changed(&g_woot_ctx);

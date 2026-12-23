@@ -131,7 +131,7 @@ static usbd_desc_t *desc_get_interface(void) {
 }
 
 static usbd_desc_t *desc_get_config_str(void) {
-    return make_utf16_desc("Wooting 60HE v2 Config");
+    return make_utf16_desc("Wooting 60HE+ Config");
 }
 
 static usbd_desc_handler g_woot_desc_handler = {
@@ -391,6 +391,11 @@ static usb_sts_type class_event(void *udev, usbd_event_type event) {
             g_hid_protocol[i] = 1U; /* 依 HID 規範 Reset 後回復 Report Protocol (NKRO) */
             g_hid_idle[i] = 0U;
         }
+        /* 防禦性確保 Reset 後 SOF 中斷維持關閉 */
+        if (g_otg_core.usb_reg != NULL) {
+            usb_global_interrupt_enable(g_otg_core.usb_reg, USB_OTG_SOF_INT, FALSE);
+            usb_global_clear_interrupt(g_otg_core.usb_reg, USB_OTG_SOF_FLAG);
+        }
     } else if (event == USBD_SUSPEND_EVENT) {
         g_usb_suspended = true;
     } else if (event == USBD_WAKEUP_EVENT) {
@@ -429,10 +434,11 @@ void bsp_usb_init(cfw_woot_ctx_t *woot_ctx) {
     }
     crm_usb_clock_source_select(CRM_USB_CLOCK_SOURCE_PLLU);
 
-    nvic_irq_enable(OTGHS_IRQn, 1U, 0U);
     usbd_init(&g_otg_core, USB_SPEED_CORE_ID, USB_ID, &g_woot_class_handler, &g_woot_desc_handler);
-    /* 關閉未使用的 USB HS SOF 中斷（避免 8000 Hz 每 125 µs 無意義打斷磁軸掃描熱路徑） */
+    /* 關閉未使用的 USB HS SOF 中斷並清除旗標，最後再開啟 NVIC 避免初始化競態 */
     usb_global_interrupt_enable(g_otg_core.usb_reg, USB_OTG_SOF_INT, FALSE);
+    usb_global_clear_interrupt(g_otg_core.usb_reg, USB_OTG_SOF_FLAG);
+    nvic_irq_enable(OTGHS_IRQn, 1U, 0U);
 }
 
 bool bsp_usb_is_configured(void) {
