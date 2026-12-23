@@ -133,6 +133,26 @@ void cfw_hall_curve_bake_lut(const cfw_analog_curve_t *curve, uint16_t full_trav
     /* 統一以標準 0..400 cmm 空間烘焙 LUT，讓混軸鍵盤（320/380/400 等）共用同一組零除法 LUT */
     const uint16_t eff_full = CFW_HALL_FULL_TRAVEL_CMM;
     for (uint32_t i = 0U; i < CFW_ANALOG_CURVE_LUT_SIZE; ++i) {
+        if (i == 0U) {
+            /* LUT[0] 儲存曲線於 x -> 0+ 之右極限值，使第 0 格 (0 < travel < 6 cmm) 插值
+             * 與 cfw_hall_eval_curve() 完全一致；travel==0 由呼叫端獨立回傳 0U */
+            if (curve == NULL) {
+                out_lut->y[0] = 0U;
+            } else {
+                uint8_t y0_plus = curve->points[0].y_u8;
+                if (curve->points[0].x_cmm == 0U) {
+                    for (uint32_t p = 1U; p < CFW_ANALOG_CURVE_POINTS; ++p) {
+                        if (curve->points[p].x_cmm == 0U) {
+                            y0_plus = curve->points[p].y_u8;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                out_lut->y[0] = y0_plus;
+            }
+            continue;
+        }
         uint16_t x = (uint16_t)((i * (uint32_t)eff_full + 32UL) >> 6);
         if (x > eff_full) {
             x = eff_full;

@@ -424,6 +424,7 @@ static void test_hall_round1_review_regressions(void) {
     cfw_hall_cal_seed_baseline(&short_cal, 3000U, 2200U, 320U);
     (void)cfw_hall_process_sample_fast(&short_st, &short_cal, 3000U, &short_cfg, NULL, NULL, 2200U,
                                        16U, 0U);
+    CFW_ASSERT_TRUE(short_cal.rest_zero_delta > 0U);
     uint16_t edge_adc = (uint16_t)(short_cal.baseline_adc - short_cal.rest_zero_delta);
     cfw_hall_calibration_t slow_cal = short_cal;
     cfw_hall_key_state_t slow_st;
@@ -449,6 +450,7 @@ static void test_hall_round1_review_regressions(void) {
     cfw_hall_cal_seed_baseline(&inc_cal, 1000U, 2200U, 320U);
     (void)cfw_hall_process_sample_fast(&inc_st, &inc_cal, 1000U, &short_cfg, NULL, NULL, 2200U, 16U,
                                        0U);
+    CFW_ASSERT_TRUE(inc_cal.rest_zero_delta > 0U);
     uint16_t inc_edge = (uint16_t)(inc_cal.baseline_adc + inc_cal.rest_zero_delta);
     cfw_hall_calibration_t inc_slow_cal = inc_cal;
     cfw_hall_key_state_t inc_slow_st;
@@ -501,11 +503,51 @@ static void test_hall_round1_review_regressions(void) {
                                        2200U, 16U, 0U);
     CFW_ASSERT_TRUE(short_st.analog_u8 >= 200U);
 
-    /* 驗證 cfw_hall_process_key_stream 傳入 curves=NULL 且 curve_id>0 時安全降級不崩潰 */
+    /* 起點非零與垂直階躍自訂曲線：驗證 travel=0 與 travel=1..400 全程 eval_curve 與 LUT 一致 */
+    cfw_analog_curve_t nz_curves[3];
+    /* (a) {0, 80} -> {400, 240} */
+    nz_curves[0].points[0] = (cfw_analog_curve_point_t){0U, 80U, 0U};
+    nz_curves[0].points[1] = (cfw_analog_curve_point_t){100U, 120U, 0U};
+    nz_curves[0].points[2] = (cfw_analog_curve_point_t){250U, 180U, 0U};
+    nz_curves[0].points[3] = (cfw_analog_curve_point_t){400U, 240U, 0U};
+    /* (b) {50, 90} 平台起點 -> {400, 255} */
+    nz_curves[1].points[0] = (cfw_analog_curve_point_t){50U, 90U, 0U};
+    nz_curves[1].points[1] = (cfw_analog_curve_point_t){150U, 140U, 0U};
+    nz_curves[1].points[2] = (cfw_analog_curve_point_t){300U, 210U, 0U};
+    nz_curves[1].points[3] = (cfw_analog_curve_point_t){400U, 255U, 0U};
+    /* (c) {0, 0}, {0, 100} 垂直階躍起跳 -> {400, 255} */
+    nz_curves[2].points[0] = (cfw_analog_curve_point_t){0U, 0U, 0U};
+    nz_curves[2].points[1] = (cfw_analog_curve_point_t){0U, 100U, 0U};
+    nz_curves[2].points[2] = (cfw_analog_curve_point_t){200U, 180U, 0U};
+    nz_curves[2].points[3] = (cfw_analog_curve_point_t){400U, 255U, 0U};
+    const uint16_t probe_xs[] = {0U, 1U, 2U, 3U, 5U, 6U, 25U, 200U, 400U};
+    for (uint32_t c = 0U; c < 3U; ++c) {
+        cfw_analog_curve_lut_t nz_lut;
+        cfw_hall_curve_bake_lut(&nz_curves[c], CFW_HALL_FULL_TRAVEL_CMM, &nz_lut);
+        for (uint32_t pi = 0U; pi < (sizeof(probe_xs) / sizeof(probe_xs[0])); ++pi) {
+            uint16_t px = probe_xs[pi];
+            uint8_t ref_y = cfw_hall_eval_curve(&nz_curves[c], px, 400U);
+            uint8_t lut_y = cfw_hall_eval_curve_lut(&nz_lut, px, 400U, (1U << 16));
+            if (px == 0U) {
+                CFW_ASSERT_EQ_UINT(0U, ref_y);
+                CFW_ASSERT_EQ_UINT(0U, lut_y);
+            } else {
+                int32_t diff_y = (int32_t)ref_y - (int32_t)lut_y;
+                if (diff_y < 0) {
+                    diff_y = -diff_y;
+                }
+                CFW_ASSERT_TRUE(diff_y <= 2);
+            }
+        }
+    }
+
+    /* 驗證 cfw_hall_process_key_stream 與 process_column_batch 在 curves=NULL 時，
+     * 無論由靜止快轉慢分支或已按下慢路徑皆安全降級不崩潰 */
     bool null_pressed[1] = {false};
     uint16_t null_travel[1] = {0U};
     uint8_t null_analog[1] = {0U};
     short_cfg.curve_id = (uint8_t)CFW_CURVE_AGGRESSIVE;
+    cfw_hall_state_init(&short_st);
     cfw_hall_stream_ctx_t null_sctx = {
         .states = &short_st,
         .cals = &short_cal,
@@ -520,7 +562,44 @@ static void test_hall_round1_review_regressions(void) {
         .filter_shift = 0U,
         .key_count = 1U,
     };
+    /* 先靜止一幀使快取就緒，再深壓觸發快轉慢分支，最後再壓一次走已按下慢路徑 */
+    cfw_hall_process_key_stream(&null_sctx, 0U, 3000U);
+    CFW_ASSERT_EQ_UINT(0U, null_analog[0]);
     cfw_hall_process_key_stream(&null_sctx, 0U, 800U);
+    CFW_ASSERT_EQ_UINT(255U, null_analog[0]);
+    cfw_hall_process_key_stream(&null_sctx, 0U, 800U);
+    CFW_ASSERT_EQ_UINT(255U, null_analog[0]);
+
+    /* 同樣覆蓋 cfw_hall_process_column_batch 於 curves=NULL 的快轉慢與慢路徑 */
+    uint16_t null_col_raw[CFW_MATRIX_ROWS] = {3000U, 0U, 0U, 0U, 0U, 0U};
+    uint8_t null_col_map[CFW_MATRIX_ROWS] = {0U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU};
+    cfw_hall_state_init(&short_st);
+    null_pressed[0] = false;
+    null_travel[0] = 0U;
+    null_analog[0] = 0U;
+    cfw_hall_col_batch_t null_batch = {
+        .states = &short_st,
+        .cals = &short_cal,
+        .cfgs = &short_cfg,
+        .curves = NULL,
+        .curve_luts = NULL,
+        .raw_adc_base = null_col_raw,
+        .site_to_key_base = null_col_map,
+        .pressed_arr = null_pressed,
+        .travel_arr = null_travel,
+        .analog_arr = null_analog,
+        .assumed_span = 2200U,
+        .noise_band = 16U,
+        .row_mask = 1U,
+        .filter_shift = 0U,
+        .key_count = 1U,
+    };
+    cfw_hall_process_column_batch(&null_batch);
+    CFW_ASSERT_EQ_UINT(0U, null_analog[0]);
+    null_col_raw[0] = 800U;
+    cfw_hall_process_column_batch(&null_batch);
+    CFW_ASSERT_EQ_UINT(255U, null_analog[0]);
+    cfw_hall_process_column_batch(&null_batch);
     CFW_ASSERT_EQ_UINT(255U, null_analog[0]);
 }
 

@@ -456,12 +456,10 @@ bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv
     uint16_t vref_raw = 0U;
     uint16_t temp_raw = 0U;
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_17, 1U, ADC_SAMPLETIME_239_5);
-    (void)sample_adc1_slow(ctrl2_swtrg, NULL);
-    bool vref_ok = sample_adc1_slow(ctrl2_swtrg, &vref_raw);
+    bool vref_ok = sample_adc1_slow(ctrl2_swtrg, NULL) && sample_adc1_slow(ctrl2_swtrg, &vref_raw);
 
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_16, 1U, ADC_SAMPLETIME_239_5);
-    (void)sample_adc1_slow(ctrl2_swtrg, NULL);
-    bool temp_ok = sample_adc1_slow(ctrl2_swtrg, &temp_raw);
+    bool temp_ok = sample_adc1_slow(ctrl2_swtrg, NULL) && sample_adc1_slow(ctrl2_swtrg, &temp_raw);
 
     /* 2. 無論成功或超時皆立即切回 ADC_DIV_8 (27 MHz)、磁軸通道 CH2 與原採樣週期，並清電容 */
     adc_clock_div_set(ADC_DIV_8);
