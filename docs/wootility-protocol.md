@@ -17,7 +17,7 @@
 - **Vendor ID / Product ID**：`0x31E3:0x1321`（Wooting 60HE+ Classic HID Gamepad）
 - **為何採用 60HE+ (`0x1321`) 而非 60HE v2 (`0x134x`)**：
   - Wootility 針對 60HE v2 系列啟用 ECDSA 硬體私鑰強制真偽驗簽（初始化階段未通過即阻斷連線）；60HE+ 則允許免簽章直連使用全部 Wootility V5 ARM 功能與背景服務。
-  - 本韌體於 `GetVersion (cmd=1)` 回報 **`v2.13.0`**，與現行 Wootility 目標版本對齊，避免彈出強制更新阻擋。
+  - 本韌體於 `GetVersion (cmd=1)` 回報 **`v2.14.2`**，與現行 Wootility 目標版本對齊，避免彈出強制更新阻擋。
 
 ## 2. Wootility V5 ARM 協定指令空間
 
@@ -26,7 +26,7 @@
 ### 2.1 Feature Request 指令集（Magic `0xD1 0xDA`，官方區 `0..87`）
 - **線路格式**：Feature Request 7 bytes `[0xD1, 0xDA, cmd, a0, a1, a2, a3]`；回應透過 `EP3 IN`（Report ID 1–6，尺寸 33 / 63 / 255 / 511 / 1023 / 2047 bytes）回傳 `[rid, 0xD1, 0xDA, cmd, status, len_lo, len_hi, payload...]`（成功狀態碼 `0x88`）。
 - **核心與系統控制**：
-  - `0 (Ping)`、`1 (GetVersion -> v2.13.0)`、`2 (EnterUpdateMode -> 寫 Mailbox 退回 3151:502A)`、`3 (GetSerial：支援 Legacy / 12B MCU UID / Protobuf)`、`19 (GetDeviceSettings)`、`21/22 (Disable/EnableKeyReports)`、`25 (SoftReset)`、`43 (ResetSettings)`、`51 (GetGlobalSettings)`、`56 (GetFlashConnected)`、`73 (GetHeartbeatStatus)`、`79 (InitStatus)`、`81 (GetHighSpeed)`。
+  - `0 (Ping)`、`1 (GetVersion -> v2.14.2)`、`2 (EnterUpdateMode -> 寫 Mailbox 退回 3151:502A)`、`3 (GetSerial：支援 Legacy / 12B MCU UID / Protobuf)`、`19 (GetDeviceSettings)`、`21/22 (Disable/EnableKeyReports)`、`25 (SoftReset)`、`43 (ResetSettings)`、`51 (GetGlobalSettings)`、`56 (GetFlashConnected)`、`73 (GetHeartbeatStatus)`、`79 (InitStatus)`、`81 (GetHighSpeed)`。
 - **Profile 與 App-Linked Profiles（4 組 Default + 6 組 Linked）**：
   - `11 (GetCurrentProfile -> [idx, ns])`、`23 (ActivateProfile)`、`38 (ReloadProfile)`、`39 (GetKbProfileBase)`、`42 (SaveKbProfile)`、`55 (GetProfileMetadata)`、`62 (GetProfileCount)`、`63 (DeleteProfile)`、`64 (CreateProfile)`、`72 (GetSaveTracker)`。
   - `76 (EventSubscription)`、`84 (SetLinkedProfile：供 Wooting Background Service 依前景程式即時覆寫，傳 `0xFF, 0xFF` 即還原手動 Default Profile)`、`85 (GetLinkedProfileId)`、`86 (GetLinkedAppCount)`、`87 (GetLinkedAppProfiles)`。

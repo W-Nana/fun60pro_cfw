@@ -13,7 +13,7 @@
   - **按鍵級 ADC/CPU 真管線重疊掃描**：單鍵 `ADC1`（27 MHz / `7.5 cyc`）轉換與 14 欄穩壓空檔同步消化磁軸運算，搭配 Dirty-Driven 零拷貝報表引擎與 Flash 128-bit I-Cache（`-O3`），實測單幀 **`181 µs`（`~5,525 Hz`）**，其中鍵位／手把／USB 後段軟體僅 **`1 µs`**。
   - **對比原廠 `2304_v309` 實證降低約 `1.0–1.4 ms` 延遲**：原廠韌體使用逐鍵重推移位暫存器、`28.5 cyc` ADC 採樣並強制套用 8 幀滑動平均 + 2 幀 IIR（約 4.5 幀相位延遲）；本韌體以自適應大位移直通濾波達成近零相位延遲，同時保有 **`0.0033 mm`** 等級靜止精度。
 - **完整 Wootility V5 ARM 生態相容（免驗證直連）**：
-  - 列舉為 **Wooting 60HE+ Classic HID Gamepad（`31E3:1321`）**（說明：60HE v2 `31E3:134x` 在 Wootility 端具 ECDSA 硬體金鑰強制驗簽阻斷，採 60HE+ 外觀搭配 V5 ARM 完整能力可免驗證穩定直連 Wootility Web、桌面版與 Wooting Background Service，並回報 `v2.13.0` 避免觸發強制韌體更新提示）。
+  - 列舉為 **Wooting 60HE+ Classic HID Gamepad（`31E3:1321`）**（說明：60HE v2 `31E3:134x` 在 Wootility 端具 ECDSA 硬體金鑰強制驗簽阻斷，採 60HE+ 外觀搭配 V5 ARM 完整能力可免驗證穩定直連 Wootility Web、桌面版與 Wooting Background Service，並回報 `v2.14.2` 避免觸發強制韌體更新提示）。
   - 完整支援 **49 種磁軸庫**（含 Lekker / Gateron Jade / GEON RAW / TTC KOM 等與自訂墊片行程）、**App-Linked Profiles**（6 組應用程式連動設定檔 + `0xEE` 非同步事件推送）、每鍵 0.01 mm 觸發點、Rapid Trigger / 連續 RT、4 點分段線性 **Analog Response Curve**（含自訂與限幅曲線）、Classic 12B 手把與 64B Analog V2。
   - 完整進階按鍵：**Rappy Snappy**（含 SOCD 協同）、**SOCD / Snappy Tappy**（Last Input / Neutral / First Input / Absolute Priority + 壓底雙輸出）、**4 點 DKS 動態鍵程**、**Mod-Tap**（釋放觸發與 Permissive Hold）、**Toggle Key**、4 層 Fn、4 組 Default + 6 組 Linked Profile、多媒體／滑鼠／系統控制鍵（IF3）與 Per-Key RGB（含待機自動熄燈）。
 - **磁軸三層雙向溫壓補償**：
