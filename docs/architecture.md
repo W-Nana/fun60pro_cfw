@@ -1,58 +1,80 @@
-# 系統架構設計
+# 系統架構設計與低延遲效能剖析
 
-本專案採用嚴格分層架構，將**硬體無關的核心邏輯**與**Artery AT32F405 硬體相依層**完全隔離，核心設計以**極致低延遲、高效能**與**完全對齊 Wooting 60HE (v2)** 為最高準則。
+本專案採用嚴格分層架構，將**100% 硬體無關的核心演算法層**與**Artery AT32F405 硬體相依層**完全隔離，核心設計以**極致低延遲、零劣化高掃描率**與**完整 Wootility V5 生態相容**為最高準則。
 
-## 效能與延遲預算（216 MHz Cortex-M4F + USB 2.0 HS）
+## 1. 效能架構與實測物理極限剖析（216 MHz Cortex-M4F + USB 2.0 HS）
 
-- **USB 回報率**：真實 **8000 Hz**（USB 2.0 High-Speed `bInterval = 1` = 125 µs 微幀），支援 1k / 2k / 4k / 8k 切換與 **Tachyon Mode**。
-- **全鍵掃描目標**：**< 100 µs（> 10 kHz 真實全矩陣掃描率）**：
-  - 循序推進欄計數器（全幀僅 1 次 Reset + 14 次單步 Clock）
-  - 依 `CFW_BOARD_COL_ROW_MASK[14]` 跳過 23 個無鍵空位，僅採樣 61 顆有效磁軸
-  - ADC1 @ 27 MHz（`ADC_DIV_8`，符合 AT32F405 28 MHz 規格上限）+ `ADC_SAMPLETIME_7_5`（0.74 µs/鍵）
-  - 零除法 Q16 定點磁軸換算與查表式 WS2812 編碼
-  - DWT `CYCCNT` 1 µs 週期計數器即時追蹤每幀掃描耗時與峰值延遲
+### USB 回報與中斷管理
+- **USB 2.0 High-Speed 真實 8000 Hz**：透過 AT32F405 內建 HS PHY（480 Mbps）以 `bInterval = 1`（`125 µs` 微幀）列舉為 **Wooting 60HE+ Classic HID Gamepad (`31E3:1321`)**，支援 1k / 2k / 4k / 8k 切換與 **Tachyon Mode**。
+- **關閉無用 SOF 中斷**：`bsp_usb_init()` 與 `USBD_RESET_EVENT` 皆關閉 `USB_OTG_SOF_INT`，消除 USB HS 每 `125 µs`（8000 次/秒）無意義打斷磁軸掃描熱路徑的 CPU 抖動。
+- **ISR / 主迴圈嚴格解耦**：USB ISR 僅搬運封包至 4-slot SPSC Feature 佇列與硬體 NAK 流控 OUT 緩衝，所有設定寫入與 Flash 批次落盤皆在主迴圈單執行緒執行，徹底杜絕 TOCTOU 與資料競爭。
 
-## 分層架構總覽
+### 磁軸掃描物理瓶頸與按鍵級真管線重疊（實測 `181 µs / ~5,525 Hz`）
+FUN60 Pro（`dev_id = 2304`）受限於單通道 `ADC1 CH2` 搭配 14 欄串聯移位暫存器與 3-bit 列多工器，所有 61 顆感測器必須分時多工採樣。經 Phase 0–4 實機基準與 RAM-Only 正交掃描實測，建立出**零訊號劣化的物理最佳配置**：
+
+| 掃描階段（單幀 61 鍵） | 實測耗時 | 設計與實證依據 |
+| --- | --- | --- |
+| 14 欄供電穩壓（`5.0 µs/欄`） | `~71 µs` | Phase 2 正交掃描證實 `< 5.0 µs` 霍爾元件尚未完成上電穩壓，會導致 DC 偏移暴增與雜訊劣化；空檔同時消化上一欄尾鍵運算 |
+| 47 次列 MUX 切換（`0.5 µs/次`） | `~26 µs` | 單條 `GPIOC->scr` 查表指令切換，實測由 `1.0 µs` 壓至 `0.5 µs` 時全盤 RMS `0.871 LSB` 零劣化、零串擾 |
+| 61 次 ADC 轉換 + 按鍵級並發運算 | `~72 µs` | `ADC1 @ 27 MHz`（`ADC_DIV_8`，守住 28 MHz 規格上限）+ `7.5 cyc` 採樣（`0.74 µs = 160 cycles`）；啟動本鍵 ADC 後**100% 並發消化上一鍵磁軸核心運算**，61 鍵運算（累計 `~13 µs`）完全藏進硬體等待時間內 |
+| 後段鍵位 / 手把 / USB 報表 | **`~1 µs`** | Dirty-Driven 零拷貝報表建構 + 靜止直通快路徑 + 無手把映射 O(1) 跳過 + 曲線 LUT 烘焙 |
+| **整幀總耗時（實測平均）** | **`181 µs` (`~5,525 Hz`)** | 遠低於原生 1000 Hz（1000 µs），搭配 8000 Hz USB（125 µs 微幀）達成次毫秒級觸發 |
+
+> **實測架構經驗（AT32F405 匯流排特性）**：實機基準驗證顯示，將熱路徑函式搬入 SRAM（`.RamFunc`）會因 Cortex-M4F 單一 System Bus 與資料讀寫搶佔匯流排而變慢約 15%；保留於內部 Flash 並透過獨立 **I-Code Bus + 128-bit I-Cache** 搭配 `-O3` 最佳化，反而取得最佳執行速度。
+
+### 對比原廠 `2304_v309` 延遲優勢（反組譯實證）
+對原廠 `2304_v309` 韌體反組譯證實：原廠採用 `ADC_DIV_8` + `ADC_SAMPLETIME_28_5`（每鍵轉換耗時為本韌體 `2.05×`）、逐鍵重推移位暫存器、且強制套用 **8 幀滑動平均（`>> 3`）+ 2 幀 IIR（`>> 1`）**（引入約 4.5 幀固定群延遲）。本韌體以**自適應大位移直通濾波**（按鍵動作直接繞過平滑器，靜止小抖動才平滑）與**按鍵級管線掃描**，實測總觸發延遲較原廠降低約 **`1.0–1.4 ms`**。
+
+## 2. 三層磁軸雙向溫壓補償架構
+
+為確保極淺觸發點（`0.10 mm`）與高靈敏度 Rapid Trigger 在長時間遊戲發熱或冷機啟動下依然零誤觸、零飄移，核心層（`hall.c`）實作三層協同補償：
+
+1. **全盤共模中位數零點追蹤（250 ms 週期）**：收集所有未按壓且位於合理溫漂帶（`±40 LSB`）內之按鍵偏移量，於超過半數鍵靜止時取精確中位數；超越 `±2 LSB` 遲滯後全盤雙向步進 `±1 LSB`（同步平移 `baseline_adc` 與 `bottom_adc` 保持跨度）。
+2. **單鍵局部穩態慢追蹤（4.0 秒確認窗）**：針對鄰近 MCU / LDO 局部發熱軸體，僅當單鍵連續 16 窗（4.0 秒）在 `2..12 LSB` 靜止帶內紋絲不動（抖動 `<= 2 LSB`）時才慢調 1 LSB，手指輕靠微晃絕不誤追。
+3. **晶片溫度（CH16）與 VREFINT（CH17）跨度補償（1 秒週期）**：`bsp_keyscan_read_mcu_sensors()` 暫切 `ADC_DIV_16`（`13.5 MHz` / `239.5 cyc = 17.74 µs`，嚴守官方 `>= 17.1 µs` 規範）並丟棄跨通道首幀啞轉換，換算 `VDDA` 與晶片溫度後計算綜合跨度係數（釹鐵硼 `-0.12%/°C` × `cur_vdda / ref_vdda`，鉗位於 `±8%`），重算前並自動反推保留使用者曾壓底擴展之 `nominal_span`。
+
+## 3. 分層架構總覽
 
 ```text
 +-------------------------------------------------------------------+
-|                   主機設定端：Wootility (WebHID)                   |
+|      主機設定端：Wootility (WebHID / 桌面版 / Background Service)  |
 +-------------------------------------------------------------------+
-                                 | USB 2.0 HS 8000 Hz (5-IF HID)
-+--------------------------------v----------------------------------+
+                         | USB 2.0 HS 8000 Hz (5-IF HID, 31E3:1321)
++------------------------v------------------------------------------+
 |                  協定與應用層（firmware/src/core）                  |
-|  - Wootility 60HE v2 HID 協定與效能遙測 (wootility.c)              |
-|  - 60HE v2 進階按鍵引擎：4 層 Fn / DKS / Rappy Snappy /            |
-|    SOCD (4 模式) / Mod-Tap / Toggle / Consumer (keymap.c)          |
-|  - 零除法 Q16 磁軸、低延遲濾波、Rapid Trigger 與 Analog Curve (hall.c) |
-|  - RGB 燈效、Tachyon 覆寫與 Flash CRC32 持久化 (rgb.c, storage.c)   |
+|  - Wootility V5 ARM 協定、App-Linked、49 軸與遙測 (wootility.c)    |
+|  - 進階按鍵引擎：4 層 Fn / 4 點 DKS / Rappy Snappy /               |
+|    SOCD (4 模式+雙壓底) / Mod-Tap / Toggle / Consumer (keymap.c)  |
+|  - 零除法 Q16 磁軸、反平方線性化、LUT 曲線與三層溫壓補償 (hall.c)   |
+|  - Per-Key RGB 多圖層燈效、Tachyon 與雙頁 CRC32 持久化 (rgb/storage)|
 +-------------------------------------------------------------------+
-                                 | 抽象介面（firmware/include/cfw/*.h）
-+--------------------------------v----------------------------------+
+                         | 抽象介面（firmware/include/cfw/*.h）
++------------------------v------------------------------------------+
 |               硬體抽象與 BSP 層（firmware/src/bsp）                 |
-|  - AT32F405 216 MHz 時脈樹 + DWT 1 µs 週期計數器 + SysTick         |
-|  - USB OTGHS 480 Mbps 8 kHz（Boot/NKRO 自動切換 + IF3 Controls）    |
-|  - ADC1 27 MHz 循序欄推進跳空極速掃描                               |
-|  - SPI2 + DMA1 WS2812 RGB 非阻塞輸出                                |
-|  - EFC 內部 Flash 讀寫與安全紅線保護                                |
+|  - AT32F405 216 MHz 時脈樹 + DWT 1 µs 計數器 + SysTick + UID       |
+|  - USB OTGHS 480 Mbps 8 kHz（5-IF、SPSC 佇列、關閉 SOF 中斷）       |
+|  - ADC1 27 MHz 按鍵級真管線掃描 + CH16/CH17 內建溫壓感測器讀取      |
+|  - SPI2 + DMA1 WS2812 RGB 非阻塞輸出（支援待機熄燈）                |
+|  - EFC 內部 Flash 讀寫、雙頁防掉電與安全紅線邊界保護                |
 +-------------------------------------------------------------------+
 ```
 
-## 模組邊界原則
+## 4. 模組邊界原則
 
-1. **`firmware/src/core/` 不可包含任何 BSP 或暫存器標頭檔**
-   所有演算法、狀態機、封包解析必須能在 Linux x86_64/arm64 主機端直接編譯並通過 `ctest`。
-2. **板級差異集中於 `boards/*.toml`**
-   透過 `uv run fun60pro gen-board` 自動產生建置期標頭 `cfw/board_config.h`，避免原始碼中散落硬編碼常數。
+1. **`firmware/src/core/` 100% 硬體無關**
+   不可 `#include` 任何 MCU 暫存器或 BSP 標頭檔；所有演算法、狀態機與封包解析均於主機端透過 `ctest` 秒級驗證。
+2. **板級參數集中於 `boards/*.toml`**
+   透過 `uv run fun60pro gen-board` 自動產生建置期標頭 `cfw/board_config.h` 與矩陣／鍵位對照表。
 3. **硬體操作全面使用介面注入**
-   例如 `cfw_flash_ops_t` 允許在主機端以記憶體緩衝區測試設定檔讀寫、CRC 檢核與掉電容錯。
+   例如 `cfw_flash_ops_t` 與 `cfw_scan_timing_apply_fn_t`，使持久化、掉電容錯與時序遙測皆可於主機端完整單元測試。
 
-## 開發里程碑規劃
+## 5. 開發與效能里程碑進度
 
-| 階段 | 目標 | 驗證方式 |
+| 階段 | 目標 | 狀態與實機驗證結果 |
 | --- | --- | --- |
-| M0（已完成） | Git 倉庫、CMake/Ninja、uv 工具鏈、CI、核心骨架與文件 | Host CTest + Pytest + CI 全綠 |
-| M1 | AT32F405 最小 Bring-up（時脈、VTOR、USB 列舉、安全映像驗證） | 實機列舉 USB + `verify-image` 通過 |
-| M2 | ADC 磁軸矩陣掃描、校準與 Rapid Trigger 實機鍵盤輸入 | 鍵盤可正常打字與 1kHz/8kHz 回報 |
-| M3 | Wootility 裝置辨識、設定檔讀寫與即時間距監控 | Wootility 成功連線並調整觸發點／RT |
-| M4 | WS2812 RGB 燈效、進階按鍵（DKS/SOCD/Mod-Tap）與 Flash 持久化 | 斷電重插後設定完整保留 |
+| M0 | Git 倉庫、CMake/Ninja、uv 工具鏈、核心骨架與文件 | **已完成**（Host CTest + Pytest + Ruff + clang-format 全綠） |
+| M1 | AT32F405 Bring-up（時脈、VTOR、USB HS 列舉、安全回退） | **已完成**（480 Mbps 5-IF 列舉、Auto-Fallback 與原廠 0 差異還原） |
+| M2 | 磁軸矩陣掃描、反平方線性化、校準與 Rapid Trigger 實機輸入 | **已完成**（靜止 RMS `0.871 LSB`，0 幽靈觸發，精準 0.01 mm 回饋） |
+| M3 | Wootility V5 ARM 完整協定、App-Linked Profiles 與 49 軸庫 | **已完成**（`woot-verify` 46/46 PASS，Wootility 與背景服務實機連動） |
+| M4 | Per-Key RGB 多圖層燈效、待機熄燈、進階按鍵與雙頁 Flash 持久化 | **已完成**（DKS / Rappy / SOCD / Mod-Tap / Toggle / Gamepad 全部落盤保留） |
+| Phase 0–4 | 基準診斷工具、Dirty-Driven、按鍵級管線、SOF 關閉與三層溫壓補償 | **已完成**（實測 **`181 µs / ~5,525 Hz`**，軟體後段 **`1 µs`**，溫壓補償上線） |

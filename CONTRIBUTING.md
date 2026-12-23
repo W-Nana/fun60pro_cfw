@@ -5,11 +5,15 @@
 ## 開發環境要求
 
 - **C / 建置**：`cmake >= 3.25`、`ninja`、`gcc` 或 `clang`、`clang-format`
-- **ARM 韌體建置（選用）**：`arm-none-eabi-gcc`、`dfu-util`
+- **ARM 韌體建置（選用，擇一即可）**：
+  - **推薦**：`clang` + `ld.lld`（搭配 `arm-fun60pro-clang-release` preset，並需 `arm-none-eabi-objcopy` / `llvm-objcopy`）
+  - **傳統 GNU**：`arm-none-eabi-gcc`（搭配 `arm-fun60pro-release` preset）
+  - 最後防線救磚：`dfu-util`（AT32 ROM-DFU 用）
 - **Python 工具鏈**：一律使用 `uv` 建立 `.venv`，切勿直接修改系統或全域 Python 環境
 
 ```bash
 uv sync --dev
+uv run fun60pro check-env
 ```
 
 ## 程式碼風格與品質檢查
@@ -17,24 +21,32 @@ uv sync --dev
 送出變更前請確認以下檢查全數通過：
 
 ```bash
-# 1. C 單元測試
+# 1. 主機端 C11 單元測試
 cmake --preset host-debug
 cmake --build --preset host-debug
 ctest --preset host-debug --output-on-failure
 
-# 2. C 格式檢查（若本機已安裝 clang-format）
-clang-format --dry-run --Werror firmware/include/cfw/*.h firmware/src/core/*.c firmware/tests/*.c firmware/tests/*.h
+# 2. C 程式碼格式檢查
+clang-format --dry-run --Werror \
+  firmware/include/cfw/*.h firmware/src/core/*.c \
+  firmware/src/main.c firmware/src/bsp/*.c firmware/src/bsp/bsp.h \
+  firmware/tests/*.c firmware/tests/*.h
 
 # 3. Python 測試與 Lint
 uv run ruff check
 uv run pytest
+
+# 4. 若修改了韌體或 BSP：驗證 ARM 交叉編譯（無 64-bit 軟除法與警告）與 App Slot 安全檢查
+cmake --build --preset arm-fun60pro-clang-release
+uv run fun60pro verify-image build/arm-fun60pro-clang-release/firmware/fun60pro_cfw_fun60pro.bin
 ```
 
 ## 語言與文件規範
 
 - 程式碼符號（函式名稱、變數、巨集）使用英文。
-- 註解、文件（`README.md`、`docs/`）與 Git Commit 訊息一律使用**繁體中文（台灣用語）**。
-- Commit 建議採用清楚的動作前綴，例如：`feat: 實作 Wootility 版本查詢指令`、`fix: 修正 Rapid Trigger 釋放遲滯邊界`、`docs: 補充 AT32F405 時脈樹說明`。
+- 註解、文件（`README.md`、`AGENTS.md`、`docs/`）與 Git Commit 訊息一律使用**繁體中文（台灣用語）**。
+- Commit 採用 Conventional Commits 前綴，例如：`feat: 實作磁軸雙向溫壓補償`、`fix: 修正自訂類比曲線尾點覆寫`、`docs: 更新實機基準與協定文件`。
+- 詳見 [`AGENTS.md`](AGENTS.md) 中的硬體安全紅線與提交紀律。
 
 ## 授權合規提醒
 
