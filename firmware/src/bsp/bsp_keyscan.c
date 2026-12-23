@@ -82,13 +82,17 @@ static inline uint16_t sample_adc1_ch2_fast(uint32_t ctrl2_swtrg) {
     return (uint16_t)(ADC1->odt & 0x0FFFU);
 }
 
-static inline uint16_t sample_adc1_slow(uint32_t ctrl2_swtrg) {
+static inline bool sample_adc1_slow(uint32_t ctrl2_swtrg, uint16_t *out_raw) {
     ADC1->ctrl2 = ctrl2_swtrg;
     uint32_t timeout = 16384UL;
     while ((ADC1->sts & ADC_CCE_FLAG) == 0UL && timeout > 0UL) {
         timeout--;
     }
-    return (uint16_t)(ADC1->odt & 0x0FFFU);
+    uint16_t raw = (uint16_t)(ADC1->odt & 0x0FFFU);
+    if (out_raw != NULL) {
+        *out_raw = raw;
+    }
+    return timeout > 0UL;
 }
 
 void bsp_keyscan_init(void) {
@@ -449,21 +453,23 @@ bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv
     (void)ADC1->odt;
     adc_clock_div_set(ADC_DIV_16);
 
+    uint16_t vref_raw = 0U;
+    uint16_t temp_raw = 0U;
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_17, 1U, ADC_SAMPLETIME_239_5);
-    (void)sample_adc1_slow(ctrl2_swtrg);
-    uint16_t vref_raw = sample_adc1_slow(ctrl2_swtrg);
+    (void)sample_adc1_slow(ctrl2_swtrg, NULL);
+    bool vref_ok = sample_adc1_slow(ctrl2_swtrg, &vref_raw);
 
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_16, 1U, ADC_SAMPLETIME_239_5);
-    (void)sample_adc1_slow(ctrl2_swtrg);
-    uint16_t temp_raw = sample_adc1_slow(ctrl2_swtrg);
+    (void)sample_adc1_slow(ctrl2_swtrg, NULL);
+    bool temp_ok = sample_adc1_slow(ctrl2_swtrg, &temp_raw);
 
-    /* 2. 立即切回 ADC_DIV_8 (27 MHz)、磁軸通道 CH2 與原採樣週期，並丟棄 1 次啞轉換清空電容 */
+    /* 2. 無論成功或超時皆立即切回 ADC_DIV_8 (27 MHz)、磁軸通道 CH2 與原採樣週期，並清電容 */
     adc_clock_div_set(ADC_DIV_8);
     uint8_t st_idx = (g_scan_diag.adc_sampletime <= 2U) ? g_scan_diag.adc_sampletime : 1U;
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_st_map[st_idx]);
     (void)sample_adc1_ch2_fast(ctrl2_swtrg);
 
-    if (vref_raw < 800U || vref_raw > 2500U) {
+    if (!vref_ok || !temp_ok || vref_raw < 800U || vref_raw > 2500U) {
         return false;
     }
     /* Artery AT32F405 官方換算公式：VDDA(mV) = 1200 * 4095 / vref_raw */
@@ -480,10 +486,9 @@ bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv
     uint32_t prod = (uint32_t)temp_raw * vdda_mv;
     uint32_t v_temp_uv = (prod / 4095UL) * 1000UL + ((prod % 4095UL) * 1000UL + 2047UL) / 4095UL;
     int32_t temp_x10 = 250 + (((int32_t)v_temp_uv - 490000) / 169);
-    if (temp_x10 < -400) {
-        temp_x10 = -400;
-    } else if (temp_x10 > 1250) {
-        temp_x10 = 1250;
+    /* 超出晶片物理工作溫度區間（-40..+125°C）視為異常樣本直接捨棄，避免污染溫補 EMA */
+    if (temp_x10 < -400 || temp_x10 > 1250) {
+        return false;
     }
     *out_temp_c_x10 = (int16_t)temp_x10;
     *out_vdda_mv = (uint16_t)vdda_mv;

@@ -409,7 +409,8 @@ static void test_hall_round1_review_regressions(void) {
     CFW_ASSERT_EQ_INT(-1, step);
     CFW_ASSERT_EQ_UINT(2199U, cals[0].baseline_adc);
 
-    /* 3. 短行程 + 大 span (full=320, top=5, span=2200) 的 rest_zero_delta 與慢路徑 100% 零誤差 */
+    /* 3. 短行程 + 大 span (full=320, top=5, span=2200) 的 rest_zero_delta 與慢路徑 100% 零誤差
+     *    以 rest_zero_delta=0 副本強制走慢路徑驗證，並覆蓋 press_decreases=true/false */
     cfw_hall_calibration_t short_cal;
     cfw_hall_key_state_t short_st;
     cfw_hall_config_t short_cfg;
@@ -423,16 +424,45 @@ static void test_hall_round1_review_regressions(void) {
     cfw_hall_cal_seed_baseline(&short_cal, 3000U, 2200U, 320U);
     (void)cfw_hall_process_sample_fast(&short_st, &short_cal, 3000U, &short_cfg, NULL, NULL, 2200U,
                                        16U, 0U);
-    /* rest_zero_delta 處應為 0，+1 LSB 時驗證無誤吃行程 */
     uint16_t edge_adc = (uint16_t)(short_cal.baseline_adc - short_cal.rest_zero_delta);
-    (void)cfw_hall_process_sample_fast(&short_st, &short_cal, edge_adc, &short_cfg, NULL, NULL,
-                                       2200U, 16U, 0U);
-    CFW_ASSERT_EQ_UINT(0U, short_st.travel_cmm);
+    cfw_hall_calibration_t slow_cal = short_cal;
+    cfw_hall_key_state_t slow_st;
+    cfw_hall_state_init(&slow_st);
+    slow_cal.rest_zero_delta = 0U; /* 繞過快速直通，驗證慢路徑本身於 edge_adc 亦嚴格輸出 0 */
+    (void)cfw_hall_process_sample_fast(&slow_st, &slow_cal, edge_adc, &short_cfg, NULL, NULL, 2200U,
+                                       16U, 0U);
+    CFW_ASSERT_EQ_UINT(0U, slow_st.travel_cmm);
+    /* edge_adc - 1 處快慢路徑輸出必須完全一致 */
+    cfw_hall_state_init(&short_st);
+    cfw_hall_state_init(&slow_st);
+    (void)cfw_hall_process_sample_fast(&short_st, &short_cal, (uint16_t)(edge_adc - 1U), &short_cfg,
+                                       NULL, NULL, 2200U, 16U, 0U);
+    (void)cfw_hall_process_sample_fast(&slow_st, &slow_cal, (uint16_t)(edge_adc - 1U), &short_cfg,
+                                       NULL, NULL, 2200U, 16U, 0U);
+    CFW_ASSERT_EQ_UINT(slow_st.travel_cmm, short_st.travel_cmm);
 
-    /* 4. 短行程 (320 cmm) 曲線歸一化平滑無斷崖 + 混軸共用 400-space LUT + curves[0] 自訂生效 */
+    /* press_decreases = false 同樣以慢路徑驗證零誤差 */
+    cfw_hall_calibration_t inc_cal;
+    cfw_hall_key_state_t inc_st;
+    cfw_hall_cal_init(&inc_cal, false);
+    cfw_hall_state_init(&inc_st);
+    cfw_hall_cal_seed_baseline(&inc_cal, 1000U, 2200U, 320U);
+    (void)cfw_hall_process_sample_fast(&inc_st, &inc_cal, 1000U, &short_cfg, NULL, NULL, 2200U, 16U,
+                                       0U);
+    uint16_t inc_edge = (uint16_t)(inc_cal.baseline_adc + inc_cal.rest_zero_delta);
+    cfw_hall_calibration_t inc_slow_cal = inc_cal;
+    cfw_hall_key_state_t inc_slow_st;
+    cfw_hall_state_init(&inc_slow_st);
+    inc_slow_cal.rest_zero_delta = 0U;
+    (void)cfw_hall_process_sample_fast(&inc_slow_st, &inc_slow_cal, inc_edge, &short_cfg, NULL,
+                                       NULL, 2200U, 16U, 0U);
+    CFW_ASSERT_EQ_UINT(0U, inc_slow_st.travel_cmm);
+
+    /* 4. 短行程 (320 cmm) 曲線歸一化平滑無斷崖 + 混軸共用 400-space LUT + curves[0] 自訂生效
+     *    + 限幅曲線（尾點非 255）滿行程不暴跳 255 + curves=NULL 安全防禦 */
     cfw_analog_curve_t curves[CFW_MAX_ANALOG_CURVES];
     cfw_hall_curves_load_defaults(curves);
-    /* 修改 curves[0] 成加速斜坡（中點 200 cmm -> 220/255） */
+    /* 修改 curves[0] 成加速斜坡（中點 200 cmm -> 230/255） */
     curves[0].points[1].x_cmm = 100U;
     curves[0].points[1].y_u8 = 180U;
     curves[0].points[2].x_cmm = 200U;
@@ -445,15 +475,53 @@ static void test_hall_round1_review_regressions(void) {
     uint8_t y319 = cfw_hall_eval_curve(&curves[CFW_CURVE_AGGRESSIVE], 319U, 320U);
     CFW_ASSERT_TRUE(y319 >= 250U);
 
+    /* 限幅自訂曲線（尾點 y=180）：滿行程 eval_curve / bake_lut / process_sample_fast 皆嚴格回 180 */
+    cfw_analog_curve_t cap_curve = curves[CFW_CURVE_CUSTOM];
+    cap_curve.points[1] = (cfw_analog_curve_point_t){150U, 90U, 0U};
+    cap_curve.points[2] = (cfw_analog_curve_point_t){300U, 150U, 0U};
+    cap_curve.points[3] = (cfw_analog_curve_point_t){400U, 180U, 0U};
+    cfw_analog_curve_lut_t cap_lut;
+    cfw_hall_curve_bake_lut(&cap_curve, CFW_HALL_FULL_TRAVEL_CMM, &cap_lut);
+    CFW_ASSERT_EQ_UINT(180U, cfw_hall_eval_curve(&cap_curve, 400U, 400U));
+    CFW_ASSERT_EQ_UINT(180U, cfw_hall_eval_curve(&cap_curve, 320U, 320U));
+    CFW_ASSERT_EQ_UINT(180U, cap_lut.y[CFW_ANALOG_CURVE_LUT_SIZE - 1U]);
+    cfw_hall_state_init(&short_st);
+    short_cfg.curve_id = (uint8_t)CFW_CURVE_CUSTOM;
+    short_cfg.top_deadzone_cmm = 0U;
+    short_cfg.bottom_deadzone_cmm = 0U;
+    (void)cfw_hall_process_sample_fast(&short_st, &short_cal, 800U, &short_cfg, &cap_curve,
+                                       &cap_lut, 2200U, 16U, 0U);
+    CFW_ASSERT_EQ_UINT(180U, short_st.analog_u8);
+
     /* 確認 curve_id=0 (LINEAR 槽位) 被自訂後，fast path 確實套用自訂 LUT 而非寫死線性 */
     cfw_hall_state_init(&short_st);
     short_cfg.curve_id = (uint8_t)CFW_CURVE_LINEAR;
-    short_cfg.top_deadzone_cmm = 0U;
-    short_cfg.bottom_deadzone_cmm = 0U;
     /* 壓到約半行程 -> 應依自訂曲線輸出遠高於線性 128 的值 */
     (void)cfw_hall_process_sample_fast(&short_st, &short_cal, 2200U, &short_cfg, &curves[0], &lut0,
                                        2200U, 16U, 0U);
     CFW_ASSERT_TRUE(short_st.analog_u8 >= 200U);
+
+    /* 驗證 cfw_hall_process_key_stream 傳入 curves=NULL 且 curve_id>0 時安全降級不崩潰 */
+    bool null_pressed[1] = {false};
+    uint16_t null_travel[1] = {0U};
+    uint8_t null_analog[1] = {0U};
+    short_cfg.curve_id = (uint8_t)CFW_CURVE_AGGRESSIVE;
+    cfw_hall_stream_ctx_t null_sctx = {
+        .states = &short_st,
+        .cals = &short_cal,
+        .cfgs = &short_cfg,
+        .curves = NULL,
+        .curve_luts = NULL,
+        .pressed_arr = null_pressed,
+        .travel_arr = null_travel,
+        .analog_arr = null_analog,
+        .assumed_span = 2200U,
+        .noise_band = 16U,
+        .filter_shift = 0U,
+        .key_count = 1U,
+    };
+    cfw_hall_process_key_stream(&null_sctx, 0U, 800U);
+    CFW_ASSERT_EQ_UINT(255U, null_analog[0]);
 }
 
 int main(void) {

@@ -72,10 +72,10 @@ CFW_RAMFUNC uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_
     if (full_travel_cmm == 0U || travel_cmm == 0U) {
         return 0U;
     }
-    if (travel_cmm >= full_travel_cmm) {
-        return 255U;
-    }
     if (curve == NULL) {
+        if (travel_cmm >= full_travel_cmm) {
+            return 255U;
+        }
         if (full_travel_cmm == 400U) {
             uint32_t fast = ((uint32_t)travel_cmm * CFW_INV_400_TO_255_Q16) >> 16;
             return (fast > 255U) ? 255U : (uint8_t)fast;
@@ -85,13 +85,18 @@ CFW_RAMFUNC uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_
     }
 
     const cfw_analog_curve_point_t *pts = curve->points;
-    /* 將任意軸體行程歸一化至 0..400 cmm 標準曲線座標空間，避免短行程軸體尾端斷崖失真 */
-    uint16_t eval_x = travel_cmm;
-    if (full_travel_cmm != CFW_HALL_FULL_TRAVEL_CMM) {
-        uint32_t scaled =
-            ((uint32_t)travel_cmm * CFW_HALL_FULL_TRAVEL_CMM + (uint32_t)(full_travel_cmm >> 1)) /
-            (uint32_t)full_travel_cmm;
-        eval_x = (scaled > CFW_HALL_FULL_TRAVEL_CMM) ? CFW_HALL_FULL_TRAVEL_CMM : (uint16_t)scaled;
+    /* 將任意軸體行程歸一化至 0..400 cmm 標準曲線座標空間，避免短行程軸體尾端斷崖失真；
+     * 滿行程亦尊重自訂曲線尾點（不硬塞 255），支援限幅自訂曲線 */
+    uint16_t eval_x = CFW_HALL_FULL_TRAVEL_CMM;
+    if (travel_cmm < full_travel_cmm) {
+        eval_x = travel_cmm;
+        if (full_travel_cmm != CFW_HALL_FULL_TRAVEL_CMM) {
+            uint32_t scaled = ((uint32_t)travel_cmm * CFW_HALL_FULL_TRAVEL_CMM +
+                               (uint32_t)(full_travel_cmm >> 1)) /
+                              (uint32_t)full_travel_cmm;
+            eval_x =
+                (scaled > CFW_HALL_FULL_TRAVEL_CMM) ? CFW_HALL_FULL_TRAVEL_CMM : (uint16_t)scaled;
+        }
     }
     if (eval_x <= pts[0].x_cmm) {
         return pts[0].y_u8;
@@ -679,18 +684,20 @@ CFW_RAMFUNC bool cfw_hall_process_sample_fast(cfw_hall_key_state_t *state,
     uint8_t analog_u8 = 0U;
     if (effective == 0U) {
         analog_u8 = 0U;
-    } else if (effective >= cfg->full_travel_cmm) {
-        analog_u8 = 255U;
     } else if (curve == NULL) {
-        uint32_t norm400 = (uint32_t)effective;
-        if (cfg->full_travel_cmm != 400U && cal->inv_full_400_q16 != 0U) {
-            norm400 = ((uint32_t)effective * cal->inv_full_400_q16 + 32768U) >> 16;
-            if (norm400 > 400U) {
-                norm400 = 400U;
+        if (effective >= cfg->full_travel_cmm) {
+            analog_u8 = 255U;
+        } else {
+            uint32_t norm400 = (uint32_t)effective;
+            if (cfg->full_travel_cmm != 400U && cal->inv_full_400_q16 != 0U) {
+                norm400 = ((uint32_t)effective * cal->inv_full_400_q16 + 32768U) >> 16;
+                if (norm400 > 400U) {
+                    norm400 = 400U;
+                }
             }
+            uint32_t fast = (norm400 * CFW_INV_400_TO_255_Q16) >> 16;
+            analog_u8 = (fast > 255U) ? 255U : (uint8_t)fast;
         }
-        uint32_t fast = (norm400 * CFW_INV_400_TO_255_Q16) >> 16;
-        analog_u8 = (fast > 255U) ? 255U : (uint8_t)fast;
     } else if (curve_lut != NULL && curve_lut->valid) {
         analog_u8 = cfw_hall_eval_curve_lut(curve_lut, effective, cfg->full_travel_cmm,
                                             cal->inv_full_400_q16);
@@ -775,7 +782,9 @@ CFW_RAMFUNC void cfw_hall_process_column_batch(cfw_hall_col_batch_t *batch) {
             }
             /* 已離開靜止帶：用已濾波樣本走完整計算（filter_shift=0 避免重複濾波） */
             const cfw_analog_curve_t *curve =
-                (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &batch->curves[hcfg->curve_id] : NULL;
+                (batch->curves != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
+                    ? &batch->curves[hcfg->curve_id]
+                    : NULL;
             const cfw_analog_curve_lut_t *lut =
                 (batch->curve_luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
                     ? &batch->curve_luts[hcfg->curve_id]
@@ -799,7 +808,9 @@ CFW_RAMFUNC void cfw_hall_process_column_batch(cfw_hall_col_batch_t *batch) {
         }
 
         const cfw_analog_curve_t *curve =
-            (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &batch->curves[hcfg->curve_id] : NULL;
+            (batch->curves != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
+                ? &batch->curves[hcfg->curve_id]
+                : NULL;
         const cfw_analog_curve_lut_t *lut =
             (batch->curve_luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
                 ? &batch->curve_luts[hcfg->curve_id]
@@ -875,7 +886,9 @@ CFW_RAMFUNC void cfw_hall_process_key_stream(cfw_hall_stream_ctx_t *sctx, uint8_
             return;
         }
         const cfw_analog_curve_t *curve =
-            (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &sctx->curves[hcfg->curve_id] : NULL;
+            (sctx->curves != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
+                ? &sctx->curves[hcfg->curve_id]
+                : NULL;
         const cfw_analog_curve_lut_t *lut =
             (sctx->curve_luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
                 ? &sctx->curve_luts[hcfg->curve_id]
@@ -899,7 +912,9 @@ CFW_RAMFUNC void cfw_hall_process_key_stream(cfw_hall_stream_ctx_t *sctx, uint8_
     }
 
     const cfw_analog_curve_t *curve =
-        (hcfg->curve_id < CFW_MAX_ANALOG_CURVES) ? &sctx->curves[hcfg->curve_id] : NULL;
+        (sctx->curves != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
+            ? &sctx->curves[hcfg->curve_id]
+            : NULL;
     const cfw_analog_curve_lut_t *lut =
         (sctx->curve_luts != NULL && hcfg->curve_id < CFW_MAX_ANALOG_CURVES)
             ? &sctx->curve_luts[hcfg->curve_id]
