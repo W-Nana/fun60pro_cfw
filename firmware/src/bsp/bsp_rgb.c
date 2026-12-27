@@ -7,7 +7,10 @@
 
 #include <string.h>
 
-static uint8_t g_dma_tx_buf[CFW_WS2812_FRAME_BYTES];
+#define BSP_WS2812_RESET_TAIL_BYTES 4U
+#define BSP_WS2812_DMA_BYTES (CFW_WS2812_FRAME_BYTES + BSP_WS2812_RESET_TAIL_BYTES)
+
+static uint8_t g_dma_tx_buf[BSP_WS2812_DMA_BYTES];
 static volatile bool g_dma_busy = false;
 
 void DMA1_Channel1_IRQHandler(void) {
@@ -60,15 +63,17 @@ void bsp_rgb_init(void) {
     spi_cfg.cs_mode_selection = SPI_CS_SOFTWARE_MODE;
     spi_init(SPI2, &spi_cfg);
     spi_half_duplex_direction_set(SPI2, SPI_HALF_DUPLEX_DIRECTION_TX);
+    spi_hardware_cs_output_enable(SPI2, TRUE);
     spi_i2s_dma_transmitter_enable(SPI2, TRUE);
     spi_enable(SPI2, TRUE);
 
-    memset(g_dma_tx_buf, CFW_WS2812_BIT0, sizeof(g_dma_tx_buf));
+    memset(g_dma_tx_buf, CFW_WS2812_BIT0, CFW_WS2812_FRAME_BYTES);
+    memset(&g_dma_tx_buf[CFW_WS2812_FRAME_BYTES], 0x00U, BSP_WS2812_RESET_TAIL_BYTES);
 
     /* DMA1 CH1 + DMAMUX -> SPI2_TX */
     dma_reset(DMA1_CHANNEL1);
     dma_default_para_init(&dma_cfg);
-    dma_cfg.buffer_size = CFW_WS2812_FRAME_BYTES;
+    dma_cfg.buffer_size = BSP_WS2812_DMA_BYTES;
     dma_cfg.direction = DMA_DIR_MEMORY_TO_PERIPHERAL;
     dma_cfg.memory_base_addr = (uint32_t)g_dma_tx_buf;
     dma_cfg.memory_data_width = DMA_MEMORY_DATA_WIDTH_BYTE;
@@ -95,8 +100,10 @@ void bsp_rgb_send_frame(const uint8_t spi_buf[CFW_WS2812_FRAME_BYTES]) {
         return;
     }
     memcpy(g_dma_tx_buf, spi_buf, CFW_WS2812_FRAME_BYTES);
+    memset(&g_dma_tx_buf[CFW_WS2812_FRAME_BYTES], 0x00U, BSP_WS2812_RESET_TAIL_BYTES);
     g_dma_busy = true;
     dma_channel_enable(DMA1_CHANNEL1, FALSE);
-    dma_data_number_set(DMA1_CHANNEL1, CFW_WS2812_FRAME_BYTES);
+    dma_flag_clear(DMA1_FDT1_FLAG);
+    dma_data_number_set(DMA1_CHANNEL1, BSP_WS2812_DMA_BYTES);
     dma_channel_enable(DMA1_CHANNEL1, TRUE);
 }

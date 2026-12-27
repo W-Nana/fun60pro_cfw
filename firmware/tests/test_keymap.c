@@ -486,6 +486,32 @@ static void test_keymap_review_regressions(void) {
     cfw_keymap_build_reports_ex(&rt, &dks_prof, pressed, travel, 3015U, boot, nkro);
     cfw_keymap_build_reports_ex(&rt, &dks_prof, pressed, travel, 3020U, boot, nkro);
     CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x1AU));
+
+    /* Fn+1 切換 Profile 時若先放開 Fn 再放開 1，不得漏送底層 '1' (0x1E) 鍵碼 */
+    cfw_keymap_profile_t hk_prof;
+    cfw_keymap_profile_load_default(&hk_prof);
+    hk_prof.keys[1].base_keycode = 0x1EU;
+    hk_prof.keys[1].fn_keycode = CFW_KEYCODE_PROFILE_0;
+    hk_prof.keys[60].base_keycode = CFW_KEYCODE_FN1_HOLD;
+    memset(pressed, 0, sizeof(pressed));
+    cfw_keymap_runtime_init(&rt);
+    pressed[60] = true;
+    cfw_keymap_build_reports_ex(&rt, &hk_prof, pressed, NULL, 4000U, boot, nkro);
+    pressed[1] = true;
+    cfw_keymap_build_reports_ex(&rt, &hk_prof, pressed, NULL, 4005U, boot, nkro);
+    CFW_ASSERT_EQ_INT(0, rt.profile_select_event);
+    CFW_ASSERT_TRUE(!nkro_has_key(nkro, 0x1EU));
+    cfw_keymap_runtime_on_profile_change(&rt);
+    /* 先放開 Fn，仍按住 1 -> 不得漏出 '1' */
+    pressed[60] = false;
+    cfw_keymap_build_reports_ex(&rt, &hk_prof, pressed, NULL, 4010U, boot, nkro);
+    CFW_ASSERT_TRUE(!nkro_has_key(nkro, 0x1EU));
+    /* 放開 1 再重新按下 1 -> 恢復正常輸出 '1' */
+    pressed[1] = false;
+    cfw_keymap_build_reports_ex(&rt, &hk_prof, pressed, NULL, 4015U, boot, nkro);
+    pressed[1] = true;
+    cfw_keymap_build_reports_ex(&rt, &hk_prof, pressed, NULL, 4020U, boot, nkro);
+    CFW_ASSERT_TRUE(nkro_has_key(nkro, 0x1EU));
 }
 
 int main(void) {

@@ -289,6 +289,22 @@ static void process_dks_key(cfw_keymap_runtime_t *rt, uint32_t key_idx, const cf
     }
 }
 
+static int find_key_by_base_hid(const cfw_keymap_profile_t *profile, uint8_t hid) {
+    for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
+        if (profile->keys[i].base_keycode == hid) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static void set_fn_by_base_hid(cfw_keymap_profile_t *profile, uint8_t hid, uint8_t fn_kc) {
+    int idx = find_key_by_base_hid(profile, hid);
+    if (idx >= 0) {
+        profile->keys[idx].fn_keycode = fn_kc;
+    }
+}
+
 void cfw_keymap_profile_load_default(cfw_keymap_profile_t *profile) {
     if (profile == NULL) {
         return;
@@ -315,30 +331,35 @@ void cfw_keymap_profile_load_default(cfw_keymap_profile_t *profile) {
         profile->dks_slots[s].tap_duration_ms = 20U;
     }
 
-    /* 60% 預設 Fn1 層：Esc->`、1..= -> F1..F12、Backspace->Delete、WASD->方向鍵、多媒體與快捷控制 */
-    if (CFW_MATRIX_KEY_COUNT >= 14U) {
-        profile->keys[0].fn_keycode = 0x35U; /* Grave/Tilde */
-        for (uint32_t n = 1U; n <= 12U; ++n) {
-            profile->keys[n].fn_keycode = (uint8_t)(0x3AU + (n - 1U)); /* F1..F12 */
+    /* 通用預設 Fn1 層（依實體 HID 鍵碼自動定位，60%/68%/75% M1 V5 TMR 皆精準對應） */
+    set_fn_by_base_hid(profile, 0x29U, 0x35U); /* Esc -> Grave/Tilde */
+    if (find_key_by_base_hid(profile, 0x3AU) < 0) {
+        /* 60% 無實體 F 列時將 1..= 映射為 F1..F12 */
+        static const uint8_t k_num_row[12] = {0x1EU, 0x1FU, 0x20U, 0x21U, 0x22U, 0x23U,
+                                              0x24U, 0x25U, 0x26U, 0x27U, 0x2DU, 0x2EU};
+        for (uint32_t n = 0U; n < 12U; ++n) {
+            set_fn_by_base_hid(profile, k_num_row[n], (uint8_t)(0x3AU + n));
         }
-        profile->keys[13].fn_keycode = 0x4CU; /* Delete */
+    } else {
+        /* 75%/TKL 具備實體 F 列時，Fn+1..4 直切 4 組板載 Profile */
+        set_fn_by_base_hid(profile, 0x1EU, CFW_KEYCODE_PROFILE_0);
+        set_fn_by_base_hid(profile, 0x1FU, CFW_KEYCODE_PROFILE_1);
+        set_fn_by_base_hid(profile, 0x20U, CFW_KEYCODE_PROFILE_2);
+        set_fn_by_base_hid(profile, 0x21U, CFW_KEYCODE_PROFILE_3);
     }
-    if (CFW_MATRIX_KEY_COUNT >= 31U) {
-        profile->keys[16].fn_keycode = 0x52U; /* W -> Up */
-        profile->keys[29].fn_keycode = 0x50U; /* A -> Left */
-        profile->keys[30].fn_keycode = 0x51U; /* S -> Down */
-        profile->keys[31].fn_keycode = 0x4FU; /* D -> Right */
-    }
-    if (CFW_MATRIX_KEY_COUNT >= 50U) {
-        profile->keys[22].fn_keycode = CFW_KEYCODE_MEDIA_PREV;       /* I -> 上一首 */
-        profile->keys[23].fn_keycode = CFW_KEYCODE_MEDIA_PLAY_PAUSE; /* O -> 播放/暫停 */
-        profile->keys[24].fn_keycode = CFW_KEYCODE_MEDIA_NEXT;       /* P -> 下一首 */
-        profile->keys[35].fn_keycode = CFW_KEYCODE_MEDIA_MUTE;       /* J -> 靜音 */
-        profile->keys[36].fn_keycode = CFW_KEYCODE_MEDIA_VOL_DOWN;   /* K -> 音量減 */
-        profile->keys[37].fn_keycode = CFW_KEYCODE_MEDIA_VOL_UP;     /* L -> 音量加 */
-        profile->keys[19].fn_keycode = CFW_KEYCODE_TACHYON_TOGGLE;   /* T -> 切換 Tachyon Mode */
-        profile->keys[27].fn_keycode = CFW_KEYCODE_PROFILE_NEXT;     /* \ -> 切換下一組 Profile */
-    }
+    set_fn_by_base_hid(profile, 0x2AU, 0x4CU); /* Backspace -> Delete */
+    set_fn_by_base_hid(profile, 0x1AU, 0x52U); /* W -> Up */
+    set_fn_by_base_hid(profile, 0x04U, 0x50U); /* A -> Left */
+    set_fn_by_base_hid(profile, 0x16U, 0x51U); /* S -> Down */
+    set_fn_by_base_hid(profile, 0x07U, 0x4FU); /* D -> Right */
+    set_fn_by_base_hid(profile, 0x0CU, CFW_KEYCODE_MEDIA_PREV);       /* I -> 上一首 */
+    set_fn_by_base_hid(profile, 0x12U, CFW_KEYCODE_MEDIA_PLAY_PAUSE); /* O -> 播放/暫停 */
+    set_fn_by_base_hid(profile, 0x13U, CFW_KEYCODE_MEDIA_NEXT);       /* P -> 下一首 */
+    set_fn_by_base_hid(profile, 0x0DU, CFW_KEYCODE_MEDIA_MUTE);       /* J -> 靜音 */
+    set_fn_by_base_hid(profile, 0x0EU, CFW_KEYCODE_MEDIA_VOL_DOWN);   /* K -> 音量減 */
+    set_fn_by_base_hid(profile, 0x0FU, CFW_KEYCODE_MEDIA_VOL_UP);     /* L -> 音量加 */
+    set_fn_by_base_hid(profile, 0x17U, CFW_KEYCODE_TACHYON_TOGGLE);   /* T -> 切換 Tachyon Mode */
+    set_fn_by_base_hid(profile, 0x31U, CFW_KEYCODE_PROFILE_NEXT);     /* \ -> 切換下一組 Profile */
 }
 
 void cfw_keymap_runtime_init(cfw_keymap_runtime_t *rt) {
@@ -474,6 +495,9 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
     for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
         bool curr = raw_pressed[i];
         bool prev = rt->prev_raw[i];
+        if (!curr) {
+            rt->hotkey_consumed[i] = false;
+        }
         const cfw_key_binding_t *bind = &profile->keys[i];
         bool toggle_on_layer = (bind->mode == CFW_KEY_MODE_TOGGLE && bind->akc_layer == cur_layer);
 
@@ -733,7 +757,7 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
             continue;
         }
 
-        if (!effective[i]) {
+        if (!effective[i] || rt->hotkey_consumed[i]) {
             continue;
         }
 
@@ -745,26 +769,32 @@ void cfw_keymap_build_reports_ex(cfw_keymap_runtime_t *rt, const cfw_keymap_prof
         if (rising) {
             if (kc == CFW_KEYCODE_PROFILE_NEXT) {
                 rt->profile_next_event = true;
+                rt->hotkey_consumed[i] = true;
                 continue;
             }
             if (kc == CFW_KEYCODE_MODE_TOGGLE) {
                 rt->mode_toggle_event = true;
+                rt->hotkey_consumed[i] = true;
                 continue;
             }
             if (kc == CFW_KEYCODE_TACHYON_TOGGLE) {
                 rt->tachyon_toggle_event = true;
+                rt->hotkey_consumed[i] = true;
                 continue;
             }
             if (kc >= CFW_KEYCODE_PROFILE_0 && kc <= CFW_KEYCODE_PROFILE_3) {
                 rt->profile_select_event = (int8_t)(kc - CFW_KEYCODE_PROFILE_0);
+                rt->hotkey_consumed[i] = true;
                 continue;
             }
             if (kc == CFW_KEYCODE_BRIGHTNESS_UP) {
                 rt->brightness_delta_event = 1;
+                rt->hotkey_consumed[i] = true;
                 continue;
             }
             if (kc == CFW_KEYCODE_BRIGHTNESS_DOWN) {
                 rt->brightness_delta_event = -1;
+                rt->hotkey_consumed[i] = true;
                 continue;
             }
         }

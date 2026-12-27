@@ -42,6 +42,9 @@ const cfw_flash_ops_t *bsp_flash_ops(void);
 typedef void (*bsp_col_ready_cb_t)(uint8_t col, void *ctx);
 typedef void (*bsp_key_ready_cb_t)(uint8_t key_idx, uint16_t raw_adc, void *ctx);
 void bsp_keyscan_init(void);
+void bsp_encoder_init(void);
+int8_t bsp_encoder_poll(void);
+bool bsp_encoder_poll_button(uint32_t now_ms);
 void bsp_keyscan_scan(uint16_t out_raw[CFW_MATRIX_SITES]);
 void bsp_keyscan_scan_pipelined(uint16_t out_raw[CFW_MATRIX_SITES], bsp_col_ready_cb_t on_col_ready,
                                 void *ctx);
@@ -58,8 +61,9 @@ void bsp_rgb_init(void);
 bool bsp_rgb_is_busy(void);
 void bsp_rgb_send_frame(const uint8_t spi_buf[CFW_WS2812_FRAME_BYTES]);
 
-/* USB OTGHS（Wooting 60HE+ 5 介面 8000 Hz 複合裝置，含標準 HID 手把）初始化與報表傳送 */
+/* USB OTGHS（Wooting 5 介面 8000 Hz 複合裝置，支援動態 Gamepad/NoGamepad PID 切換） */
 void bsp_usb_init(cfw_woot_ctx_t *woot_ctx);
+void bsp_usb_soft_reconnect(void);
 bool bsp_usb_is_configured(void);
 bool bsp_usb_is_suspended(void);
 bool bsp_usb_is_boot_protocol(void);

@@ -1,5 +1,7 @@
 #include "cfw/storage.h"
 
+#include "cfw/board_tables.h"
+
 #include <string.h>
 
 /* 編譯期硬體紅線斷言：持久化設定檔絕不可侵入 0x08032000 出廠磁軸校準保護區 */
@@ -82,17 +84,30 @@ void cfw_user_profile_load_defaults(cfw_user_profile_t *prof, uint32_t profile_i
     };
     memcpy(prof->meta_pb, meta_def, sizeof(meta_def));
     prof->meta_len = (uint8_t)sizeof(meta_def);
-    /* Profile 2（index 1）預載經典類比手把映射（WASD=左搖桿、Space=Btn1、LShift=LT） */
+    /* Profile 2（index 1）預載經典類比手把映射（依實體 HID 鍵碼自動定位，相容 60%/75% 佈局） */
     if (profile_index == 1U) {
+        static const struct {
+            uint8_t hid;
+            uint8_t gp_code;
+        } k_def_gp[8] = {
+            {0x1AU, 0x85U}, /* W -> LS_Up / Y1 */
+            {0x16U, 0x86U}, /* S -> LS_Down / Y2 */
+            {0x04U, 0x87U}, /* A -> LS_Left / X1 */
+            {0x07U, 0x88U}, /* D -> LS_Right / X2 */
+            {0x2CU, 0x78U}, /* Space -> Button1_0 / A */
+            {0xE1U, 0x8FU}, /* LShift -> LeftTrigger / Throttle */
+            {0x14U, 0x82U}, /* Q -> LB / Button2_2 */
+            {0x08U, 0x83U}, /* E -> RB / Button2_3 */
+        };
         prof->gamepad.override_keyboard = true;
-        prof->gamepad.map[16] = 0x85U; /* W -> LS_Up / Y1 */
-        prof->gamepad.map[30] = 0x86U; /* S -> LS_Down / Y2 */
-        prof->gamepad.map[29] = 0x87U; /* A -> LS_Left / X1 */
-        prof->gamepad.map[31] = 0x88U; /* D -> LS_Right / X2 */
-        prof->gamepad.map[56] = 0x78U; /* Space -> Button1_0 / A */
-        prof->gamepad.map[41] = 0x8FU; /* LShift -> LeftTrigger / Throttle */
-        prof->gamepad.map[15] = 0x82U; /* Q -> LB / Button2_2 */
-        prof->gamepad.map[17] = 0x83U; /* E -> RB / Button2_3 */
+        for (uint32_t m = 0U; m < 8U; ++m) {
+            for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+                if (CFW_BOARD_DEFAULT_KEYCODES[k] == k_def_gp[m].hid) {
+                    prof->gamepad.map[k] = k_def_gp[m].gp_code;
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -114,15 +129,19 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
     cfg->rgb_dim_mins = 5U;
     cfg->rgb_off_mins = 10U;
     cfg->rgb_sleep_turn_off = 0U;
+#ifdef CFW_HALL_DEFAULT_SWITCH_TYPE
+    cfg->switch_type = (uint8_t)CFW_HALL_DEFAULT_SWITCH_TYPE;
+#else
     cfg->switch_type = 0U;
+#endif
 
     static const uint8_t k_default_gs[8] = {0x0AU, 0x04U, 0x08U, 0x05U, 0x10U, 0x0AU, 0x10U, 0x00U};
     memcpy(cfg->global_settings_pb, k_default_gs, sizeof(k_default_gs));
     cfg->global_settings_len = (uint8_t)sizeof(k_default_gs);
 
-    static const uint8_t k_default_sc[6] = {0x12U, 0x02U, 0x08U, 0x00U, 0x18U, 0x01U};
-    memcpy(cfg->sensor_cfg_pb, k_default_sc, sizeof(k_default_sc));
-    cfg->sensor_cfg_len = (uint16_t)sizeof(k_default_sc);
+    const uint8_t default_sc[6] = {0x12U, 0x02U, 0x08U, cfg->switch_type, 0x18U, 0x01U};
+    memcpy(cfg->sensor_cfg_pb, default_sc, sizeof(default_sc));
+    cfg->sensor_cfg_len = (uint16_t)sizeof(default_sc);
 
     for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
         cfw_user_profile_load_defaults(&cfg->profiles[p], p, false);
@@ -134,6 +153,37 @@ void cfw_config_load_defaults(cfw_config_blob_t *cfg) {
 
     size_t body_len = offsetof(cfw_config_blob_t, crc32);
     cfg->crc32 = cfw_crc32((const uint8_t *)cfg, body_len);
+}
+
+static void migrate_legacy_frow_fn_profiles(cfw_user_profile_t *prof) {
+    /* 具備實體 F 列（0x3A=F1）之 75%/TKL 板載舊版 Flash 升級：
+     * 若 Fn+1..4 仍保留 60% 預設 F1..F4 (0x3A..0x3D)，自動升級為直切 Profile 1..4 */
+    bool has_physical_f1 = false;
+    int num_idx[4] = {-1, -1, -1, -1};
+    for (uint32_t i = 0U; i < CFW_MATRIX_KEY_COUNT; ++i) {
+        uint8_t kc = CFW_BOARD_DEFAULT_KEYCODES[i];
+        if (kc == 0x3AU) {
+            has_physical_f1 = true;
+        } else if (kc >= 0x1EU && kc <= 0x21U) {
+            num_idx[kc - 0x1EU] = (int)i;
+        }
+    }
+    if (!has_physical_f1) {
+        return;
+    }
+    for (uint32_t n = 0U; n < 4U; ++n) {
+        if (num_idx[n] < 0) {
+            return;
+        }
+        uint8_t fn_kc = prof->keymap.keys[num_idx[n]].fn_keycode;
+        if (fn_kc != CFW_KEYCODE_TRANSPARENT && fn_kc != (uint8_t)(0x3AU + n)) {
+            return;
+        }
+    }
+    prof->keymap.keys[num_idx[0]].fn_keycode = CFW_KEYCODE_PROFILE_0;
+    prof->keymap.keys[num_idx[1]].fn_keycode = CFW_KEYCODE_PROFILE_1;
+    prof->keymap.keys[num_idx[2]].fn_keycode = CFW_KEYCODE_PROFILE_2;
+    prof->keymap.keys[num_idx[3]].fn_keycode = CFW_KEYCODE_PROFILE_3;
 }
 
 cfw_storage_status_t cfw_storage_load(const cfw_flash_ops_t *ops, uint32_t base_addr,
@@ -160,7 +210,11 @@ cfw_storage_status_t cfw_storage_load(const cfw_flash_ops_t *ops, uint32_t base_
         return CFW_STORAGE_LOADED_DEFAULTS;
     }
 
+    for (uint32_t p = 0U; p < CFW_MAX_PROFILES; ++p) {
+        migrate_legacy_frow_fn_profiles(&out_cfg->profiles[p]);
+    }
     for (uint32_t p = 0U; p < CFW_MAX_LINKED_PROFILES; ++p) {
+        migrate_legacy_frow_fn_profiles(&out_cfg->linked_profiles[p]);
         if (out_cfg->linked_apps[p].count > CFW_MAX_LINKED_APPS_PER_PROFILE) {
             out_cfg->linked_apps[p].count = CFW_MAX_LINKED_APPS_PER_PROFILE;
         }
@@ -170,6 +224,12 @@ cfw_storage_status_t cfw_storage_load(const cfw_flash_ops_t *ops, uint32_t base_
             }
         }
     }
+
+#if defined(CFW_USB_FORCE_8K) && CFW_USB_FORCE_8K
+    out_cfg->polling_rate_hz = 8000U;
+    out_cfg->hs_mode = 1U;
+    out_cfg->usb_force_fs = 0U;
+#endif
 
     return CFW_STORAGE_OK;
 }

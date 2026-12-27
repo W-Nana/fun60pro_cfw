@@ -75,10 +75,16 @@ def render_board_header(config: dict[str, Any], source_name: str) -> str:
     sites = cols * rows
     has_wireless = 1 if bool(board.get("has_wireless_coprocessor", False)) else 0
     usb_hs = 1 if bool(board.get("usb_high_speed", True)) else 0
+    pc45_active_low = 1 if bool(board.get("pc45_active_low", False)) else 0
+    has_encoder = 1 if bool(board.get("has_encoder", False)) else 0
     press_decreases = 1 if bool(hall.get("press_decreases", True)) else 0
     boot_mailbox = int(memory.get("boot_mailbox_addr", 0x08004800))
     fallback_site = int(matrix.get("fallback_key_site", 1))
+    woot_matrix_cols = int(matrix.get("woot_matrix_cols", 14))
+    woot_row_offset = int(matrix.get("woot_row_offset", 1))
     serial_default = str(usb.get("serial_default", "A02B2401W001H00001"))
+    force_8k = 1 if bool(usb.get("force_8k", False)) else 0
+    default_switch_type = int(hall.get("default_switch_type", 0))
     top_dz = int(hall.get("default_top_deadzone_cmm", 10))
     bottom_dz = int(hall.get("default_bottom_deadzone_cmm", 20))
 
@@ -94,6 +100,8 @@ def render_board_header(config: dict[str, Any], source_name: str) -> str:
         f'#define CFW_BOARD_MCU "{_escape_c_string(str(board["mcu"]))}"',
         f"#define CFW_BOARD_HAS_WIRELESS {has_wireless}U",
         f"#define CFW_BOARD_USB_HIGH_SPEED {usb_hs}U",
+        f"#define CFW_BOARD_PC45_ACTIVE_LOW {pc45_active_low}U",
+        f"#define CFW_BOARD_HAS_ENCODER {has_encoder}U",
         "",
         "/* Flash 記憶體區段配置（保留原廠 RY Bootloader） */",
         f"#define CFW_MEM_BOOT_MAILBOX_ADDR 0x{boot_mailbox:08X}UL",
@@ -110,6 +118,7 @@ def render_board_header(config: dict[str, Any], source_name: str) -> str:
         f'#define CFW_USB_PRODUCT "{_escape_c_string(str(usb["product"]))}"',
         f'#define CFW_USB_SERIAL_DEFAULT "{_escape_c_string(serial_default)}"',
         f"#define CFW_USB_POLLING_RATE_HZ {int(usb['polling_rate_hz'])}U",
+        f"#define CFW_USB_FORCE_8K {force_8k}U",
         "",
         "/* 類比鍵盤矩陣參數 */",
         f"#define CFW_MATRIX_COLS {cols}U",
@@ -119,11 +128,15 @@ def render_board_header(config: dict[str, Any], source_name: str) -> str:
         f"#define CFW_MATRIX_ADC_CHANNEL {int(matrix['adc_channel'])}U",
         f"#define CFW_MATRIX_SETTLE_COL_CYCLES {int(matrix['settle_col_cycles'])}U",
         f"#define CFW_MATRIX_SETTLE_MUX_CYCLES {int(matrix['settle_mux_cycles'])}U",
+        f"#define CFW_MATRIX_ADC_SAMPLETIME {int(matrix.get('adc_sampletime', 1))}U",
         f"#define CFW_MATRIX_FALLBACK_KEY_SITE {fallback_site}U",
+        f"#define CFW_WOOT_MATRIX_COLS {woot_matrix_cols}U",
+        f"#define CFW_WOOT_ROW_OFFSET {woot_row_offset}U",
         "",
         "/* 磁軸行程與觸發預設參數（單位：0.01 mm） */",
         f"#define CFW_HALL_PRESS_DECREASES {press_decreases}U",
         f"#define CFW_HALL_FULL_TRAVEL_CMM {int(hall['full_travel_cmm'])}U",
+        f"#define CFW_HALL_DEFAULT_SWITCH_TYPE {default_switch_type}U",
         f"#define CFW_HALL_ASSUMED_SPAN {int(hall['assumed_span'])}U",
         f"#define CFW_HALL_NOISE_BAND {int(hall['noise_band'])}U",
         f"#define CFW_HALL_DEFAULT_ACTUATION_CMM {int(hall['default_actuation_cmm'])}U",

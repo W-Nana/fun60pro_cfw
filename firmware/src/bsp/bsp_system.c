@@ -33,7 +33,7 @@ static volatile uint32_t g_millis = 0UL;
 static volatile bool g_fallback_disarmed = false;
 
 /* CMSIS 系統時脈全域變數（免除官方 system_at32f402_405.c 之 64-bit 除法依賴） */
-uint32_t system_core_clock = 8000000UL;
+unsigned int system_core_clock = 8000000U;
 
 void bsp_disarm_auto_fallback(void) {
     g_fallback_disarmed = true;

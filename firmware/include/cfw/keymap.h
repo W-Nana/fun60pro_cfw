@@ -164,6 +164,7 @@ typedef struct {
 
 typedef struct {
     bool prev_raw[CFW_MATRIX_KEY_COUNT];
+    bool hotkey_consumed[CFW_MATRIX_KEY_COUNT]; /* 抑制 Fn 組合快捷鍵放開 Fn 時漏送底層鍵碼 */
     bool toggle_latched[CFW_MATRIX_KEY_COUNT];
     uint32_t press_timestamp_ms[CFW_MATRIX_KEY_COUNT];
     uint8_t modtap_state[CFW_MATRIX_KEY_COUNT]; /* 0=idle, 1=pending, 2=holding, 3=tap_pulse */

@@ -41,8 +41,14 @@ extern "C" {
 /* 將目標 USB 回報率（1000/2000/4000/8000 Hz）換算為 USB 2.0 HS bInterval（4/3/2/1） */
 uint8_t cfw_usb_polling_to_hs_binterval(uint16_t polling_rate_hz);
 
-/* 取得標準 Device Descriptor（18 bytes） */
+/* 依 gamepad_mode (0=NoGamepad, 1=Xbox, 2=Classic) 計算對應之 Wooting USB PID */
+uint16_t cfw_usb_pid_for_gamepad_mode(uint8_t gamepad_mode);
+
+/* 取得標準 Device Descriptor（18 bytes，使用板級預設 PID） */
 const uint8_t *cfw_usb_get_device_desc(size_t *out_len);
+
+/* 依 gamepad_mode 動態更新 idProduct 並回傳標準 Device Descriptor（18 bytes） */
+const uint8_t *cfw_usb_get_device_desc_for_mode(uint8_t gamepad_mode, size_t *out_len);
 
 /* 取得標準 5 介面 Configuration Descriptor（141 bytes，預設使用板級回報率） */
 const uint8_t *cfw_usb_get_config_desc(size_t *out_len);
@@ -50,8 +56,16 @@ const uint8_t *cfw_usb_get_config_desc(size_t *out_len);
 /* 依指定回報率動態更新並回傳 5 介面 Configuration Descriptor */
 const uint8_t *cfw_usb_get_config_desc_for_rate(uint16_t polling_rate_hz, size_t *out_len);
 
+/* 依指定回報率與 gamepad_mode 動態更新並回傳 5 介面 Configuration Descriptor */
+const uint8_t *cfw_usb_get_config_desc_ex(uint16_t polling_rate_hz, uint8_t gamepad_mode,
+                                          size_t *out_len);
+
 /* 依介面編號（0..4）取得對應之 HID Report Descriptor */
 const uint8_t *cfw_usb_get_hid_report_desc(uint8_t iface_num, size_t *out_len);
+
+/* 依介面編號（0..4）與 gamepad_mode 取得對應之 HID Report Descriptor（NoGamepad 時 IF0 改 Vendor 佔位） */
+const uint8_t *cfw_usb_get_hid_report_desc_for_mode(uint8_t iface_num, uint8_t gamepad_mode,
+                                                    size_t *out_len);
 
 /* 依介面編號（0..4）取得對應之 9-byte HID Class Descriptor */
 const uint8_t *cfw_usb_get_hid_class_desc(uint8_t iface_num, size_t *out_len);

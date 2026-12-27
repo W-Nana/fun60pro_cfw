@@ -15,6 +15,31 @@
 /* 零除法倒數常數：round(64 * 65536 / 400) = 10486（供 65 點曲線 LUT 索引） */
 #define CFW_INV_400_TO_64_Q16 10486U
 
+/* 單鍵正向基線慢追死區（LSB）：取 noise_band/2（下限 4 LSB），
+ * 高於靜止隨機雜訊半幅且大於共模溫補 ±2 LSB 門檻，
+ * 徹底杜絕高頻正向雜訊與 250ms 共模下調形成棘輪效應（ratchet）把 bottom_adc 磨到 0 */
+static inline uint16_t upward_track_deadband(uint16_t noise_band) {
+    uint16_t half = (uint16_t)(noise_band >> 1);
+    return (half >= 4U) ? half : 4U;
+}
+
+/* 3~8 kHz 連續串流掃描之正向基線安全網死區：高於完整峰對峰雜訊帶且須持續 200 幀 (~65ms)，
+ * 讓一般共模溫漂全權交給 250ms 對稱追蹤，徹底杜絕 common_shift_lsb 與 above_base_cnt 互相拉扯 */
+static inline uint16_t stream_upward_deadband(uint16_t noise_band) {
+    return (noise_band >= 8U) ? noise_band : 8U;
+}
+
+static uint16_t clamp_u12_shift(uint16_t val, int16_t delta) {
+    int32_t next = (int32_t)val + (int32_t)delta;
+    if (next < 0) {
+        return 0U;
+    }
+    if (next > 4095) {
+        return 4095U;
+    }
+    return (uint16_t)next;
+}
+
 static uint16_t calc_span(const cfw_hall_calibration_t *cal) {
     if (cal->press_decreases) {
         return (cal->baseline_adc > cal->bottom_adc)
@@ -87,15 +112,14 @@ CFW_RAMFUNC uint8_t cfw_hall_eval_curve(const cfw_analog_curve_t *curve, uint16_
     const cfw_analog_curve_point_t *pts = curve->points;
     /* 將任意軸體行程歸一化至 0..400 cmm 標準曲線座標空間，避免短行程軸體尾端斷崖失真；
      * 滿行程亦尊重自訂曲線尾點（不硬塞 255），支援限幅自訂曲線 */
-    uint16_t eval_x = CFW_HALL_FULL_TRAVEL_CMM;
+    uint16_t eval_x = 400U;
     if (travel_cmm < full_travel_cmm) {
         eval_x = travel_cmm;
-        if (full_travel_cmm != CFW_HALL_FULL_TRAVEL_CMM) {
-            uint32_t scaled = ((uint32_t)travel_cmm * CFW_HALL_FULL_TRAVEL_CMM +
-                               (uint32_t)(full_travel_cmm >> 1)) /
-                              (uint32_t)full_travel_cmm;
-            eval_x =
-                (scaled > CFW_HALL_FULL_TRAVEL_CMM) ? CFW_HALL_FULL_TRAVEL_CMM : (uint16_t)scaled;
+        if (full_travel_cmm != 400U) {
+            uint32_t scaled =
+                ((uint32_t)travel_cmm * 400U + (uint32_t)(full_travel_cmm >> 1)) /
+                (uint32_t)full_travel_cmm;
+            eval_x = (scaled > 400U) ? 400U : (uint16_t)scaled;
         }
     }
     if (eval_x <= pts[0].x_cmm) {
@@ -130,8 +154,8 @@ void cfw_hall_curve_bake_lut(const cfw_analog_curve_t *curve, uint16_t full_trav
     if (out_lut == NULL) {
         return;
     }
-    /* 統一以標準 0..400 cmm 空間烘焙 LUT，讓混軸鍵盤（320/380/400 等）共用同一組零除法 LUT */
-    const uint16_t eff_full = CFW_HALL_FULL_TRAVEL_CMM;
+    /* 統一以標準 0..400 cmm 空間烘焙 LUT，讓混軸鍵盤（320/350/380/400 等）共用同一組零除法 LUT */
+    const uint16_t eff_full = 400U;
     for (uint32_t i = 0U; i < CFW_ANALOG_CURVE_LUT_SIZE; ++i) {
         if (i == 0U) {
             /* LUT[0] 儲存曲線於 x -> 0+ 之右極限值，使第 0 格 (0 < travel < 6 cmm) 插值
@@ -207,6 +231,8 @@ void cfw_hall_state_init(cfw_hall_key_state_t *state) {
         return;
     }
     state->filtered_adc = 0U;
+    state->raw_prev1 = 0U;
+    state->raw_prev2 = 0U;
     state->travel_cmm = 0U;
     state->extremum_cmm = 0U;
     state->analog_u8 = 0U;
@@ -308,14 +334,17 @@ CFW_RAMFUNC void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_ad
     }
 
     bool changed = false;
-    (void)noise_band;
+    uint16_t up_db = upward_track_deadband(noise_band);
     if (cal->press_decreases) {
-        /* 連續 16 幀高於靜止基準才上調 +1，杜絕隨機正向雜訊峰值將基準拉高 +3~4 LSB */
-        if (raw_adc > cal->baseline_adc) {
+        /* 連續 16 幀高於靜止基準 + up_db 才雙邊同步上移 +1，維持跨度不變並杜絕雜訊棘輪 */
+        if (raw_adc >= (uint16_t)(cal->baseline_adc + up_db)) {
             if (++cal->above_base_cnt >= 16U) {
                 cal->above_base_cnt = 0U;
-                cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
-                changed = true;
+                if (cal->baseline_adc < 4095U) {
+                    cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
+                    cal->bottom_adc = clamp_u12_shift(cal->bottom_adc, 1);
+                    changed = true;
+                }
             }
         } else {
             cal->above_base_cnt = 0U;
@@ -326,11 +355,14 @@ CFW_RAMFUNC void cfw_hall_cal_track(cfw_hall_calibration_t *cal, uint16_t raw_ad
             changed = true;
         }
     } else {
-        if (raw_adc < cal->baseline_adc) {
+        if ((uint32_t)raw_adc + (uint32_t)up_db <= (uint32_t)cal->baseline_adc) {
             if (++cal->above_base_cnt >= 16U) {
                 cal->above_base_cnt = 0U;
-                cal->baseline_adc = (uint16_t)(cal->baseline_adc - 1U);
-                changed = true;
+                if (cal->baseline_adc > 0U) {
+                    cal->baseline_adc = (uint16_t)(cal->baseline_adc - 1U);
+                    cal->bottom_adc = clamp_u12_shift(cal->bottom_adc, -1);
+                    changed = true;
+                }
             }
         } else {
             cal->above_base_cnt = 0U;
@@ -775,10 +807,17 @@ CFW_RAMFUNC void cfw_hall_process_column_batch(cfw_hall_col_batch_t *batch) {
                 st->filter_primed = true;
             }
             if (sample > cal->baseline_adc) {
-                if (++cal->above_base_cnt >= 16U) {
+                if (sample >= (uint16_t)(cal->baseline_adc + stream_upward_deadband(noise_band))) {
+                    if (++cal->above_base_cnt >= 200U) {
+                        cal->above_base_cnt = 0U;
+                        if (cal->baseline_adc < 4095U) {
+                            cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
+                            cal->bottom_adc = clamp_u12_shift(cal->bottom_adc, 1);
+                            cal->cached_span = 0U;
+                        }
+                    }
+                } else {
                     cal->above_base_cnt = 0U;
-                    cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
-                    cal->cached_span = 0U;
                 }
                 if (st->travel_cmm != 0U) {
                     st->travel_cmm = 0U;
@@ -857,6 +896,20 @@ CFW_RAMFUNC void cfw_hall_process_column_batch(cfw_hall_col_batch_t *batch) {
     batch->travel_changed = travel_changed;
 }
 
+#if CFW_MATRIX_KEY_COUNT > 64U
+static inline uint16_t cfw_median3_u16(uint16_t a, uint16_t b, uint16_t c) {
+    uint16_t hi = (a > b) ? a : b;
+    uint16_t lo = (a < b) ? a : b;
+    if (c > hi) {
+        return hi;
+    }
+    if (c < lo) {
+        return lo;
+    }
+    return c;
+}
+#endif
+
 CFW_RAMFUNC void cfw_hall_process_key_stream(cfw_hall_stream_ctx_t *sctx, uint8_t key_idx,
                                              uint16_t raw_adc) {
     if (sctx == NULL || key_idx >= sctx->key_count) {
@@ -866,6 +919,20 @@ CFW_RAMFUNC void cfw_hall_process_key_stream(cfw_hall_stream_ctx_t *sctx, uint8_
     cfw_hall_calibration_t *cal = &sctx->cals[key_idx];
     const cfw_hall_config_t *hcfg = &sctx->cfgs[key_idx];
     uint8_t filter_shift = sctx->filter_shift;
+
+#if CFW_MATRIX_KEY_COUNT > 64U
+    /* 3-sample median despiker: eliminates 100% of single-frame USB/EMI ADC impulses
+     * with only 1 scan frame (~0.35 ms) max latency and zero ramp distortion. */
+    if (!st->filter_primed) {
+        st->raw_prev1 = raw_adc;
+        st->raw_prev2 = raw_adc;
+    } else {
+        uint16_t despiked = cfw_median3_u16(st->raw_prev2, st->raw_prev1, raw_adc);
+        st->raw_prev2 = st->raw_prev1;
+        st->raw_prev1 = raw_adc;
+        raw_adc = despiked;
+    }
+#endif
 
     /* 超精簡靜止直通（僅 ~20 條指令，完美藏進單鍵 0.74 µs / 160 cycles ADC 硬體轉換空檔） */
     if (!st->pressed && !st->rt_active && cal->initialized && cal->press_decreases &&
@@ -880,10 +947,17 @@ CFW_RAMFUNC void cfw_hall_process_key_stream(cfw_hall_stream_ctx_t *sctx, uint8_
             st->filter_primed = true;
         }
         if (sample > cal->baseline_adc) {
-            if (++cal->above_base_cnt >= 16U) {
+            if (sample >= (uint16_t)(cal->baseline_adc + stream_upward_deadband(sctx->noise_band))) {
+                if (++cal->above_base_cnt >= 200U) {
+                    cal->above_base_cnt = 0U;
+                    if (cal->baseline_adc < 4095U) {
+                        cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
+                        cal->bottom_adc = clamp_u12_shift(cal->bottom_adc, 1);
+                        cal->cached_span = 0U;
+                    }
+                }
+            } else {
                 cal->above_base_cnt = 0U;
-                cal->baseline_adc = (uint16_t)(cal->baseline_adc + 1U);
-                cal->cached_span = 0U;
             }
             if (st->travel_cmm != 0U) {
                 st->travel_cmm = 0U;
@@ -970,15 +1044,57 @@ void cfw_hall_thermal_init(cfw_hall_thermal_ctx_t *tctx) {
     tctx->sensors_primed = false;
 }
 
-static uint16_t clamp_u12_shift(uint16_t val, int16_t delta) {
-    int32_t next = (int32_t)val + (int32_t)delta;
-    if (next < 0) {
-        return 0U;
+int16_t cfw_hall_thermal_guard_rail(cfw_hall_thermal_ctx_t *tctx, cfw_hall_calibration_t *cals,
+                                    const cfw_hall_key_state_t *states, uint8_t key_count) {
+    if (tctx == NULL || cals == NULL || states == NULL || key_count < 32U ||
+        key_count > CFW_MATRIX_KEY_COUNT) {
+        return 0;
     }
-    if (next > 4095) {
-        return 4095U;
+
+    int16_t all_diffs[CFW_MATRIX_KEY_COUNT];
+    uint8_t all_cnt = 0U;
+    for (uint8_t k = 0U; k < key_count; ++k) {
+        if (!cals[k].initialized || !states[k].filter_primed) {
+            continue;
+        }
+        int32_t d32 = (int32_t)states[k].filtered_adc - (int32_t)cals[k].baseline_adc;
+        if (d32 > 32767) {
+            d32 = 32767;
+        } else if (d32 < -32768) {
+            d32 = -32768;
+        }
+        all_diffs[all_cnt++] = (int16_t)d32;
     }
-    return (uint16_t)next;
+    if (all_cnt < 32U) {
+        return 0;
+    }
+    for (uint8_t i = 1U; i < all_cnt; ++i) {
+        int16_t key = all_diffs[i];
+        int16_t j = (int16_t)i - 1;
+        while (j >= 0 && all_diffs[j] > key) {
+            all_diffs[j + 1] = all_diffs[j];
+            j--;
+        }
+        all_diffs[j + 1] = key;
+    }
+    int16_t q25 = all_diffs[all_cnt >> 2];
+    int16_t med = all_diffs[all_cnt >> 1];
+    int16_t q75 = all_diffs[(all_cnt * 3U) >> 2];
+    int32_t iqr = (int32_t)q75 - (int32_t)q25;
+    if (iqr <= 32 && ((med <= -20 && med >= -250) || (med >= 20 && med <= 250))) {
+        for (uint8_t k = 0U; k < key_count; ++k) {
+            if (!cals[k].initialized) {
+                continue;
+            }
+            cals[k].baseline_adc = clamp_u12_shift(cals[k].baseline_adc, med);
+            cals[k].bottom_adc = clamp_u12_shift(cals[k].bottom_adc, med);
+            cals[k].cached_span = 0U;
+        }
+        tctx->common_shift_lsb = (int16_t)(tctx->common_shift_lsb + med);
+        tctx->update_count++;
+        return med;
+    }
+    return 0;
 }
 
 int16_t cfw_hall_thermal_track_common(cfw_hall_thermal_ctx_t *tctx, cfw_hall_calibration_t *cals,
@@ -986,6 +1102,11 @@ int16_t cfw_hall_thermal_track_common(cfw_hall_thermal_ctx_t *tctx, cfw_hall_cal
     if (tctx == NULL || cals == NULL || states == NULL || key_count == 0U ||
         key_count > CFW_MATRIX_KEY_COUNT) {
         return 0;
+    }
+
+    int16_t rail_step = cfw_hall_thermal_guard_rail(tctx, cals, states, key_count);
+    if (rail_step != 0) {
+        return rail_step;
     }
 
     int16_t diffs[CFW_MATRIX_KEY_COUNT];

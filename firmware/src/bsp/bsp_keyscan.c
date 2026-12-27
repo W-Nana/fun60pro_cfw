@@ -44,6 +44,21 @@ static const uint32_t k_row_mux_scr[6] = {
     (uint32_t)(PC_A0 | PC_A2) | ((uint32_t)PC_A1 << 16),
 };
 
+/* AT32F405 ADC 採樣週期查表（0..6 對應 1.5 / 7.5 / 13.5 / 28.5 / 41.5 / 55.5 / 71.5 週期） */
+static const adc_sampletime_select_type k_adc_st_map[7] = {
+    ADC_SAMPLETIME_1_5,
+    ADC_SAMPLETIME_7_5,
+    ADC_SAMPLETIME_13_5,
+    ADC_SAMPLETIME_28_5,
+    ADC_SAMPLETIME_41_5,
+    ADC_SAMPLETIME_55_5,
+    ADC_SAMPLETIME_71_5,
+};
+
+#ifndef CFW_MATRIX_ADC_SAMPLETIME
+#define CFW_MATRIX_ADC_SAMPLETIME 1U
+#endif
+
 /* 快取 ADC1->ctrl2 | OCSWTRG 常數值，以單條 STR 觸發轉換，消除每鍵 APB2 讀改寫延遲 */
 static uint32_t g_adc1_ctrl2_swtrg = 0UL;
 
@@ -120,11 +135,20 @@ void bsp_keyscan_init(void) {
     GPIOA->clr = PA_RESET | PA_CLOCK;
     GPIOA->scr = PA_STROBE | PA_HALL_PWR_EN;
 
-    /* PC4/PC5/PC14 板級電源／類比開關使能拉高 + PC6/PC7/PC8 列多工器推挽輸出（對齊 2304_v309 0x14846） */
+    /* PC4/PC5/PC14 板級電源／類比開關使能 + PC6/PC7/PC8 列多工器推挽輸出 */
     gi.gpio_pins = PC_PWR_EN_4 | PC_PWR_EN_5 | PC_PWR_EN_14 | PC_MUX_ALL;
     gpio_init(GPIOC, &gi);
     GPIOC->clr = PC_MUX_ALL;
+#if CFW_BOARD_PC45_ACTIVE_LOW
+    /* M1 V5 TMR (dev_id=2679 boot @ 0x08017484..0x08017532):
+     *   PC4 = LOW in USB wired mode (battery path off; HIGH only on battery)
+     *   PC5 = HIGH (5V/LED system rail enable; cleared LOW only in deep sleep @ 0x0801643C)
+     *   PC14 = HIGH (analog/co-processor rail enable) */
+    GPIOC->clr = PC_PWR_EN_4;
+    GPIOC->scr = PC_PWR_EN_5 | PC_PWR_EN_14;
+#else
     GPIOC->scr = PC_PWR_EN_4 | PC_PWR_EN_5 | PC_PWR_EN_14;
+#endif
 
     /* PF7 依 2304_v309 (0x12604) 設為推挽輸出並維持低電位（Active-Low 多工致能），等電源穩壓 20 ms */
     gi.gpio_pins = PF_EN;
@@ -132,7 +156,7 @@ void bsp_keyscan_init(void) {
     GPIOF->clr = PF_EN;
     bsp_delay_ms(20UL);
 
-    /* ADC1 初始化：216 MHz / 8 = 27 MHz（嚴守 28 MHz 規格上限），7.5 週期高速採樣（0.74 µs） */
+    /* ADC1 初始化：216 MHz / 8 = 27 MHz（嚴守 28 MHz 規格上限），依板級採樣週期消除列間電容串擾 */
     adc_clock_div_set(ADC_DIV_8);
 
     adc_base_default_para_init(&adc_base);
@@ -142,7 +166,8 @@ void bsp_keyscan_init(void) {
     adc_base.ordinary_channel_length = 1U;
     adc_base_config(ADC1, &adc_base);
 
-    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, ADC_SAMPLETIME_7_5);
+    uint8_t def_st = (CFW_MATRIX_ADC_SAMPLETIME < 7U) ? (uint8_t)CFW_MATRIX_ADC_SAMPLETIME : 1U;
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_adc_st_map[def_st]);
     adc_ordinary_conversion_trigger_set(ADC1, ADC12_ORDINARY_TRIG_SOFTWARE, TRUE);
     /* 開啟 AT32F405 內建晶片溫度感測器 (CH16) 與內部參考電壓 VREFINT (CH17) 供溫壓補償 */
     adc_tempersensor_vintrv_enable(TRUE);
@@ -174,7 +199,7 @@ void bsp_keyscan_init(void) {
 static cfw_scan_timing_diag_t g_scan_diag = {
     .settle_col_cycles = CFW_MATRIX_SETTLE_COL_CYCLES,
     .settle_mux_cycles = CFW_MATRIX_SETTLE_MUX_CYCLES,
-    .adc_sampletime = 1U, /* ADC_SAMPLETIME_7_5 */
+    .adc_sampletime = CFW_MATRIX_ADC_SAMPLETIME,
     .adc_div = 8U,
 };
 
@@ -186,15 +211,10 @@ const cfw_scan_timing_diag_t *bsp_keyscan_get_diag(void) {
 
 bool bsp_keyscan_set_timing(uint16_t settle_col_cycles, uint16_t settle_mux_cycles,
                             uint8_t adc_sampletime) {
-    if (settle_col_cycles < 216U || settle_col_cycles > 2160U || settle_mux_cycles < 43U ||
-        settle_mux_cycles > 1080U || adc_sampletime > 2U) {
+    if (settle_col_cycles < 216U || settle_col_cycles > 4320U || settle_mux_cycles < 43U ||
+        settle_mux_cycles > 2160U || adc_sampletime >= 7U) {
         return false;
     }
-    static const adc_sampletime_select_type k_st_map[3] = {
-        ADC_SAMPLETIME_1_5,
-        ADC_SAMPLETIME_7_5,
-        ADC_SAMPLETIME_13_5,
-    };
     g_scan_diag.settle_col_cycles = settle_col_cycles;
     g_scan_diag.settle_mux_cycles = settle_mux_cycles;
     g_scan_diag.adc_sampletime = adc_sampletime;
@@ -203,7 +223,7 @@ bool bsp_keyscan_set_timing(uint16_t settle_col_cycles, uint16_t settle_mux_cycl
     g_scan_diag.mux_settle_us = 0UL;
     g_scan_diag.adc_conv_us = 0UL;
     g_perkey_frame_seq = 0UL;
-    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_st_map[adc_sampletime]);
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_adc_st_map[adc_sampletime]);
     return true;
 }
 
@@ -440,11 +460,6 @@ bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv
     if (out_temp_c_x10 == NULL || out_vdda_mv == NULL) {
         return false;
     }
-    static const adc_sampletime_select_type k_st_map[3] = {
-        ADC_SAMPLETIME_1_5,
-        ADC_SAMPLETIME_7_5,
-        ADC_SAMPLETIME_13_5,
-    };
     uint32_t ctrl2_swtrg = g_adc1_ctrl2_swtrg;
 
     /* 1. 清除可能殘留的 CCE 旗標，暫切 ADC_DIV_16 (13.5 MHz) 使 239.5 週期達 17.74 µs
@@ -463,8 +478,8 @@ bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv
 
     /* 2. 無論成功或超時皆立即切回 ADC_DIV_8 (27 MHz)、磁軸通道 CH2 與原採樣週期，並清電容 */
     adc_clock_div_set(ADC_DIV_8);
-    uint8_t st_idx = (g_scan_diag.adc_sampletime <= 2U) ? g_scan_diag.adc_sampletime : 1U;
-    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_st_map[st_idx]);
+    uint8_t st_idx = (g_scan_diag.adc_sampletime < 7U) ? g_scan_diag.adc_sampletime : 1U;
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_2, 1U, k_adc_st_map[st_idx]);
     (void)sample_adc1_ch2_fast(ctrl2_swtrg);
 
     if (!vref_ok || !temp_ok || vref_raw < 800U || vref_raw > 2500U) {
@@ -492,3 +507,78 @@ bool bsp_keyscan_read_mcu_sensors(int16_t *out_temp_c_x10, uint16_t *out_vdda_mv
     *out_vdda_mv = (uint16_t)vdda_mv;
     return true;
 }
+
+/*
+ * Hardware Quadrature Rotary Encoder + Press Button
+ * (M1 V5 TMR dev_id=2679: A=PB2, B=PB12 @ 0x08019178, Press=PB10 @ 0x080192C8)
+ * Non-blocking polling inside the 8000 Hz main loop: zero interrupts, zero scan jitter.
+ */
+#if CFW_BOARD_HAS_ENCODER
+static uint8_t g_enc_prev_ab = 3U;
+static int8_t g_enc_accum = 0;
+static bool g_enc_btn_down = false;
+static uint32_t g_enc_btn_edge_ms = 0UL;
+
+void bsp_encoder_init(void) {
+    gpio_init_type gi;
+    crm_periph_clock_enable(CRM_GPIOB_PERIPH_CLOCK, TRUE);
+    gpio_default_para_init(&gi);
+    gi.gpio_pins = GPIO_PINS_2 | GPIO_PINS_10 | GPIO_PINS_12;
+    gi.gpio_mode = GPIO_MODE_INPUT;
+    gi.gpio_pull = GPIO_PULL_UP;
+    gpio_init(GPIOB, &gi);
+    uint32_t idt = GPIOB->idt;
+    g_enc_prev_ab = (uint8_t)(((idt & GPIO_PINS_2) ? 1U : 0U) | ((idt & GPIO_PINS_12) ? 2U : 0U));
+    g_enc_accum = 0;
+    g_enc_btn_down = ((idt & GPIO_PINS_10) == 0UL);
+    g_enc_btn_edge_ms = 0UL;
+}
+
+int8_t bsp_encoder_poll(void) {
+    /* Exact direction verified from 2679_v402 TBB @ 0x080191B6:
+     * idx=8 (10->00) = CW (+1 Vol Up), idx=4 (01->00) = CCW (-1 Vol Down) */
+    static const int8_t k_qtab[16] = {
+        0,  1, -1,  0,
+       -1,  0,  0,  1,
+        1,  0,  0, -1,
+        0, -1,  1,  0,
+    };
+    uint32_t idt = GPIOB->idt;
+    uint8_t ab = (uint8_t)(((idt & GPIO_PINS_2) ? 1U : 0U) | ((idt & GPIO_PINS_12) ? 2U : 0U));
+    if (ab == g_enc_prev_ab) {
+        return 0;
+    }
+    uint8_t idx = (uint8_t)((g_enc_prev_ab << 2) | ab);
+    g_enc_prev_ab = ab;
+    g_enc_accum = (int8_t)(g_enc_accum + k_qtab[idx]);
+    if (g_enc_accum >= 2) {
+        g_enc_accum = 0;
+        return 1;
+    }
+    if (g_enc_accum <= -2) {
+        g_enc_accum = 0;
+        return -1;
+    }
+    return 0;
+}
+
+bool bsp_encoder_poll_button(uint32_t now_ms) {
+    bool raw_down = ((GPIOB->idt & GPIO_PINS_10) == 0UL);
+    if (raw_down == g_enc_btn_down) {
+        return false;
+    }
+    if ((now_ms - g_enc_btn_edge_ms) < 15UL) {
+        return false;
+    }
+    g_enc_btn_edge_ms = now_ms;
+    g_enc_btn_down = raw_down;
+    return raw_down;
+}
+#else
+void bsp_encoder_init(void) {}
+int8_t bsp_encoder_poll(void) { return 0; }
+bool bsp_encoder_poll_button(uint32_t now_ms) {
+    (void)now_ms;
+    return false;
+}
+#endif

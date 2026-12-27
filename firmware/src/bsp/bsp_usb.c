@@ -83,9 +83,14 @@ static usbd_desc_t *make_utf16_desc(const char *ascii) {
     return &g_desc_str;
 }
 
+static uint8_t current_gamepad_mode(void) {
+    return (g_woot_ctx != NULL && g_woot_ctx->config != NULL) ? g_woot_ctx->config->gamepad_mode
+                                                              : 2U;
+}
+
 static usbd_desc_t *desc_get_device(void) {
     size_t len = 0U;
-    const uint8_t *ptr = cfw_usb_get_device_desc(&len);
+    const uint8_t *ptr = cfw_usb_get_device_desc_for_mode(current_gamepad_mode(), &len);
     g_desc_dev.length = (uint16_t)len;
     g_desc_dev.descriptor = (uint8_t *)(uintptr_t)ptr;
     return &g_desc_dev;
@@ -99,10 +104,14 @@ static usbd_desc_t *desc_get_qualifier(void) {
 
 static usbd_desc_t *desc_get_config(void) {
     size_t len = 0U;
+#if defined(CFW_USB_FORCE_8K) && CFW_USB_FORCE_8K
+    uint16_t rate = 8000U;
+#else
     uint16_t rate = (g_woot_ctx != NULL && g_woot_ctx->config != NULL)
                         ? g_woot_ctx->config->polling_rate_hz
                         : CFW_USB_POLLING_RATE_HZ;
-    const uint8_t *ptr = cfw_usb_get_config_desc_for_rate(rate, &len);
+#endif
+    const uint8_t *ptr = cfw_usb_get_config_desc_ex(rate, current_gamepad_mode(), &len);
     g_desc_cfg.length = (uint16_t)len;
     g_desc_cfg.descriptor = (uint8_t *)(uintptr_t)ptr;
     return &g_desc_cfg;
@@ -131,7 +140,7 @@ static usbd_desc_t *desc_get_interface(void) {
 }
 
 static usbd_desc_t *desc_get_config_str(void) {
-    return make_utf16_desc("Wooting 60HE+ Config");
+    return make_utf16_desc(CFW_USB_PRODUCT);
 }
 
 static usbd_desc_handler g_woot_desc_handler = {
@@ -200,7 +209,7 @@ static usb_sts_type class_setup(void *udev, usb_setup_type *setup) {
             size_t len = 0U;
             const uint8_t *ptr = NULL;
             if (desc_type == USB_DESC_TYPE_HID_REPORT) {
-                ptr = cfw_usb_get_hid_report_desc(iface, &len);
+                ptr = cfw_usb_get_hid_report_desc_for_mode(iface, current_gamepad_mode(), &len);
             } else if (desc_type == USB_DESC_TYPE_HID) {
                 ptr = cfw_usb_get_hid_class_desc(iface, &len);
             }
@@ -439,6 +448,21 @@ void bsp_usb_init(cfw_woot_ctx_t *woot_ctx) {
     usb_global_interrupt_enable(g_otg_core.usb_reg, USB_OTG_SOF_INT, FALSE);
     usb_global_clear_interrupt(g_otg_core.usb_reg, USB_OTG_SOF_FLAG);
     nvic_irq_enable(OTGHS_IRQn, 1U, 0U);
+}
+
+void bsp_usb_soft_reconnect(void) {
+    NVIC_DisableIRQ(OTGHS_IRQn);
+    usbd_disconnect(&g_otg_core.dev);
+    reset_channel_and_tx_state();
+    g_usb_suspended = false;
+    NVIC_EnableIRQ(OTGHS_IRQn);
+
+    /* 保持斷開 80 ms 讓主機 USB 集線器完整移除舊 PID / Gamepad 介面後再以新描述子重新列舉 */
+    bsp_delay_ms(80UL);
+
+    NVIC_DisableIRQ(OTGHS_IRQn);
+    usbd_connect(&g_otg_core.dev);
+    NVIC_EnableIRQ(OTGHS_IRQn);
 }
 
 bool bsp_usb_is_configured(void) {

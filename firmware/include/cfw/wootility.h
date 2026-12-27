@@ -186,6 +186,34 @@ typedef bool (*cfw_scan_timing_apply_fn_t)(uint16_t settle_col_cycles, uint16_t 
                                            uint8_t adc_sampletime);
 
 typedef struct {
+    uint64_t lo;
+    uint64_t hi;
+} cfw_keymask_t;
+
+static inline void cfw_keymask_clear(cfw_keymask_t *m) {
+    m->lo = 0ULL;
+    m->hi = 0ULL;
+}
+
+static inline void cfw_keymask_set(cfw_keymask_t *m, uint32_t k) {
+    if (k < 64U) {
+        m->lo |= (1ULL << k);
+    } else if (k < 128U) {
+        m->hi |= (1ULL << (k - 64U));
+    }
+}
+
+static inline bool cfw_keymask_test(cfw_keymask_t m, uint32_t k) {
+    if (k < 64U) {
+        return (m.lo & (1ULL << k)) != 0ULL;
+    }
+    if (k < 128U) {
+        return (m.hi & (1ULL << (k - 64U))) != 0ULL;
+    }
+    return false;
+}
+
+typedef struct {
     uint16_t vid;
     uint16_t pid;
     uint8_t mcu_uid[12];
@@ -208,8 +236,8 @@ typedef struct {
     uint16_t global_rt_release_cmm[CFW_TOTAL_PROFILES];
     bool global_rt_enable[CFW_TOTAL_PROFILES];
     bool global_cont_rt[CFW_TOTAL_PROFILES];
-    uint64_t per_key_act_mask[CFW_TOTAL_PROFILES];
-    uint64_t per_key_rt_mask[CFW_TOTAL_PROFILES];
+    cfw_keymask_t per_key_act_mask[CFW_TOTAL_PROFILES];
+    cfw_keymask_t per_key_rt_mask[CFW_TOTAL_PROFILES];
     /* 執行期 App-Linked Profile 臨時覆寫（不覆寫 Flash 的 active_profile，切出遊戲即還原） */
     bool linked_profile_active;
     uint8_t linked_profile_idx;
@@ -222,6 +250,7 @@ typedef struct {
     bool config_dirty;
     bool save_requested;
     bool reload_requested;
+    bool soft_reset_requested; /* SOFT_RESET (cmd 25): 先落盤再軟重連 USB（不放棄未存設定） */
     bool enter_bootloader_requested;
     bool rgb_sleeping;         /* 主迴圈回報目前是否處於待機熄燈狀態（供 Heartbeat f3） */
     bool host_confirmed_alive; /* 主機發送任意有效封包即標記已連線，用於解除開機自動回退保護 */

@@ -1,0 +1,149 @@
+# MonsGeek M1 V5 TMR (RongYuan RY5088 / Artery AT32F405, verified dev_id=2679)
+#
+# Hardware verified from firmware_2679_v402.bin + flash_256k.bin + live HID probe:
+#   - dev_id = 2679 (ry5088_m1v5heb_soc_8k_dfn4), Stock USB 3151:5030, Bootloader 3151:502A
+#   - USB Controller: AT32F405 internal OTG_HS (0x40040000, 480 Mbps High-Speed, true 8000 Hz)
+#   - Analog TMR Matrix: 15-col shift register (PA4/PA5/PA6) x 6-row mux (PC6/PC7/PC8)
+#     -> ADC1_IN2 (PA2 @ 27 MHz, 7.5-cycle sample = 0.74 us), 82 active physical keys
+#   - Power pins: PC4 LOW on USB (per 0x08017494), PC5 HIGH (5V/LED rail @ 0x0801749E),
+#     PC14 HIGH (analog rail @ 0x0801752C), PB13 HIGH (WS2812 5V MOSFET @ 0x080174B0)
+#   - RGB LEDs: 82x WS2812B on SPI2 MOSI (PA10 AF5) + DMA1, exact serpentine map 0x08022239
+#   - Rotary Encoder: Quadrature A=PB2, B=PB12 (per 0x08019178) -> Consumer Vol Up/Down
+
+[board]
+id = "m1v5_tmr_2679"
+name = "MonsGeek M1 V5 TMR (2679)"
+mcu = "AT32F405RCT7"
+known_dev_ids = [2679]
+has_wireless_coprocessor = true
+usb_high_speed = true
+pc45_active_low = true
+has_encoder = true
+
+[memory]
+# Preserve stock RY5088 IAP bootloader (0x08000000-0x08004FFF) & factory TMR cal (0x08032000-0x080377FF)
+app_origin = 0x08005200
+app_max_size = 0x22E00
+boot_mailbox_addr = 0x08004800
+config_sector_addr = 0x08028000
+calibration_sector_addr = 0x08032000
+
+[usb]
+# Emulates Wooting 80HE ARM (PID 0x1400 Xbox / 0x1401 Classic / 0x1402 NoGamepad, requiresVerification=false)
+# -> Native Wootility 8000 Hz (0.125 ms) High-Speed toggle (supportsUSBHighSpeed=true)
+# -> Native 6x17 TKL/75% layout (all 82 keys mapped with zero phantom numpad!) + 4 RGB layers
+# Underlying USB transport defaults to USB 2.0 High-Speed 480 Mbps 8000 Hz (125 us),
+# and supports Wootility Settings -> Polling Rate (8000 Hz / 1000 Hz via ForceFS).
+vid = 0x31E3
+pid = 0x1401
+bcd_device = 0x0260
+manufacturer = "Wooting"
+product = "Wooting 80HE (M1 V5 TMR CFW)"
+serial_default = "A02B2401M1V5H26790"
+polling_rate_hz = 8000
+force_8k = false
+
+[matrix]
+cols = 15
+rows = 6
+key_count = 82
+adc_channel = 2
+settle_col_cycles = 1296    # 6.0 us @ 216 MHz (clean M1 V5 TMR 82-key column settle)
+settle_mux_cycles = 648     # 3.0 us @ 216 MHz (3x stock 1.0 us; eliminates row->row+1 mux RC bleed)
+adc_sampletime = 4          # ADC_SAMPLETIME_41_5 (1.54 us S&H @ 27 MHz; stock 2679 uses 28.5 = 1.06 us)
+fallback_key_site = 0       # Esc is at site 0 (col=0, row=0); hold on plug-in -> 3151:502A bootloader
+woot_matrix_cols = 17
+woot_row_offset = 0
+
+# Exact 82 active scan sites from flash_256k.bin (0x28800), ordered row-major (row 0..5, col 0..14)
+active_sites = [
+  # Row 0 (14 keys): Esc, F1..F12, Delete
+   0,  6, 12, 18, 24, 30, 36, 42, 48, 54, 60, 66, 72, 78,
+  # Row 1 (15 keys): Grave, 1..0, -, =, Backspace, Home
+   1,  7, 13, 19, 25, 31, 37, 43, 49, 55, 61, 67, 73, 79, 85,
+  # Row 2 (15 keys): Tab, Q..P, [, ], \, PgUp
+   2,  8, 14, 20, 26, 32, 38, 44, 50, 56, 62, 68, 74, 80, 86,
+  # Row 3 (14 keys): Caps, A..L, ;, ', Enter, PgDn
+   3,  9, 15, 21, 27, 33, 39, 45, 51, 57, 63, 69, 81, 87,
+  # Row 4 (14 keys): LShift, Z..M, ,, ., /, RShift, Up, End
+   4, 16, 22, 28, 34, 40, 46, 52, 58, 64, 70, 76, 82, 88,
+  # Row 5 (10 keys): LCtrl, LWin, LAlt, Space, RAlt, Fn, RCtrl, Left, Down, Right
+   5, 17, 23, 41, 59, 65, 71, 77, 83, 89,
+]
+
+# Exact 82 default USB HID Usage IDs (0x00 = Fn layer key)
+default_keycodes = [
+  # Row 0: Esc, F1..F12, Delete
+  0x29, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x4C,
+  # Row 1: `, 1..0, -, =, Backspace, Home
+  0x35, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2A, 0x4A,
+  # Row 2: Tab, Q..P, [, ], \, PgUp
+  0x2B, 0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x31, 0x4B,
+  # Row 3: Caps, A..L, ;, ', Enter, PgDn
+  0x39, 0x04, 0x16, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x28, 0x4E,
+  # Row 4: LShift, Z..M, ,, ., /, RShift, Up, End
+  0xE1, 0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0xE5, 0x52, 0x4D,
+  # Row 5: LCtrl, LWin, LAlt, Space, RAlt, Fn(0x00), RCtrl, Left, Down, Right
+  0xE0, 0xE3, 0xE2, 0x2C, 0xE6, 0x00, 0xE4, 0x50, 0x51, 0x4F,
+]
+
+# Exact Wooting 80HE (6x17) ANSI visual matrix coordinates so every keycap matches in Wootility!
+# Nav cluster: End=(0,15), Home=(1,15), PgUp=(1,16), Delete=(2,15), PgDn=(2,16)
+wooting_row = [
+  # Row 0: Esc, F1..F12, Delete(r2,c15)
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+  # Row 1: `, 1..0, -, =, Backspace(r1,c14), Home(r1,c15)
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  # Row 2: Tab, Q..P, [, ], \(r2,c14), PgUp(r1,c16)
+  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1,
+  # Row 3: Caps, A..L, ;, ', Enter(r3,c14), PgDn(r2,c16)
+  3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2,
+  # Row 4: LShift, Z..M, ,, ., /, RShift(r4,c14), Up(r4,c15), End(r0,c15)
+  4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0,
+  # Row 5: LCtrl, LWin, LAlt, Space, RAlt, Fn, RCtrl(r5,c12), Left(r5,c14), Down(r5,c15), Right(r5,c16)
+  5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+]
+wooting_col = [
+  # Row 0: Esc(0), F1..F4(1..4), F5..F8(5..8), [gap 9], F9..F12(10..13), Delete(15)
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 15,
+  # Row 1: `(0), 1..0(1..10), -(11), =(12), Backspace(14), Home(15)
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15,
+  # Row 2: Tab(0), Q..P(1..10), [(11), ](12), \(14), PgUp(16)
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16,
+  # Row 3: Caps(0), A..L(1..9), ;(10), '(11), Enter(14), PgDn(16)
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 16,
+  # Row 4: LShift(0), Z..M(2..8), ,(9), .(10), /(11), RShift(14), Up(15), End(15)
+  0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 15,
+  # Row 5: LCtrl(0), LWin(1), LAlt(2), Space(6), RAlt(10), Fn(11), RCtrl(12), Left(14), Down(15), Right(16)
+  0, 1, 2, 6, 10, 11, 12, 14, 15, 16,
+]
+
+[hall]
+# Verified on live 2679 TMR: pressing key decreases ADC count (travel = baseline - raw)
+press_decreases = true
+full_travel_cmm = 340       # Stock Akko AstroLink Magnetic TMR switches (exact 3.40 mm total travel)
+default_switch_type = 28    # Wootility SwitchType 28 = Akko Astrolink (68 x 0.05 mm = 3.40 mm)
+assumed_span = 550          # Fallback span if factory cal (0x08032000) absent
+noise_band = 12             # Tighter TMR noise floor (lower drift than Hall)
+default_actuation_cmm = 150 # Safe 1.50 mm typing default (Wootility can tune down to 0.10 mm)
+default_release_cmm = 140   # 0.10 mm hysteresis
+default_rt_press_cmm = 20   # 0.20 mm Rapid Trigger
+default_rt_release_cmm = 20
+default_top_deadzone_cmm = 8
+default_bottom_deadzone_cmm = 10
+
+[rgb]
+led_count = 82
+max_brightness = 255
+target_fps = 60
+# Exact 82-LED serpentine chain verified from firmware_2679_v402.bin @ 0x08022239
+# Row 0 (L->R: 0..13), Row 1 (R->L: 28..14), Row 2 (L->R: 29..43),
+# Row 3 (R->L: 57..44), Row 4 (L->R: 58..71), Row 5 (R->L: 81..72)
+chain_to_key = [
+   0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13,
+  28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14,
+  29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+  57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44,
+  58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+  81, 80, 79, 78, 77, 76, 75, 74, 73, 72,
+]

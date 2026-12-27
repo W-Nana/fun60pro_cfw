@@ -133,6 +133,15 @@ static uint8_t abs_diff_u8(uint8_t a, uint8_t b) {
     return (a > b) ? (uint8_t)(a - b) : (uint8_t)(b - a);
 }
 
+static uint8_t find_indicator_key_idx(uint8_t base_hid) {
+    for (uint8_t i = 0U; i < CFW_RGB_LED_COUNT && i < CFW_MATRIX_KEY_COUNT; ++i) {
+        if (CFW_BOARD_DEFAULT_KEYCODES[i] == base_hid) {
+            return i;
+        }
+    }
+    return 0xFFU;
+}
+
 static void encode_byte_ws2812(uint8_t *dst, uint8_t val) {
     memcpy(&dst[0], k_ws2812_nibble_lut[val >> 4], 4U);
     memcpy(&dst[4], k_ws2812_nibble_lut[val & 0x0FU], 4U);
@@ -145,7 +154,12 @@ void cfw_rgb_profile_default(cfw_rgb_profile_t *profile) {
     memset(profile, 0, sizeof(*profile));
     profile->effect = CFW_RGB_EFFECT_WAVE;
     profile->overlay_effect = CFW_RGB_EFFECT_OFF;
+#if CFW_RGB_LED_COUNT > 64U
+    /* 82-LED boards (M1 V5 TMR): vivid default brightness within USB power budget */
     profile->brightness = 180U;
+#else
+    profile->brightness = 180U;
+#endif
     profile->speed = 5U;
     profile->direction = 0U;
     profile->palette = 0U;
@@ -269,19 +283,21 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
             }
         }
         if (eff_bright > 0U) {
+            uint8_t caps_idx = find_indicator_key_idx(0x39U);
+            uint8_t fn_idx = find_indicator_key_idx(0x00U);
             if (((state->kb_leds & 0x02U) != 0U) && profile->caps_color_565 != 0xFFFFU &&
-                28U < CFW_RGB_LED_COUNT) {
+                caps_idx < CFW_RGB_LED_COUNT) {
                 cfw_rgb_color_t ic = cfw_rgb_from_rgb565(profile->caps_color_565);
-                state->frame_keys[28].r = scale_u8(ic.r, eff_bright);
-                state->frame_keys[28].g = scale_u8(ic.g, eff_bright);
-                state->frame_keys[28].b = scale_u8(ic.b, eff_bright);
+                state->frame_keys[caps_idx].r = scale_u8(ic.r, eff_bright);
+                state->frame_keys[caps_idx].g = scale_u8(ic.g, eff_bright);
+                state->frame_keys[caps_idx].b = scale_u8(ic.b, eff_bright);
             }
             if (state->fn_locked && profile->fn_lock_color_565 != 0xFFFFU &&
-                58U < CFW_RGB_LED_COUNT) {
+                fn_idx < CFW_RGB_LED_COUNT) {
                 cfw_rgb_color_t fc = cfw_rgb_from_rgb565(profile->fn_lock_color_565);
-                state->frame_keys[58].r = scale_u8(fc.r, eff_bright);
-                state->frame_keys[58].g = scale_u8(fc.g, eff_bright);
-                state->frame_keys[58].b = scale_u8(fc.b, eff_bright);
+                state->frame_keys[fn_idx].r = scale_u8(fc.r, eff_bright);
+                state->frame_keys[fn_idx].g = scale_u8(fc.g, eff_bright);
+                state->frame_keys[fn_idx].b = scale_u8(fc.b, eff_bright);
             }
         }
         return;
@@ -604,20 +620,23 @@ void cfw_rgb_render_analog(cfw_rgb_state_t *state, const cfw_rgb_profile_t *prof
         }
     }
 
-    /* 套用 CapsLock（key 28）與 FnLock（key 58）指示燈高亮色（僅於未受主機接管且非 0xFFFF 時） */
+    /* 套用 CapsLock 與 FnLock 指示燈高亮色（自動依板級鍵碼定位，支援 60% / 75% 等任意佈局） */
     if (!state->host_control_active && profile->brightness > 0U) {
+        uint8_t caps_idx = find_indicator_key_idx(0x39U);
+        uint8_t fn_idx = find_indicator_key_idx(0x00U);
         if (((state->kb_leds & 0x02U) != 0U) && profile->caps_color_565 != 0xFFFFU &&
-            28U < CFW_RGB_LED_COUNT) {
+            caps_idx < CFW_RGB_LED_COUNT) {
             cfw_rgb_color_t ic = cfw_rgb_from_rgb565(profile->caps_color_565);
-            state->frame_keys[28].r = scale_u8(ic.r, profile->brightness);
-            state->frame_keys[28].g = scale_u8(ic.g, profile->brightness);
-            state->frame_keys[28].b = scale_u8(ic.b, profile->brightness);
+            state->frame_keys[caps_idx].r = scale_u8(ic.r, profile->brightness);
+            state->frame_keys[caps_idx].g = scale_u8(ic.g, profile->brightness);
+            state->frame_keys[caps_idx].b = scale_u8(ic.b, profile->brightness);
         }
-        if (state->fn_locked && profile->fn_lock_color_565 != 0xFFFFU && 58U < CFW_RGB_LED_COUNT) {
+        if (state->fn_locked && profile->fn_lock_color_565 != 0xFFFFU &&
+            fn_idx < CFW_RGB_LED_COUNT) {
             cfw_rgb_color_t fc = cfw_rgb_from_rgb565(profile->fn_lock_color_565);
-            state->frame_keys[58].r = scale_u8(fc.r, profile->brightness);
-            state->frame_keys[58].g = scale_u8(fc.g, profile->brightness);
-            state->frame_keys[58].b = scale_u8(fc.b, profile->brightness);
+            state->frame_keys[fn_idx].r = scale_u8(fc.r, profile->brightness);
+            state->frame_keys[fn_idx].g = scale_u8(fc.g, profile->brightness);
+            state->frame_keys[fn_idx].b = scale_u8(fc.b, profile->brightness);
         }
     }
 }
@@ -638,11 +657,35 @@ void cfw_rgb_encode_ws2812(const cfw_rgb_color_t key_colors[CFW_RGB_LED_COUNT],
         return;
     }
 
+#if CFW_RGB_LED_COUNT > 64U
+    /*
+     * 82-LED USB 5V power-budget limiter (28,000 channel-sum cap, ~45% of 82-LED full white
+     * vs stock 2679's 48,708 cap): preserves vivid full-saturation colors and Tachyon LEDs
+     * without crushing brightness while keeping USB 5V / analog VDDA rail rock-solid.
+     */
+    const uint32_t max_total_sum = 28000UL;
+    uint32_t total_sum = 0UL;
+    for (uint32_t i = 0U; i < CFW_RGB_LED_COUNT; ++i) {
+        total_sum += (uint32_t)key_colors[i].r + (uint32_t)key_colors[i].g + (uint32_t)key_colors[i].b;
+    }
+    uint32_t scale_q8 = 256UL;
+    if (total_sum > max_total_sum) {
+        scale_q8 = (max_total_sum << 8) / total_sum;
+    }
+#endif
+
     for (uint32_t chain_idx = 0U; chain_idx < CFW_RGB_LED_COUNT; ++chain_idx) {
         uint8_t key_idx = CFW_BOARD_LED_CHAIN_TO_KEY[chain_idx];
         cfw_rgb_color_t c = {0U, 0U, 0U};
         if (key_idx < CFW_RGB_LED_COUNT) {
             c = key_colors[key_idx];
+#if CFW_RGB_LED_COUNT > 64U
+            if (scale_q8 < 256UL) {
+                c.r = (uint8_t)(((uint32_t)c.r * scale_q8) >> 8);
+                c.g = (uint8_t)(((uint32_t)c.g * scale_q8) >> 8);
+                c.b = (uint8_t)(((uint32_t)c.b * scale_q8) >> 8);
+            }
+#endif
         }
         uint8_t *slot = &out_spi_buf[chain_idx * CFW_WS2812_BYTES_PER_LED];
         /* WS2812 線路順序為 GRB */

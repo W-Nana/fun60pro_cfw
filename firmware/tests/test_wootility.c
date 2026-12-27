@@ -583,8 +583,8 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
         0x8CU,
         0x01U, /* actuation = 0.40 mm */
     };
-    ctx.per_key_act_mask[0] = 0ULL;
-    ctx.per_key_rt_mask[0] = 0ULL;
+    cfw_keymask_clear(&ctx.per_key_act_mask[0]);
+    cfw_keymask_clear(&ctx.per_key_rt_mask[0]);
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
                       cfw_woot_handle_output_packet(&ctx, out_kbase_cont, sizeof(out_kbase_cont),
                                                     resp, sizeof(resp), &resp_len));
@@ -769,12 +769,21 @@ static void test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf(void) {
         0x7AU};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_output_packet(&ctx, out_hs, sizeof(out_hs), resp,
                                                                  sizeof(resp), &resp_len));
+#if defined(CFW_USB_FORCE_8K) && CFW_USB_FORCE_8K
+    CFW_ASSERT_EQ_UINT(1U, cfg.hs_mode);
+    CFW_ASSERT_EQ_UINT(8000U, cfg.polling_rate_hz);
+    const uint8_t get_hs[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 81U, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_hs, sizeof(get_hs), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(1U, resp[7]);
+#else
     CFW_ASSERT_EQ_UINT(0U, cfg.hs_mode);
     CFW_ASSERT_EQ_UINT(1000U, cfg.polling_rate_hz);
     const uint8_t get_hs[7] = {CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, 81U, 0U, 0U, 0U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, get_hs, sizeof(get_hs), resp,
                                                           sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(0U, resp[7]);
+#endif
 
     /* 驗證 OUT 0x0B (Live RGB 整幀 6×21 = 252B) 與 OUT 0x1B (Fn1 RGB Layer) + cmd=57 讀回 */
     uint8_t out_live[4U + 252U];
@@ -1550,20 +1559,23 @@ static void test_woot_bench_stats_and_all_raw_adc(void) {
     CFW_ASSERT_EQ_UINT(1UL, ctx.perf.sw_post_avg_us);
 
     const uint8_t req_b6_bad_a3[7] = {
-        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SCAN_TIMING, 1U, 0U, 0U, 3U};
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SCAN_TIMING, 1U, 0U, 0U, 7U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
                       cfw_woot_handle_packet(&ctx, req_b6_bad_a3, sizeof(req_b6_bad_a3), resp,
                                              sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_ERROR, resp[4]);
 
-    /* 驗證所有自定義修改類 Feature 指令均遞增 write_seq 觸發主迴圈快取刷新 */
+    /* 驗證所有自定義修改類 Feature 指令均遞增 write_seq 與 save_tracker 並同步更新 release_cmm */
     uint32_t seq = ctx.write_seq;
+    uint32_t st0 = cfg.profiles[0].save_tracker;
     const uint8_t req_set_hall[7] = {
         CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SET_KEY_HALL, 0U, 0x01U, 80U, 0U};
     CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_set_hall, sizeof(req_set_hall),
                                                           resp, sizeof(resp), &resp_len));
     CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
     CFW_ASSERT_TRUE(ctx.write_seq > seq);
+    CFW_ASSERT_TRUE(cfg.profiles[0].save_tracker > st0);
+    CFW_ASSERT_EQ_UINT(65U, cfg.profiles[0].hall[0].release_cmm);
 
     seq = ctx.write_seq;
     const uint8_t req_set_tach[7] = {
@@ -1606,6 +1618,125 @@ static void test_woot_bench_stats_and_all_raw_adc(void) {
     CFW_ASSERT_TRUE(ctx.write_seq > seq);
 }
 
+static void test_woot_gamepad_disable_soft_reset_and_force_8k(void) {
+    cfw_config_blob_t cfg;
+    cfw_config_load_defaults(&cfg);
+    cfg.gamepad_mode = 2U; /* Classic Gamepad */
+
+    cfw_woot_ctx_t ctx;
+    cfw_woot_init(&ctx, CFW_USB_VID, cfw_usb_pid_for_gamepad_mode(cfg.gamepad_mode), &cfg, NULL,
+                  NULL);
+
+    uint8_t resp[64];
+    size_t resp_len = 0U;
+
+    /* 模擬 Wootility 關閉 Gamepad Mode（usb_mode=2 NoGamepad）並帶 force_fs=1, gp_poll=0 */
+    const uint8_t out_no_gp[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x07U,
+        0x08U, /* byte 0: bit3=ForceFS=1, bit4=0 (NKRO) */
+        0x00U,
+        0x00U,
+        0x00U,
+        0x11U,
+        0x00U,
+        (uint8_t)(2U << 1), /* byte 6: usb_mode=2 (NoGamepad), gp_poll=0 (4ms) */
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_no_gp, sizeof(out_no_gp), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, cfg.gamepad_mode);
+    CFW_ASSERT_TRUE(ctx.save_requested);
+    CFW_ASSERT_TRUE(ctx.soft_reset_requested);
+    CFW_ASSERT_TRUE(!ctx.reload_requested);
+#if defined(CFW_USB_FORCE_8K) && CFW_USB_FORCE_8K
+    CFW_ASSERT_EQ_UINT(8000U, cfg.polling_rate_hz);
+    CFW_ASSERT_EQ_UINT(1U, cfg.hs_mode);
+    CFW_ASSERT_EQ_UINT(0U, cfg.usb_force_fs);
+#else
+    /* ForceFS=1 -> 1000 Hz (bInterval=4) */
+    CFW_ASSERT_EQ_UINT(1U, cfg.usb_force_fs);
+    CFW_ASSERT_EQ_UINT(1000U, cfg.polling_rate_hz);
+    CFW_ASSERT_EQ_UINT(4U, cfw_usb_polling_to_hs_binterval(cfg.polling_rate_hz));
+
+    /* 再由 Wootility Settings 切回 8000 Hz (ForceFS=0, 即使 Gamepad=NoGamepad & gp_poll=1) */
+    ctx.soft_reset_requested = false;
+    const uint8_t out_8k[] = {
+        1U,
+        CFW_WOOT_MAGIC_0,
+        CFW_WOOT_MAGIC_1,
+        0x07U,
+        0x00U, /* byte 0: bit3=ForceFS=0 (8000 Hz), bit4=0 (NKRO) */
+        0x00U,
+        0x00U,
+        0x00U,
+        0x11U,
+        0x00U,
+        (uint8_t)((2U << 1) | (1U << 3)), /* byte 6: usb_mode=2 (NoGamepad), gp_poll=1 */
+    };
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK,
+                      cfw_woot_handle_output_packet(&ctx, out_8k, sizeof(out_8k), resp,
+                                                    sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(0U, cfg.usb_force_fs);
+    CFW_ASSERT_EQ_UINT(8000U, cfg.polling_rate_hz);
+    CFW_ASSERT_EQ_UINT(1U, cfw_usb_polling_to_hs_binterval(cfg.polling_rate_hz));
+    CFW_ASSERT_TRUE(ctx.soft_reset_requested);
+#endif
+
+    /* Wootility 緊接送出 SOFT_RESET (cmd 25)：絕不可清除 save_requested 或觸發 reload_requested */
+    const uint8_t req_soft[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_SOFT_RESET, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_soft, sizeof(req_soft), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(CFW_WOOT_WIRE_SUCCESS, resp[4]);
+    CFW_ASSERT_TRUE(ctx.save_requested);
+    CFW_ASSERT_TRUE(ctx.soft_reset_requested);
+    CFW_ASSERT_TRUE(!ctx.reload_requested);
+
+    /* 讀回 DEVICE_SETTINGS (cmd 19)：確認 usb_mode == 2 (NoGamepad) */
+    const uint8_t req_ds[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_GET_DEVICE_SETTINGS, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_ds, sizeof(req_ds), resp,
+                                                          sizeof(resp), &resp_len));
+    CFW_ASSERT_EQ_UINT(7U, resp[5]);
+    CFW_ASSERT_EQ_UINT(2U, (uint8_t)((resp[7U + 6U] >> 1) & 0x03U));
+#if defined(CFW_USB_FORCE_8K) && CFW_USB_FORCE_8K
+    CFW_ASSERT_EQ_UINT(0U, (uint8_t)(resp[7U] & 0x08U));
+    CFW_ASSERT_EQ_UINT(2U, (uint8_t)((resp[7U + 6U] >> 3) & 0x03U));
+#endif
+
+    /* 驗證 NoGamepad 動態 PID（base | 2）與 IF0 Vendor 0xFF00 描述子（不向 OS 註冊手把） */
+    uint16_t expected_no_gp_pid = (uint16_t)((CFW_USB_PID & 0xFFF0U) | 0x0002U);
+    CFW_ASSERT_EQ_UINT(expected_no_gp_pid, cfw_usb_pid_for_gamepad_mode(0U));
+    size_t dlen = 0U;
+    const uint8_t *ddesc = cfw_usb_get_device_desc_for_mode(0U, &dlen);
+    CFW_ASSERT_EQ_UINT(18U, dlen);
+    CFW_ASSERT_EQ_UINT(expected_no_gp_pid, (uint16_t)(ddesc[10] | ((uint16_t)ddesc[11] << 8)));
+
+    size_t rlen = 0U;
+    const uint8_t *if0_no_gp = cfw_usb_get_hid_report_desc_for_mode(0U, 0U, &rlen);
+    CFW_ASSERT_TRUE(if0_no_gp != NULL && rlen >= 3U);
+    CFW_ASSERT_EQ_UINT(0x06U, if0_no_gp[0]); /* Usage Page (Vendor) */
+    CFW_ASSERT_EQ_UINT(0x00U, if0_no_gp[1]);
+    CFW_ASSERT_EQ_UINT(0xFFU, if0_no_gp[2]);
+
+    size_t clen = 0U;
+    const uint8_t *cdesc = cfw_usb_get_config_desc_ex(8000U, 0U, &clen);
+    CFW_ASSERT_TRUE(cdesc != NULL && clen >= 59U);
+    CFW_ASSERT_EQ_UINT((uint16_t)rlen, (uint16_t)(cdesc[25] | ((uint16_t)cdesc[26] << 8)));
+    CFW_ASSERT_EQ_UINT(1U, cdesc[58]); /* IF1 Keyboard bInterval = 1 (8000 Hz) */
+
+    /* 驗證 RELOAD_PROFILE (cmd 38) 仍維持原本行為：清除 save_requested 並設定 reload_requested */
+    const uint8_t req_reload[7] = {
+        CFW_WOOT_MAGIC_0, CFW_WOOT_MAGIC_1, CFW_WOOT_CMD_RELOAD_PROFILE, 0U, 0U, 0U, 0U};
+    CFW_ASSERT_EQ_INT(CFW_WOOT_OK, cfw_woot_handle_packet(&ctx, req_reload, sizeof(req_reload),
+                                                          resp, sizeof(resp), &resp_len));
+    CFW_ASSERT_TRUE(ctx.reload_requested);
+    CFW_ASSERT_TRUE(!ctx.save_requested);
+}
+
 int main(void) {
     printf("執行 Wootility 60HE (v2) 協定與 USB 描述子核心單元測試...\n");
     CFW_RUN_TEST(test_woot_handshake_serial_and_update_mode);
@@ -1615,5 +1746,6 @@ int main(void) {
     CFW_RUN_TEST(test_woot_60he_v2_tachyon_polling_rappy_dks_and_perf);
     CFW_RUN_TEST(test_woot_linked_profiles_and_events);
     CFW_RUN_TEST(test_woot_bench_stats_and_all_raw_adc);
+    CFW_RUN_TEST(test_woot_gamepad_disable_soft_reset_and_force_8k);
     CFW_TEST_SUMMARY();
 }

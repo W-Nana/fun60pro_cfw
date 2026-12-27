@@ -11,6 +11,7 @@
 #include "cfw/keymap.h"
 #include "cfw/rgb.h"
 #include "cfw/storage.h"
+#include "cfw/usb_desc.h"
 #include "cfw/wootility.h"
 
 #include <stdbool.h>
@@ -90,6 +91,8 @@ static void warmup_and_seed_baselines(void) {
         }
         cfw_hall_cal_seed_baseline(&g_cal[k], avg, span, CFW_HALL_FULL_TRAVEL_CMM);
         g_hall_state[k].filtered_adc = avg;
+        g_hall_state[k].raw_prev1 = avg;
+        g_hall_state[k].raw_prev2 = avg;
         g_hall_state[k].filter_primed = true;
     }
 }
@@ -110,10 +113,15 @@ static bool check_boot_escape_fallback(void) {
     }
     uint32_t avg = sum / count;
     uint16_t esc_val = g_raw_adc[CFW_MATRIX_FALLBACK_KEY_SITE];
-#if CFW_HALL_PRESS_DECREASES
-    return (avg > 500UL) && ((uint32_t)esc_val + 450UL < avg);
+#if CFW_MATRIX_KEY_COUNT > 64U
+    const uint32_t esc_delta = 300UL;
 #else
-    return ((uint32_t)esc_val > avg + 450UL);
+    const uint32_t esc_delta = 450UL;
+#endif
+#if CFW_HALL_PRESS_DECREASES
+    return (avg > 500UL) && ((uint32_t)esc_val + esc_delta < avg);
+#else
+    return ((uint32_t)esc_val > avg + esc_delta);
 #endif
 }
 
@@ -121,6 +129,7 @@ int main(void) {
     /* 1. 時脈 216 MHz、DWT 週期計數器、1 kHz SysTick 與 27 MHz 極速磁軸掃描初始化 */
     bsp_system_init();
     bsp_keyscan_init();
+    bsp_encoder_init();
 
     /* 2. 硬體緊急回退鍵檢查（Bring-up 模式由 SysTick 中斷看門狗單一主導） */
 #if CFW_AUTO_FALLBACK_TIMEOUT_MS == 0UL
@@ -134,7 +143,21 @@ int main(void) {
     /* 3. 載入 Flash 持久化設定檔（空白、舊版 Schema 或損毀時自動載入 60HE v2 預設） */
     (void)cfw_storage_load(bsp_flash_ops(), CFW_MEM_CONFIG_SECTOR_ADDR, &g_config);
 
-    /* 4. 初始化磁軸狀態、校準、開機 8 幀暖機靜止基準、60HE v2 鍵位、RGB 與 Wootility 協定 */
+    /* 4. 先啟動 WS2812 RGB 並輸出初始燈效穩壓 60ms，再執行開機 8 幀暖機基準校準，
+     *    確保磁軸靜止基準與實際 RGB 供電負載完全一致，杜絕亮燈瞬間壓降誤觸發 */
+    cfw_rgb_state_init(&g_rgb_state);
+    bsp_rgb_init();
+    bsp_delay_ms(10UL); /* Let WS2812 5V rail (PB13) finish power-on reset before first frame */
+    {
+        uint8_t boot_prof =
+            (g_config.active_profile < CFW_MAX_PROFILES) ? g_config.active_profile : 0U;
+        cfw_rgb_render_analog(&g_rgb_state, &g_config.profiles[boot_prof].rgb, g_pressed,
+                              g_analog_u8, 0UL, g_config.profiles[boot_prof].tachyon_mode != 0U);
+        cfw_rgb_encode_ws2812(g_rgb_state.frame_keys, g_ws2812_buf);
+        bsp_rgb_send_frame(g_ws2812_buf);
+        bsp_delay_ms(60UL);
+    }
+
     for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
         cfw_hall_state_init(&g_hall_state[k]);
         cfw_hall_cal_init(&g_cal[k], CFW_HALL_PRESS_DECREASES != 0U);
@@ -151,8 +174,8 @@ int main(void) {
     }
 
     cfw_keymap_runtime_init(&g_keymap_rt);
-    cfw_rgb_state_init(&g_rgb_state);
-    cfw_woot_init(&g_woot_ctx, CFW_USB_VID, CFW_USB_PID, &g_config, &g_keymap_rt, &g_rgb_state);
+    cfw_woot_init(&g_woot_ctx, CFW_USB_VID, cfw_usb_pid_for_gamepad_mode(g_config.gamepad_mode),
+                  &g_config, &g_keymap_rt, &g_rgb_state);
     cfw_woot_bind_diagnostics(&g_woot_ctx, g_raw_adc, g_cal, g_hall_state);
     cfw_woot_bind_scan_timing(&g_woot_ctx, bsp_keyscan_get_diag(), bsp_keyscan_set_timing);
     cfw_woot_bind_thermal(&g_woot_ctx, &g_thermal_ctx);
@@ -161,8 +184,7 @@ int main(void) {
     bsp_read_mcu_uid(uid);
     cfw_woot_set_mcu_uid(&g_woot_ctx, uid);
 
-    /* 5. 初始化 WS2812 RGB 與 USB OTGHS（Wooting 60HE v2 8000 Hz 5 介面複合裝置） */
-    bsp_rgb_init();
+    /* 5. 初始化 USB OTGHS（Wooting 8000 Hz 5 介面複合裝置） */
     bsp_usb_init(&g_woot_ctx);
 
     uint32_t last_rgb_ms = 0UL;
@@ -174,6 +196,7 @@ int main(void) {
     bool dirty_timer_active = false;
     uint32_t last_write_ms = 0UL;
     uint32_t prev_write_seq = 0UL;
+    uint32_t prev_rgb_write_seq = 0UL;
     uint16_t prev_consumer_usage = 0U;
     uint8_t prev_mouse_buttons = 0U;
     uint8_t prev_system_control = 0U;
@@ -215,6 +238,33 @@ int main(void) {
             bsp_usb_poll_channel();
             bsp_delay_ms(20UL);
             bsp_enter_ry_bootloader();
+        }
+
+        /* 軟重設／USB 模式切換（Output 0x07 Gamepad Mode 變更或 SOFT_RESET cmd 25）：
+         * 先排空 15 ms USB 通道以吸收緊接在 Output 0x07 後送達的 SOFT_RESET 並完整送出 ACK，
+         * 再將待存設定即時落盤至 Flash，最後軟斷開／重連 USB 以單次乾淨切換 PID 與描述子 */
+        if (g_woot_ctx.soft_reset_requested) {
+            uint32_t drain_until = bsp_millis() + 15UL;
+            while ((int32_t)(bsp_millis() - drain_until) < 0) {
+                bsp_usb_poll_channel();
+            }
+            g_woot_ctx.soft_reset_requested = false;
+            if (g_woot_ctx.config_dirty || g_woot_ctx.save_requested) {
+                g_woot_ctx.save_requested = false;
+                g_woot_ctx.config_dirty = false;
+                dirty_timer_active = false;
+                (void)cfw_storage_save(bsp_flash_ops(), CFW_MEM_CONFIG_SECTOR_ADDR, &g_config);
+                cfw_woot_flush_deferred_events(&g_woot_ctx);
+            }
+            g_woot_ctx.pid = cfw_usb_pid_for_gamepad_mode(g_config.gamepad_mode);
+            bsp_usb_soft_reconnect();
+            cfw_woot_sync_cache(&g_woot_ctx);
+            tachyon_rgb_synced = false;
+            prof_cache_valid = false;
+            gp_is_neutral = false;
+            force_keymap_rebuild = true;
+            force_gp_rebuild = true;
+            prev_usb_ready = false;
         }
 
         /* 放棄未存檔修改：從 Flash 重新載入已保存設定並刷新快取與 Linked 狀態 */
@@ -282,7 +332,7 @@ int main(void) {
         bool tachyon = (active_prof->tachyon_mode != 0U);
         bool gamepad_enabled = (g_config.gamepad_mode != 0U);
 
-        /* Tachyon Mode 極致延遲最佳化：強制零濾波直通（filter_shift=0）消除一切平滑相移 */
+        /* Tachyon Mode 極致延遲最佳化：強制零濾波直通（filter_shift=0，實測 82 鍵 TMR 峰對峰雜訊 <= 8 LSB） */
         uint8_t eff_filter_shift = tachyon ? 0U : g_config.adc_filter_shift;
         cfw_hall_stream_ctx_t pctx = {
             .states = g_hall_state,
@@ -468,25 +518,79 @@ int main(void) {
             }
         }
 
-        /* IF3 多媒體／滑鼠按鍵／系統電源控制（僅狀態變更時送出，同一端點分時送出） */
-        if (g_keymap_rt.consumer_usage != prev_consumer_usage) {
-            if (bsp_usb_send_controls(g_keymap_rt.consumer_usage)) {
-                prev_consumer_usage = g_keymap_rt.consumer_usage;
+        /* Hardware Rotary Encoder (M1 V5 TMR PB2/PB12 CW/CCW -> Vol Up/Down, PB10 Press -> Mute / Fn+Play-Pause)
+         * Queued 4ms ON / 4ms OFF pulse generator so rapid spins register 100% of detents without coalescing. */
+        {
+            static int8_t enc_vol_queue = 0;
+            static uint16_t enc_btn_queued = 0U;
+            static uint16_t enc_active_usage = 0U;
+            static uint32_t enc_phase_until_ms = 0UL;
+            static bool enc_in_gap = false;
+
+            int8_t enc_delta = bsp_encoder_poll();
+            if (enc_delta > 0 && enc_vol_queue < 16) {
+                enc_vol_queue++;
+            } else if (enc_delta < 0 && enc_vol_queue > -16) {
+                enc_vol_queue--;
             }
-        } else if (g_keymap_rt.mouse_buttons != prev_mouse_buttons) {
-            if (bsp_usb_send_mouse(g_keymap_rt.mouse_buttons)) {
-                prev_mouse_buttons = g_keymap_rt.mouse_buttons;
+            if (bsp_encoder_poll_button(now_ms)) {
+                enc_btn_queued = (g_keymap_rt.active_layer_mask != 0U) ? 0x00CDU : 0x00E2U;
             }
-        } else if (g_keymap_rt.system_control != prev_system_control) {
-            if (bsp_usb_send_system(g_keymap_rt.system_control)) {
-                prev_system_control = g_keymap_rt.system_control;
+
+            if (enc_active_usage != 0U) {
+                if ((int32_t)(now_ms - enc_phase_until_ms) >= 0) {
+                    enc_active_usage = 0U;
+                    enc_in_gap = true;
+                    enc_phase_until_ms = now_ms + 4UL;
+                }
+            } else if (enc_in_gap) {
+                if ((int32_t)(now_ms - enc_phase_until_ms) >= 0) {
+                    enc_in_gap = false;
+                }
+            } else if (enc_btn_queued != 0U) {
+                enc_active_usage = enc_btn_queued;
+                enc_btn_queued = 0U;
+                enc_phase_until_ms = now_ms + 12UL;
+            } else if (enc_vol_queue > 0) {
+                enc_vol_queue--;
+                enc_active_usage = 0x00E9U; /* HID Consumer Volume Increment */
+                enc_phase_until_ms = now_ms + 4UL;
+            } else if (enc_vol_queue < 0) {
+                enc_vol_queue++;
+                enc_active_usage = 0x00EAU; /* HID Consumer Volume Decrement */
+                enc_phase_until_ms = now_ms + 4UL;
+            }
+
+            uint16_t desired_consumer =
+                (g_keymap_rt.consumer_usage != 0U) ? g_keymap_rt.consumer_usage : enc_active_usage;
+            /* IF3 多媒體／滑鼠按鍵／系統電源控制（僅狀態變更時送出，同一端點分時送出） */
+            if (desired_consumer != prev_consumer_usage) {
+                if (bsp_usb_send_controls(desired_consumer)) {
+                    prev_consumer_usage = desired_consumer;
+                }
+            } else if (g_keymap_rt.mouse_buttons != prev_mouse_buttons) {
+                if (bsp_usb_send_mouse(g_keymap_rt.mouse_buttons)) {
+                    prev_mouse_buttons = g_keymap_rt.mouse_buttons;
+                }
+            } else if (g_keymap_rt.system_control != prev_system_control) {
+                if (bsp_usb_send_system(g_keymap_rt.system_control)) {
+                    prev_system_control = g_keymap_rt.system_control;
+                }
             }
         }
 
         /* 處理 Wootility 設定通道回應 */
         bsp_usb_poll_channel();
 
-        /* Phase 4 磁軸雙向共模溫漂補償（250 ms）與 AT32F405 CH16/CH17 溫壓補償（1000 ms） */
+        /* Phase 4 快速共模壓降保護（16 ms）、雙向共模溫漂補償（250 ms）與 CH16/CH17 溫壓補償（1000 ms） */
+        {
+            static uint32_t last_rail_guard_ms = 0UL;
+            if ((now_ms - last_rail_guard_ms) >= 16UL) {
+                last_rail_guard_ms = now_ms;
+                (void)cfw_hall_thermal_guard_rail(&g_thermal_ctx, g_cal, g_hall_state,
+                                                  CFW_MATRIX_KEY_COUNT);
+            }
+        }
         if ((now_ms - last_thermal_common_ms) >= CFW_THERMAL_COMMON_INTERVAL_MS) {
             last_thermal_common_ms = now_ms;
             (void)cfw_hall_thermal_track_common(&g_thermal_ctx, g_cal, g_hall_state,
@@ -545,7 +649,7 @@ int main(void) {
         g_woot_ctx.rgb_sleeping = (idle_tier == 2U);
         if (cur_kb_leds != prev_kb_leds || cur_fn_locked != prev_fn_locked ||
             g_keymap_rt.active_layer_mask != prev_layer_mask || idle_tier != prev_idle_tier ||
-            active_prof_idx != prev_rgb_prof) {
+            active_prof_idx != prev_rgb_prof || g_woot_ctx.write_seq != prev_rgb_write_seq) {
             tachyon_rgb_synced = false;
         }
         uint32_t rgb_interval = (tachyon && tachyon_rgb_synced && !g_rgb_state.host_control_active)
@@ -558,6 +662,7 @@ int main(void) {
             prev_layer_mask = g_keymap_rt.active_layer_mask;
             prev_idle_tier = idle_tier;
             prev_rgb_prof = active_prof_idx;
+            prev_rgb_write_seq = g_woot_ctx.write_seq;
             g_rgb_state.kb_leds = cur_kb_leds;
             g_rgb_state.fn_locked = cur_fn_locked;
             g_rgb_state.active_layer_mask = g_keymap_rt.active_layer_mask;

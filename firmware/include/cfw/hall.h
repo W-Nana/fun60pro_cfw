@@ -102,6 +102,8 @@ typedef struct {
 
 typedef struct {
     uint16_t filtered_adc; /* 自適應低延遲濾波後 ADC 讀值 */
+    uint16_t raw_prev1;    /* 前 1 幀原始 ADC（3-point median 脈衝雜訊濾波） */
+    uint16_t raw_prev2;    /* 前 2 幀原始 ADC（3-point median 脈衝雜訊濾波） */
     uint16_t travel_cmm;   /* 當前估算有效行程（0 .. full_travel_cmm） */
     uint16_t extremum_cmm; /* Rapid Trigger 追蹤之波峰／波谷極值 */
     uint8_t analog_u8;     /* 經 Analog Curve 映射後之 8-bit 類比深度（0..255） */
@@ -235,6 +237,10 @@ void cfw_hall_thermal_init(cfw_hall_thermal_ctx_t *tctx);
  *   - 以全盤未按鍵偏移之中位數即時雙向修正 PCB / RGB 發熱造成的系統性零點漂移
  *   - 單鍵連續 4 秒靜止不動且微幅偏移 (< 12 LSB) 時緩慢雙向收斂，絕不干擾輕壓
  */
+/* Fast bulk common-mode power-rail shift guard (safe to run every ~16 ms) */
+int16_t cfw_hall_thermal_guard_rail(cfw_hall_thermal_ctx_t *tctx, cfw_hall_calibration_t *cals,
+                                    const cfw_hall_key_state_t *states, uint8_t key_count);
+
 int16_t cfw_hall_thermal_track_common(cfw_hall_thermal_ctx_t *tctx, cfw_hall_calibration_t *cals,
                                       const cfw_hall_key_state_t *states, uint8_t key_count);
 

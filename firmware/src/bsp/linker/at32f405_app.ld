@@ -13,14 +13,14 @@
 
 ENTRY(Reset_Handler)
 
-_estack         = 0x20019800; /* 102 KB SRAM 頂端（0x20000000 + 0x19800） */
+_estack         = 0x20018000; /* 96 KB 預設 SRAM 頂端（0x20000000 + 0x18000，相容所有未改 EOPB0 之 AT32F405） */
 _Min_Heap_Size  = 0x400;      /* 最小堆積保留 1 KB */
 _Min_Stack_Size = 0x800;      /* 最小堆疊保留 2 KB */
 
 MEMORY
 {
     FLASH (rx)  : ORIGIN = 0x08005200, LENGTH = 0x20600
-    RAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 102K
+    RAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 96K
 }
 
 SECTIONS

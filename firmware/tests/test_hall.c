@@ -603,6 +603,74 @@ static void test_hall_round1_review_regressions(void) {
     CFW_ASSERT_EQ_UINT(255U, null_analog[0]);
 }
 
+static void test_no_bottom_adc_ratchet_under_resting_noise(void) {
+    /* 長時間靜置雜訊 (±3 LSB) + 週期共模溫補不可將 bottom_adc 單向棘輪拉到 0 */
+    cfw_hall_thermal_ctx_t tctx;
+    cfw_hall_calibration_t cals[CFW_MATRIX_KEY_COUNT];
+    cfw_hall_key_state_t states[CFW_MATRIX_KEY_COUNT];
+    cfw_hall_config_t cfgs[CFW_MATRIX_KEY_COUNT];
+    bool pressed[CFW_MATRIX_KEY_COUNT];
+    uint16_t travel[CFW_MATRIX_KEY_COUNT];
+    uint8_t analog[CFW_MATRIX_KEY_COUNT];
+
+    cfw_hall_thermal_init(&tctx);
+    for (uint32_t k = 0U; k < CFW_MATRIX_KEY_COUNT; ++k) {
+        cfw_hall_cal_init(&cals[k], true);
+        cfw_hall_state_init(&states[k]);
+        cfw_hall_config_default(&cfgs[k]);
+        cfw_hall_cal_seed_baseline(&cals[k], 1182U, 550U, 350U);
+        pressed[k] = false;
+        travel[k] = 0U;
+        analog[k] = 0U;
+    }
+    cfw_hall_thermal_update_sensors(&tctx, cals, (uint8_t)CFW_MATRIX_KEY_COUNT, 360, 3300U);
+
+    cfw_hall_stream_ctx_t sctx = {
+        .states = states,
+        .cals = cals,
+        .cfgs = cfgs,
+        .curves = NULL,
+        .curve_luts = NULL,
+        .pressed_arr = pressed,
+        .travel_arr = travel,
+        .analog_arr = analog,
+        .assumed_span = 550U,
+        .noise_band = 12U,
+        .filter_shift = 1U,
+        .key_count = (uint8_t)CFW_MATRIX_KEY_COUNT,
+    };
+
+    /* 模擬 400 個溫補窗、每窗 32 幀 (±3 LSB 隨機起伏，含連續 20 幀 +3 LSB 偏移) */
+    for (uint32_t w = 0U; w < 400U; ++w) {
+        for (uint32_t f = 0U; f < 32U; ++f) {
+            int16_t jitter = (f < 20U) ? 3 : -2;
+            uint16_t raw = (uint16_t)(1182 + jitter);
+            for (uint8_t k = 0U; k < (uint8_t)CFW_MATRIX_KEY_COUNT; ++k) {
+                cfw_hall_process_key_stream(&sctx, k, raw);
+            }
+        }
+        (void)cfw_hall_thermal_track_common(&tctx, cals, states, (uint8_t)CFW_MATRIX_KEY_COUNT);
+        if ((w & 15U) == 0U) {
+            cfw_hall_thermal_update_sensors(&tctx, cals, (uint8_t)CFW_MATRIX_KEY_COUNT, 390, 3298U);
+        }
+    }
+
+    /* 驗證 bottom_adc 嚴守 ~632 區間、跨度不暴衝、common_shift_lsb 不發散 */
+    CFW_ASSERT_TRUE(cals[0].bottom_adc >= 615U && cals[0].bottom_adc <= 650U);
+    uint16_t span0 = (uint16_t)(cals[0].baseline_adc - cals[0].bottom_adc);
+    CFW_ASSERT_TRUE(span0 >= 535U && span0 <= 565U);
+    CFW_ASSERT_TRUE(tctx.common_shift_lsb >= -4 && tctx.common_shift_lsb <= 4);
+
+    /* 驗證單鍵真實正向漂移 (+8 LSB 連續 16 幀) 同步平移 baseline 與 bottom，維持跨度守恆 */
+    uint16_t base_before = cals[0].baseline_adc;
+    uint16_t bot_before = cals[0].bottom_adc;
+    for (uint32_t i = 0U; i < 16U; ++i) {
+        cfw_hall_cal_track(&cals[0], (uint16_t)(base_before + 8U), 550U, 12U);
+    }
+    CFW_ASSERT_EQ_UINT((uint16_t)(base_before + 1U), cals[0].baseline_adc);
+    CFW_ASSERT_EQ_UINT((uint16_t)(bot_before + 1U), cals[0].bottom_adc);
+}
+
 int main(void) {
     printf("執行 Hall 磁軸核心單元測試...\n");
     CFW_RUN_TEST(test_adc_to_travel_press_decreases);
@@ -612,5 +680,6 @@ int main(void) {
     CFW_RUN_TEST(test_q16_fast_path_filter_and_analog_curves);
     CFW_RUN_TEST(test_thermal_bidirectional_common_steady_and_sensors);
     CFW_RUN_TEST(test_hall_round1_review_regressions);
+    CFW_RUN_TEST(test_no_bottom_adc_ratchet_under_resting_noise);
     CFW_TEST_SUMMARY();
 }

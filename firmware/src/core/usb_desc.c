@@ -395,8 +395,22 @@ static const uint8_t g_report_desc_analog[] = {
     0xC0U,               /* End Collection */
 };
 
-/* 標準 USB Device Descriptor（18 bytes） */
-static const uint8_t g_device_desc[18] = {
+/* 1b. IF0 No-Gamepad Vendor Placeholder HID Report Descriptor（Usage Page 0xFF00，不向 OS 註冊手把） */
+static const uint8_t g_report_desc_no_gamepad[] = {
+    0x06U, 0x00U, 0xFFU, /* Usage Page (Vendor 0xFF00) */
+    0x09U, 0x01U,        /* Usage (0x01) */
+    0xA1U, 0x01U,        /* Collection (Application) */
+    0x09U, 0x02U,        /*   Usage (0x02) */
+    0x15U, 0x00U,        /*   Logical Minimum (0) */
+    0x26U, 0xFFU, 0x00U, /*   Logical Maximum (255) */
+    0x75U, 0x08U,        /*   Report Size (8) */
+    0x95U, 0x0CU,        /*   Report Count (12) */
+    0x81U, 0x02U,        /*   Input (Data, Var, Abs) */
+    0xC0U,               /* End Collection */
+};
+
+/* 標準 USB Device Descriptor（18 bytes，idProduct 可依 gamepad_mode 動態切換） */
+static uint8_t g_device_desc[18] = {
     18U,   /* bLength */
     0x01U, /* bDescriptorType: DEVICE */
     0x00U,
@@ -599,17 +613,46 @@ uint8_t cfw_usb_polling_to_hs_binterval(uint16_t polling_rate_hz) {
     return 4U; /* 1000 us = 1000 Hz */
 }
 
-const uint8_t *cfw_usb_get_device_desc(size_t *out_len) {
+uint16_t cfw_usb_pid_for_gamepad_mode(uint8_t gamepad_mode) {
+    uint16_t base = (uint16_t)(CFW_USB_PID & 0xFFF0U);
+    if (gamepad_mode == 0U) {
+        return (uint16_t)(base | 0x0002U); /* NoGamepad */
+    }
+    if (gamepad_mode == 1U) {
+        return base; /* Xbox / XInput */
+    }
+    return (uint16_t)(base | 0x0001U); /* Classic HID Gamepad */
+}
+
+const uint8_t *cfw_usb_get_device_desc_for_mode(uint8_t gamepad_mode, size_t *out_len) {
+    uint16_t pid = cfw_usb_pid_for_gamepad_mode(gamepad_mode);
+    g_device_desc[10] = (uint8_t)(pid & 0xFFU);
+    g_device_desc[11] = (uint8_t)((pid >> 8) & 0xFFU);
     if (out_len != NULL) {
         *out_len = sizeof(g_device_desc);
     }
     return g_device_desc;
 }
 
-const uint8_t *cfw_usb_get_config_desc_for_rate(uint16_t polling_rate_hz, size_t *out_len) {
+const uint8_t *cfw_usb_get_device_desc(size_t *out_len) {
+    g_device_desc[10] = (uint8_t)(CFW_USB_PID & 0xFFU);
+    g_device_desc[11] = (uint8_t)((CFW_USB_PID >> 8) & 0xFFU);
+    if (out_len != NULL) {
+        *out_len = sizeof(g_device_desc);
+    }
+    return g_device_desc;
+}
+
+const uint8_t *cfw_usb_get_config_desc_ex(uint16_t polling_rate_hz, uint8_t gamepad_mode,
+                                          size_t *out_len) {
     uint8_t binterval = cfw_usb_polling_to_hs_binterval(polling_rate_hz);
-    /* IF0 Gamepad Endpoint bInterval 位於 offset 9 + 9 + 9 + 6 = 33 */
-    g_config_desc[33] = binterval;
+    /* IF0 HID Report Descriptor 長度位於 offset 18 + 7 = 25..26 */
+    size_t if0_rdesc_len = (gamepad_mode == 0U) ? sizeof(g_report_desc_no_gamepad)
+                                                : sizeof(g_report_desc_placeholder);
+    g_config_desc[25] = (uint8_t)(if0_rdesc_len & 0xFFU);
+    g_config_desc[26] = (uint8_t)((if0_rdesc_len >> 8) & 0xFFU);
+    /* IF0 Endpoint bInterval 位於 offset 9 + 9 + 9 + 6 = 33 */
+    g_config_desc[33] = (gamepad_mode == 0U) ? 8U : binterval;
     /* IF1 Keyboard Endpoint bInterval 位於 offset 34 + 9 + 9 + 6 = 58 */
     g_config_desc[58] = binterval;
     if (out_len != NULL) {
@@ -618,13 +661,24 @@ const uint8_t *cfw_usb_get_config_desc_for_rate(uint16_t polling_rate_hz, size_t
     return g_config_desc;
 }
 
+const uint8_t *cfw_usb_get_config_desc_for_rate(uint16_t polling_rate_hz, size_t *out_len) {
+    return cfw_usb_get_config_desc_ex(polling_rate_hz, 2U, out_len);
+}
+
 const uint8_t *cfw_usb_get_config_desc(size_t *out_len) {
     return cfw_usb_get_config_desc_for_rate(CFW_USB_POLLING_RATE_HZ, out_len);
 }
 
-const uint8_t *cfw_usb_get_hid_report_desc(uint8_t iface_num, size_t *out_len) {
+const uint8_t *cfw_usb_get_hid_report_desc_for_mode(uint8_t iface_num, uint8_t gamepad_mode,
+                                                    size_t *out_len) {
     switch (iface_num) {
     case CFW_USB_IF_PLACEHOLDER:
+        if (gamepad_mode == 0U) {
+            if (out_len != NULL) {
+                *out_len = sizeof(g_report_desc_no_gamepad);
+            }
+            return g_report_desc_no_gamepad;
+        }
         if (out_len != NULL) {
             *out_len = sizeof(g_report_desc_placeholder);
         }
@@ -655,6 +709,10 @@ const uint8_t *cfw_usb_get_hid_report_desc(uint8_t iface_num, size_t *out_len) {
         }
         return NULL;
     }
+}
+
+const uint8_t *cfw_usb_get_hid_report_desc(uint8_t iface_num, size_t *out_len) {
+    return cfw_usb_get_hid_report_desc_for_mode(iface_num, 2U, out_len);
 }
 
 const uint8_t *cfw_usb_get_hid_class_desc(uint8_t iface_num, size_t *out_len) {
